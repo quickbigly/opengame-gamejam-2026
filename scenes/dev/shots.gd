@@ -21,6 +21,22 @@ func _shot(file_name: String) -> void:
 	print("saved ", file_name)
 
 
+func _push_wheel(at: Vector2) -> void:
+	var wheel := InputEventMouseButton.new()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	wheel.position = at
+	wheel.pressed = true
+	Input.parse_input_event(wheel)
+
+
+func _key(keycode: Key, pressed: bool) -> InputEventKey:
+	var key := InputEventKey.new()
+	key.keycode = keycode
+	key.physical_keycode = keycode
+	key.pressed = pressed
+	return key
+
+
 func _wait(seconds: float) -> void:
 	await get_tree().create_timer(seconds).timeout
 
@@ -79,6 +95,24 @@ func _tour() -> void:
 	await _wait(0.6)
 	await _shot("09_colorblind")
 	Settings.set_value("colorblind", false)
+
+	if field.iso:
+		# The iso view's camera: zoom in at a point with the wheel, as a player would, then pan.
+		for i in 6:
+			_push_wheel(Vector2(760, 330))
+		Input.parse_input_event(_key(KEY_D, true))
+		await _wait(0.25)
+		Input.parse_input_event(_key(KEY_D, false))
+		await _wait(0.3)
+		# The pointer over a cell's drawn centre must pick that cell.
+		var cell := Vector2i(30, 12)
+		var motion := InputEventMouseMotion.new()
+		motion.position = field.cell_to_screen(Vector2(cell) + Vector2(0.5, 0.5))
+		Input.parse_input_event(motion)
+		await _wait(0.1)
+		print("zoom %.2f, pointer on %s picks %s" % [field.iso.zoom(), cell, field.hover_cell])
+		await _shot("09b_iso_zoomed")
+		field.iso.reset()
 
 	_main.screen = _main.Screen.CLEAR
 	run.pending_levels = 2

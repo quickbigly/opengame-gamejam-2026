@@ -23,6 +23,8 @@
 .EXAMPLE
     .\dev.ps1 -Shots --out=C:/temp/shots   # screenshot tour of every screen
 .EXAMPLE
+    .\dev.ps1 -Film --seed=7  # film a bot-played run to buildideooxed-in-gameplay.mp4 (needs ffmpeg)
+.EXAMPLE
     .\dev.ps1 -Web            # export the web build to build\web
 .EXAMPLE
     .\dev.ps1 -WebTest        # export the test build (persona playtest hooks) to build\web-test
@@ -40,6 +42,7 @@ param(
     [switch]$Balance,
     [switch]$Sounds,
     [switch]$Shots,
+    [switch]$Film,
     [switch]$Web,
     [switch]$WebTest,
     [switch]$Editor,
@@ -269,6 +272,34 @@ if ($Setup) {
     }
 } elseif ($Shots) {
     & $GodotConsole --path $ProjectDir res://scenes/dev/shots.tscn -- @ExtraArgs
+} elseif ($Film) {
+    # Movie Maker steps the game 1/60 s per frame, whatever the machine's speed. The bot plays
+    # (average tier unless --autoplay is given); scenes/dev/film.gd clicks for it.
+    $frames = Join-Path $BuildDir 'film'
+    if (Test-Path $frames) {
+        Remove-Item $frames -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force $frames | Out-Null
+    New-Item -ItemType File -Force (Join-Path $BuildDir '.gdignore') | Out-Null
+    $filmArgs = @('--persona=film', '--quiet') + $ExtraArgs
+    if (-not ($ExtraArgs -match '^--autoplay=')) {
+        $filmArgs += '--autoplay=average'
+    }
+    & $GodotConsole --path $ProjectDir --write-movie (Join-Path $frames 'frame.png') --fixed-fps 60 res://scenes/dev/film.tscn -- @filmArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "The film run failed (Godot exit code $LASTEXITCODE)."
+    }
+    $video = Join-Path $BuildDir 'videooxed-in-gameplay.mp4'
+    New-Item -ItemType Directory -Force (Split-Path $video) | Out-Null
+    & ffmpeg -v error -y -framerate 60 -i (Join-Path $frames 'frame%08d.png') -i (Join-Path $frames 'frame.wav') `
+        -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -vf 'scale=out_color_matrix=bt709' `
+        -colorspace bt709 -color_primaries bt709 -color_trc bt709 `
+        -af 'loudnorm=I=-14:TP=-1.5:LRA=11' -ar 48000 -c:a aac -b:a 192k -movflags +faststart -shortest $video
+    if ($LASTEXITCODE -ne 0) {
+        throw "ffmpeg failed (exit code $LASTEXITCODE); the frames are in $frames."
+    }
+    Remove-Item $frames -Recurse -Force
+    Write-Host "Film written to $video"
 } elseif ($Balance) {
     & $GodotConsole --headless --path $ProjectDir --script res://scripts/dev/balance.gd -- @ExtraArgs
 } elseif ($Editor) {

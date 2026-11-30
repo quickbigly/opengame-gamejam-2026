@@ -38,6 +38,9 @@ const COLUMN_LEFT := 16.0
 const COLUMN_WIDTH := 128.0
 ## A growing half warns (a pulsing outline) while a free ball is this close, in cells.
 const DANGER_CELLS := 2.0
+## The iso view's camera: zoom per wheel notch, and key panning speed in canvas pixels a second.
+const ZOOM_STEP := 1.12
+const PAN_SPEED := 700.0
 
 var board: Board
 ## The run the board belongs to, for the HUD. Null on the title screen.
@@ -48,6 +51,9 @@ var running := false
 var input_enabled := false
 var vertical := false
 var hover_cell := Vector2i(-1, -1)
+## Where the last mouse event put the pointer, in viewport pixels. Read from events, not the OS
+## cursor, so pushed events (scenes/dev/film.gd) aim exactly like a real mouse.
+var _pointer := Vector2(-1000, -1000)
 ## The tutorial tip to show over the field, or "".
 var tip := ""
 ## Seconds of board time run this frame under the stepped clock (0 otherwise).
@@ -89,6 +95,13 @@ var _danger_count := 0
 var _meter_at := {}
 var _meter_key := ""
 var _last_refusal := -10.0
+## "flat" (the shipping 2D view) or "iso" (the 2.5D prototype, docs/plan-iso.md). Set before
+## the field enters the tree (main.gd, `--view=iso`).
+var view := "flat"
+## The 2.5D view's camera math, or null in the flat view. In the iso view the 3D board
+## (iso_board.gd) draws the floor, cells, walls and balls, and this node draws the rest on top.
+var iso: IsoProjection
+var _iso_board: Node3D
 
 
 ## Draws the background and the cells, behind everything else. It redraws only when what it
@@ -97,6 +110,8 @@ class CellLayer extends Node2D:
 	var field: Node2D
 
 	func _draw() -> void:
+		if field.iso:
+			return  # the 3D board draws the background and cells
 		field._draw_background(self)
 		if field.board:
 			field._draw_cells(self)
@@ -135,6 +150,12 @@ func _ready() -> void:
 	material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 	_glow.material = material
 	add_child(_glow)
+	if view == "iso":
+		iso = IsoProjection.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT)
+		iso.fit(_iso_window())
+		_iso_board = preload("res://scenes/game/iso_board.gd").new()
+		_iso_board.field = self
+		add_child(_iso_board)
 
 
 func show_board(new_board: Board, new_run: Run) -> void:
@@ -199,9 +220,13 @@ func _process(delta: float) -> void:
 		_tip_shown = tip
 		_tip_since = _now
 	_place_tip(effect_delta)
-	hover_cell = _cell_at(get_local_mouse_position())
+	_pan_with_keys(delta)
+	hover_cell = _cell_at(_mouse())
 	queue_redraw()
 	_glow.queue_redraw()
+	if _iso_board:
+		_iso_board.sync()
+		return
 	var signature := _cells_signature()
 	if signature != _cells_drawn:
 		_cells_drawn = signature
@@ -249,14 +274,14 @@ func _on_event(event: Dictionary) -> void:
 			_ring(_cell_center(event["cell"]), 4.0, 26.0, 0.25, Palette.c("text"))
 		"half_completed":
 			var rect := _cells_rect(event["cells"])
-			_snaps.append({"rect": rect, "t0": _now})
+			_snaps.append({"rect": rect, "cells": _cells_bounds(event["cells"]), "t0": _now})
 			Audio.play("snap", _rng.randf_range(0.97, 1.05))
 		"captured":
 			_start_sweep(event["wall_id"], event["cells"])
 			var size: int = event["cells"].size()
 			Audio.play("capture", clampf(1.25 - size / 1200.0, 0.8, 1.25))
 		"half_broken":
-			var rect := _rect_to_screen(event["rect"])
+			var rect := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT)
 			if not event["spared"] and not event["costs_life"]:
 				_shards(rect)  # another half of a wall that already cost a life this step
 			elif event["spared"]:
@@ -271,7 +296,7 @@ func _on_event(event: Dictionary) -> void:
 				_float("-1 life", rect.get_center(), Palette.c("bad"), 20)
 				_shards(rect)
 		"half_shielded":
-			var at := _rect_to_screen(event["rect"]).get_center()
+			var at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
 			_ring(at, 6.0, 40.0, 0.35, Palette.c("text"))
 			Audio.play("shield")
 			_float("Shielded", at, Palette.c("text"), 16)
@@ -301,11 +326,16 @@ func _on_event(event: Dictionary) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouse:
+		_pointer = event.position
+	if iso and input_enabled and board and _camera_input(event):
+		get_viewport().set_input_as_handled()
+		return
 	if not input_enabled or board == null:
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			_try_wall(_cell_at(get_local_mouse_position()), event.shift_pressed)
+			_try_wall(_cell_at(_mouse()), event.shift_pressed)
 			get_viewport().set_input_as_handled()
 		elif event.button_index == MOUSE_BUTTON_RIGHT and not TestHooks.planted("no_right_turn"):
 			_turn()
@@ -315,10 +345,99 @@ func _unhandled_input(event: InputEvent) -> void:
 			_turn()
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_Q:
-			var at := (get_local_mouse_position() - FIELD_ORIGIN) / CELL
+			var at := _cells_at(_mouse())
 			if not board.use_active(at) and board.active != "":
 				Audio.play("blocked")
 			get_viewport().set_input_as_handled()
+
+
+## The iso view's camera controls, during play: the mouse wheel (or a trackpad pinch) zooms at the
+## pointer, a middle-button drag (or a two-finger trackpad swipe) pans, and C re-centres. WASD and
+## the arrow keys pan too (see _pan_with_keys). Returns whether it used the event.
+func _camera_input(event: InputEvent) -> bool:
+	var at := _mouse()
+	if event is InputEventMouseButton and event.pressed:
+		match event.button_index:
+			MOUSE_BUTTON_WHEEL_UP:
+				iso.zoom_at(at, ZOOM_STEP)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				iso.zoom_at(at, 1.0 / ZOOM_STEP)
+			MOUSE_BUTTON_MIDDLE:
+				pass  # the drag below does the work
+			_:
+				return false
+		_camera_moved()
+		return true
+	if event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
+		iso.pan(event.relative)
+		_camera_moved()
+		return true
+	if event is InputEventMagnifyGesture:
+		iso.zoom_at(at, event.factor)
+		_camera_moved()
+		return true
+	if event is InputEventPanGesture:
+		iso.pan(-event.delta * 12.0)
+		_camera_moved()
+		return true
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_C, KEY_HOME:
+				iso.reset()
+			KEY_EQUAL, KEY_KP_ADD:
+				iso.zoom_at(_iso_window().get_center(), ZOOM_STEP)
+			KEY_MINUS, KEY_KP_SUBTRACT:
+				iso.zoom_at(_iso_window().get_center(), 1.0 / ZOOM_STEP)
+			_:
+				return false
+		_camera_moved()
+		return true
+	return false
+
+
+## WASD and the arrow keys pan the iso view while held.
+func _pan_with_keys(delta: float) -> void:
+	if not (iso and input_enabled and board):
+		return
+	var push := Vector2.ZERO
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		push.x += 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		push.x -= 1.0
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		push.y += 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		push.y -= 1.0
+	if push != Vector2.ZERO:
+		iso.pan(push.normalized() * PAN_SPEED * delta)
+		_camera_moved()
+
+
+func _camera_moved() -> void:
+	_meter_key = ""  # meters are placed in canvas pixels; place them again
+
+
+## The part of the canvas the iso board shows through: the flat field's place, a little larger.
+## The HUD sits on a frame around it, so a zoomed or panned board never runs under the HUD.
+func _iso_window() -> Rect2:
+	return Rect2(FIELD_ORIGIN - Vector2(8, 4), Vector2(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT) * CELL + Vector2(16, 12))
+
+
+func _draw_iso_frame() -> void:
+	var window := _iso_window()
+	var view := get_viewport_rect().size
+	var area := Rect2(-position - Vector2(16, 16), view + Vector2(32, 32))
+	var c := Palette.c("background")
+	draw_rect(Rect2(area.position, Vector2(area.size.x, window.position.y - area.position.y)), c)
+	draw_rect(Rect2(Vector2(area.position.x, window.end.y), Vector2(area.size.x, area.end.y - window.end.y)), c)
+	draw_rect(Rect2(Vector2(area.position.x, window.position.y), Vector2(window.position.x - area.position.x, window.size.y)), c)
+	draw_rect(Rect2(Vector2(window.end.x, window.position.y), Vector2(area.end.x - window.end.x, window.size.y)), c)
+	draw_rect(window, Palette.c("panel_edge"), false, 1.0)
+
+
+## The pointer in the field's own coordinates (it moves when the screen shakes).
+func _mouse() -> Vector2:
+	return get_global_transform_with_canvas().affine_inverse() * _pointer
 
 
 func _turn() -> void:
@@ -396,28 +515,79 @@ func _update_particles(delta: float) -> void:
 # --- Geometry ---------------------------------------------------------------------------------
 
 
+## A canvas point as a position on the floor, in cells. In the iso view it's where the pointer's
+## line of sight meets the floor, so a click on a block's top aims at the cell behind it; walls
+## can't start on filled cells anyway.
+func _cells_at(point: Vector2) -> Vector2:
+	if iso:
+		return iso.screen_to_cell(point)
+	return (point - FIELD_ORIGIN) / CELL
+
+
 func _cell_at(point: Vector2) -> Vector2i:
-	var local := (point - FIELD_ORIGIN) / CELL
+	if iso and not _iso_window().has_point(point):
+		return Vector2i(-1, -1)  # under the frame: the board there is hidden
+	var local := _cells_at(point)
 	return Vector2i(floori(local.x), floori(local.y))
 
 
-func _to_screen(cells: Vector2) -> Vector2:
+## A floor position in cells (optionally raised, in cells) on the canvas.
+func _to_screen(cells: Vector2, height := 0.0) -> Vector2:
+	if iso:
+		return iso.cell_to_screen(cells, height)
 	return FIELD_ORIGIN + cells * CELL
+
+
+## The same, for outside callers (scenes/dev/film.gd aims the pointer with it).
+func cell_to_screen(cells: Vector2) -> Vector2:
+	return _to_screen(cells)
+
+
+## How the floor maps to the canvas, for the test state: the canvas point of cell corner (0, 0)
+## and the canvas step for one cell along x and along y. The map is affine in both views.
+func floor_state() -> Dictionary:
+	var o := _to_screen(Vector2.ZERO)
+	var x := _to_screen(Vector2.RIGHT) - o
+	var y := _to_screen(Vector2.DOWN) - o
+	return {"origin": [snappedf(o.x, 0.001), snappedf(o.y, 0.001)], "x": [snappedf(x.x, 0.001), snappedf(x.y, 0.001)],
+		"y": [snappedf(y.x, 0.001), snappedf(y.y, 0.001)]}
 
 
 func _cell_center(cell: Vector2i) -> Vector2:
 	return _to_screen(Vector2(cell) + Vector2(0.5, 0.5))
 
 
-func _rect_to_screen(rect: Rect2) -> Rect2:
+## A rect of cells on the canvas. In the iso view: the bounding box of the rect raised from the
+## floor to `height`.
+func _rect_to_screen(rect: Rect2, height := 0.0) -> Rect2:
+	if iso:
+		return iso.rect_to_screen(rect, 0.0, height)
 	return Rect2(_to_screen(rect.position), rect.size * CELL)
 
 
-func _cells_rect(cells: PackedVector2Array) -> Rect2:
+## Fills (or outlines, given a width) a rect of cells on the floor: a polygon in the iso view.
+func _draw_cells_rect(rect: Rect2, color: Color, width := -1.0, height := 0.0) -> void:
+	if not iso:
+		draw_rect(_rect_to_screen(rect), color, width < 0.0, width)
+		return
+	var points := iso.rect_polygon(rect, height)
+	if width < 0.0:
+		draw_colored_polygon(points, color)
+	else:
+		points.append(points[0])
+		draw_polyline(points, color, width)
+
+
+## The rect a list of cells covers, in cells.
+func _cells_bounds(cells: PackedVector2Array) -> Rect2:
 	var rect := Rect2(cells[0], Vector2.ONE)
 	for c in cells:
 		rect = rect.expand(c).expand(c + Vector2.ONE)
-	return _rect_to_screen(rect)
+	return rect
+
+
+func _cells_rect(cells: PackedVector2Array) -> Rect2:
+	return _rect_to_screen(_cells_bounds(cells), IsoProjection.BLOCK_HEIGHT)
 
 
 func _wall_point(wall_id: int) -> Vector2:
@@ -427,6 +597,11 @@ func _wall_point(wall_id: int) -> Vector2:
 
 
 func _field_rect() -> Rect2:
+	if iso:
+		# The field's bounding box on the canvas, kept inside the window when zoomed in.
+		var box := iso.rect_to_screen(Rect2(Vector2.ZERO, Vector2(board.grid.width, board.grid.height)), 0.0, IsoProjection.BORDER_HEIGHT)
+		var clipped := box.intersection(_iso_window())
+		return clipped if clipped.has_area() else _iso_window()
 	return Rect2(FIELD_ORIGIN, Vector2(board.grid.width, board.grid.height) * CELL)
 
 
@@ -449,6 +624,8 @@ func _draw() -> void:
 	if run:
 		if not TestHooks.planted("no_meter"):
 			_draw_pen_meters()
+		if iso:
+			_draw_iso_frame()
 		_draw_hud()
 	_draw_floaters()
 	_draw_tip()
@@ -543,25 +720,26 @@ func _draw_preview() -> void:
 	if board.state != Board.State.PLAYING or not board.grid.in_bounds(hover_cell):
 		return
 	var dim := Palette.c("text_dim")
-	var origin := _rect_to_screen(Rect2(hover_cell, Vector2.ONE))
+	var cell_rect := Rect2(hover_cell, Vector2.ONE)
+	var origin := _rect_to_screen(cell_rect)
 	if board.grid.is_filled(hover_cell):
 		_preview_mode = "filled"
 		if _shows_direction():
-			_draw_direction_icon(get_local_mouse_position() + Vector2(20, 18), dim)
+			_draw_direction_icon(_mouse() + Vector2(20, 18), dim)
 		return
 	var blocker := board.start_blocker(hover_cell)
 	var old_red := blocker == "busy" and TestHooks.planted("red_busy_preview")
 	if blocker == "busy" and not old_red:
 		_preview_mode = "busy"
-		draw_rect(origin, Color(dim, 0.7), false, 1.5)
+		_draw_cells_rect(cell_rect, Color(dim, 0.7), 1.5)
 		_draw_direction_icon(origin.get_center() + Vector2(20, 18), dim)
 		draw_string(_font, origin.position + Vector2(CELL + 6, -2), "wall building", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, dim)
 		return
 	var color := Palette.c("preview") if blocker == "" else Palette.c("preview_blocked")
 	_preview_mode = "ok" if blocker == "" else "blocked"
 	if blocker != "" and not old_red:
-		draw_rect(origin, color)
-		draw_rect(origin, Color(color, color.a * 2.5), false, 2.0)
+		_draw_cells_rect(cell_rect, color)
+		_draw_cells_rect(cell_rect, Color(color, color.a * 2.5), 2.0)
 		return
 	var cross := board.crossbeam and Input.is_key_pressed(KEY_SHIFT)
 	for direction in Board.wall_directions(vertical, cross):
@@ -569,9 +747,9 @@ func _draw_preview() -> void:
 		half.length = half.target_length(board.grid)
 		# Each half without its origin cell, which is painted once below.
 		var back_side: Side = {Vector2i.RIGHT: SIDE_LEFT, Vector2i.LEFT: SIDE_RIGHT, Vector2i.DOWN: SIDE_TOP, Vector2i.UP: SIDE_BOTTOM}[direction]
-		draw_rect(_rect_to_screen(half.rect().grow_side(back_side, -1.0)), color)
-	draw_rect(origin, color)
-	draw_rect(origin, Color(color, color.a * 2.5), false, 2.0)
+		_draw_cells_rect(half.rect().grow_side(back_side, -1.0), color)
+	_draw_cells_rect(cell_rect, color)
+	_draw_cells_rect(cell_rect, Color(color, color.a * 2.5), 2.0)
 
 
 ## Whether the next wall's direction is shown off the field (off under its plant).
@@ -580,9 +758,11 @@ func _shows_direction() -> bool:
 
 
 ## A small bar the way the next wall will grow: across for horizontal, upright for vertical.
+## In the iso view it points along the grid axis the wall will follow, as drawn on screen.
 func _draw_direction_icon(centre: Vector2, color: Color) -> void:
-	var long := Vector2(0, 9) if vertical else Vector2(9, 0)
-	var short := Vector2(3, 0) if vertical else Vector2(0, 3)
+	var along := iso.axis(vertical) if iso else (Vector2.DOWN if vertical else Vector2.RIGHT)
+	var long := along * 9.0
+	var short := along.orthogonal() * 3.0
 	draw_line(centre - long, centre + long, color, 3.0)
 	draw_line(centre - long - short, centre - long + short, color, 2.0)
 	draw_line(centre + long - short, centre + long + short, color, 2.0)
@@ -598,12 +778,21 @@ func _draw_halves() -> void:
 	_danger_count = 0
 	for half in board.halves:
 		var color := _half_color(half)
+		var danger := _in_danger(half) and not TestHooks.planted("no_danger_cue")
+		if danger:
+			_danger_count += 1
+		# A ball is close: a thick outline that pulses (steady under reduced motion).
+		var beat := 1.0 if _reduced() else 0.55 + 0.45 * sin(_now * 18.0)
+		if iso:
+			# Outlines around the top of the 3D wall; it has its own colour and stripes.
+			if danger:
+				_draw_cells_rect(half.rect().grow(0.25), Color(Palette.c("bad"), beat), 3.0, IsoProjection.BLOCK_HEIGHT)
+			if board.shield_hits > 0:
+				_draw_cells_rect(half.rect().grow(0.1), Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
+			continue
 		var rect := _rect_to_screen(half.rect())
 		draw_rect(rect, color)
-		if _in_danger(half) and not TestHooks.planted("no_danger_cue"):
-			# A ball is close: a thick outline that pulses (steady under reduced motion).
-			_danger_count += 1
-			var beat := 1.0 if _reduced() else 0.55 + 0.45 * sin(_now * 18.0)
+		if danger:
 			draw_rect(rect.grow(4.0), Color(Palette.c("bad"), beat), false, 3.0)
 		if board.shield_hits > 0:
 			draw_rect(rect.grow(2.0), Palette.c("text"), false, 2.0)  # shielded (Hardened Tip): outlined
@@ -639,8 +828,13 @@ func _in_danger(half: WallHalf) -> bool:
 func _draw_snaps() -> void:
 	for snap in _snaps:
 		var k: float = (_now - snap["t0"]) / SNAP_TIME
+		var color := Color(1, 1, 1, 0.85 * (1.0 - k) * (1.0 - k))
+		if iso:
+			# A flash on the new wall's top face.
+			_draw_cells_rect((snap["cells"] as Rect2).grow(0.1 * (1.0 - k)), color, -1.0, IsoProjection.BLOCK_HEIGHT)
+			continue
 		var rect: Rect2 = snap["rect"]
-		draw_rect(rect.grow(2.0 * (1.0 - k)), Color(1, 1, 1, 0.85 * (1.0 - k) * (1.0 - k)))
+		draw_rect(rect.grow(2.0 * (1.0 - k)), color)
 
 
 ## Each special ball has its own mark, so kinds never read by colour alone.
@@ -650,17 +844,19 @@ func _draw_balls() -> void:
 		var color := Palette.c("ball_locked") if _shows_locked(ball.locked) else Palette.c("ball")
 		if frozen:
 			color = color.lerp(Palette.c("frozen"), 0.6)
-		var at := _to_screen(ball.position)
-		var r := ball.radius * CELL
-		var heading := ball.velocity.normalized()
+		var at := _to_screen(ball.position, ball.radius)
+		var r := ball.radius * (iso.scale if iso else CELL)
+		# The way it's going, as drawn (in the iso view the floor is turned and foreshortened).
+		var heading := (_to_screen(ball.position + ball.velocity.normalized()) - _to_screen(ball.position)).normalized()
 		match ball.kind:
 			Ball.Kind.SWIFT:
 				for i in 3:
 					draw_circle(at - heading * r * (1.2 + i * 0.9), r * (0.55 - i * 0.15), Color(color, 0.45 - i * 0.12), true, -1.0, true)
 			Ball.Kind.BIG:
 				draw_circle(at, r + 3.0, Color(color, 0.3), false, 2.0, true)
-		draw_circle(at, r, color, true, -1.0, true)
-		if _shows_locked(ball.locked):
+		if not iso:  # the 3D board draws the ball itself; its marks still go on top
+			draw_circle(at, r, color, true, -1.0, true)
+		if _shows_locked(ball.locked) and not iso:
 			draw_circle(at, r + 1.0, Palette.c("background"), false, 2.0, true)  # stands out on its pen
 		match ball.kind:
 			Ball.Kind.SWIFT:
@@ -694,7 +890,7 @@ func _draw_rings_and_particles() -> void:
 
 
 func _draw_glow(layer: CanvasItem) -> void:
-	if board == null:
+	if board == null or iso:
 		return
 	for ball in board.balls:
 		var shown_locked := _shows_locked(ball.locked)
@@ -839,7 +1035,11 @@ func _draw_hud() -> void:
 func _draw_left_column() -> void:
 	var c_dim := Palette.c("text_dim")
 	var y := FIELD_ORIGIN.y + 24.0
-	for line in [["Click", "build"], ["Right / Space", "turn"], ["Esc / P", "pause"]]:
+	var lines := [["Click", "build"], ["Right / Space", "turn"], ["Esc / P", "pause"]]
+	if iso:
+		lines.append(["Wheel / WASD", "zoom / move"])
+		lines.append(["C", "reset view"])
+	for line in lines:
 		draw_string(_font, Vector2(COLUMN_LEFT, y), line[0], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text"))
 		draw_string(_font, Vector2(COLUMN_LEFT, y + 17), line[1], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
 		if line[1] == "turn" and _shows_direction():

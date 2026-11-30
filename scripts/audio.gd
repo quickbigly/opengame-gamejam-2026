@@ -36,6 +36,8 @@ var _current_music := ""
 var _ducked := false
 var _fades := {}
 var _rng := RandomNumberGenerator.new()
+## Seconds of engine time, so MIN_GAP holds on the game's clock (and under `--write-movie`).
+var _clock := 0.0
 
 
 func _ready() -> void:
@@ -66,6 +68,10 @@ func _ready() -> void:
 		_music.append(player)
 
 
+func _process(delta: float) -> void:
+	_clock += delta
+
+
 func _exit_tree() -> void:
 	for player in _players + _music:
 		player.stop()
@@ -77,7 +83,7 @@ func play(sound_name: String, pitch := 1.0, gain_db := 0.0) -> void:
 	if stream == null:
 		push_warning("No sound named " + sound_name)
 		return
-	var now := Time.get_ticks_msec() / 1000.0
+	var now := _clock
 	if now - _last_played.get(sound_name, -1.0) < MIN_GAP:
 		return
 	_last_played[sound_name] = now

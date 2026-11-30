@@ -83,7 +83,13 @@ Still open: 7 (difficulty, waiting for human runs) and 8 (load time, deferred).
    The minmaxer, stacking the strongest upgrades, lost almost no lives. The P1 judge gave Fun 3/5: "the early stages are easy and the walls grow slowly". That's fast for a bot and easy for a careful player, but harsh for a first-timer who doesn't turn walls.
 
    The bot always scored the clearing wall, so fix 1 doesn't change any bot numbers. Real players now earn what the bot assumed, which means more upgrades than they were getting. The open retune question still waits for human runs.
-8. **Load time.** On 10 Mbit/s with 4× CPU slowdown, the title takes 15.6 s against a 12 s budget. That's the 39 MB engine (10 MB gzipped); only a custom engine build with unused modules stripped would shrink it.
+8. **Load time.** On 10 Mbit/s with 4× CPU slowdown, the title took 15.3 s against a 12 s budget. Now 13.0 s (Nov 23). Where the time went:
+   - Downloading the 39.5 MB engine (10.2 MB gzipped): done at 9.2 s. Chrome compiles it while it streams.
+   - Linking four unused 3D shaders: 2.4 s. Godot's Compatibility renderer builds its default 3D material at startup, even in a 2D game, and Chrome waits for each link. Fixed in `project.godot` by turning down 3D settings the game never uses (vertex shading, no soft shadows, 2 lights per object). The links now take 0.15 s and the shaders are 22 in all.
+   - Engine start-up: about 1.9 s at 4× slowdown.
+   - Compiling the game's scripts and building the title: about 1.3 s.
+
+   The last second needs a smaller engine: a custom web template built with 3D and unused modules off and size optimisation, which needs the Emscripten SDK and the Godot source.
 
 ## Smaller notes
 
@@ -103,4 +109,4 @@ Still open: 7 (difficulty, waiting for human runs) and 8 (load time, deferred).
 | P6 motion | control: shake seen with motion on; browser preference honoured; no shake, particles or rings under either reduced-motion route |
 | P7 chaos | 692 random actions (clicks, keys, Esc/P spam, resizes, blur) plus play: no errors, no stuck screen, lives in range, double-click picks once, reached stage 9 |
 | P8 returning | second run starts clean; Tab turns tips off; best score and settings survive a reload |
-| P9 weak laptop | hi-DPI canvas at full resolution; load 15.6 s (fail); stage 12 p99 33.4 ms (fail by 0.4 ms) |
+| P9 weak laptop | hi-DPI canvas at full resolution; load 15.6 s (fail; 13.0 s after the Nov 23 shader fix); stage 12 p99 33.4 ms (fail by 0.4 ms) |

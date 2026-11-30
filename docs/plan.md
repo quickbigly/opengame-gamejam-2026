@@ -92,7 +92,7 @@ Web build checks (Nov 19, Chrome 157, desktop RTX 3070 laptop, build served loca
 | --- | --- |
 | `opengame check --build` | Passes, no findings. One notice: Godot's loader contains a browser `alert()`, which the game frame blocks; the game itself never calls it. |
 | Size | 39.5 MB `index.wasm` (10.1 MB gzipped), 0.9 MB `index.pck`, 0.3 MB `index.js`: about 11 MB over the wire if the host compresses. |
-| Load | 3.7–4.2 s from navigation to the title, served locally (so this is mostly compiling the wasm). On a 25 Mbit/s line, add about 3.5 s of download. The engine template can't be made smaller without a custom engine build. |
+| Load | 3.7–4.2 s from navigation to the title, served locally. 2.4 s of that was Chrome linking unused 3D shaders; after the Nov 23 settings fix it's 2.2 s. On a 25 Mbit/s line, add about 3.5 s of download. The engine template can't be made smaller without a custom engine build. |
 | Frame pacing | 6 s of play with a wall building: median 8.3 ms (120 Hz display), 99th percentile 12.6 ms, worst 25 ms, no frame over 25 ms. |
 | Audio | The engine calls `AudioContext.resume()` on the first click and on the first key press inside the frame (traced). Whether sound is then heard can only be checked by ear: the automated browser grants activation by itself, so it can't reproduce a strict autoplay policy. |
 | Keys in the frame | After a click in the frame, Enter, Space, arrows, P and Esc all reach the game; Space and arrows don't scroll the host page. |

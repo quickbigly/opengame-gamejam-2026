@@ -1,0 +1,270 @@
+extends Node3D
+## The 2.5D view's board: the floor, filled cells as low blocks, growing walls and balls, under a
+## fixed orthographic camera (see IsoProjection). It only reads the field's board and effects
+## state; field.gd still steps the board and draws the HUD, meters, marks and effects on top.
+## Turned on with `--view=iso`. Prototype: see docs/plan-iso.md.
+
+const STRIPE_SHADER := """
+shader_type spatial;
+uniform vec4 color : source_color;
+uniform vec4 stripe : source_color;
+uniform vec2 dir;
+uniform float scroll;
+uniform float period = 0.4;
+varying vec3 world;
+
+void vertex() {
+	world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	float s = fract((dot(world.xz, dir) - scroll) / period);
+	vec3 c = color.rgb;
+	if (s < 0.5) {
+		c = mix(c, stripe.rgb, stripe.a);
+	}
+	ALBEDO = c;
+	EMISSION = color.rgb * 0.35;
+}
+"""
+
+## Stripes move outward this fast, in cells per second (the flat view's STRIPE_SPEED / CELL).
+const STRIPE_SPEED := 0.9
+## The lowest a growing wall stands, as a share of BLOCK_HEIGHT, when it has just started.
+const HALF_START := 0.35
+
+var field: Node2D
+
+var _camera: Camera3D
+var _environment: Environment
+var _cells: MultiMeshInstance3D
+var _cells_signature := ""
+var _stripe_shader: Shader
+var _halves: Array[MeshInstance3D] = []
+var _balls: Array[MeshInstance3D] = []
+var _shadows: Array[MeshInstance3D] = []
+var _shadow_material: StandardMaterial3D
+
+
+func _ready() -> void:
+	_camera = Camera3D.new()
+	_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	_camera.keep_aspect = Camera3D.KEEP_WIDTH
+	_camera.near = 0.1
+	_camera.far = 200.0
+	add_child(_camera)
+	_camera.make_current()
+
+	var light := DirectionalLight3D.new()
+	# The camera sees each block's top and two sides (+x and +z). Light them three ways, as
+	# isometric art does: tops brightest, +x sides half lit, +z sides in shade.
+	light.basis = Basis.looking_at(Vector3(-0.5, -1.0, 0.35).normalized())
+	light.light_energy = 1.1
+	add_child(light)
+
+	_environment = Environment.new()
+	_environment.background_mode = Environment.BG_COLOR
+	_environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	_environment.ambient_light_color = Color(0.7, 0.75, 0.9)
+	_environment.ambient_light_energy = 0.45
+	var world := WorldEnvironment.new()
+	world.environment = _environment
+	add_child(world)
+
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE
+	var cell_material := StandardMaterial3D.new()
+	cell_material.vertex_color_use_as_albedo = true
+	cell_material.vertex_color_is_srgb = true
+	box.material = cell_material
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_colors = true
+	multimesh.mesh = box
+	_cells = MultiMeshInstance3D.new()
+	_cells.multimesh = multimesh
+	add_child(_cells)
+
+	_stripe_shader = Shader.new()
+	_stripe_shader.code = STRIPE_SHADER
+	# Under each ball, a pool of its own light on the floor: on this dark floor a dark shadow
+	# barely shows, but a glow does, and it pins the ball to the floor just the same.
+	_shadow_material = StandardMaterial3D.new()
+	_shadow_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_shadow_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_shadow_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_shadow_material.albedo_texture = field._glow_texture
+
+
+## Brings the 3D board up to date with the field. Called by the field each frame.
+func sync() -> void:
+	var view: Vector2 = field.get_viewport_rect().size
+	var iso: IsoProjection = field.iso
+	_camera.size = view.x / iso.scale
+	var transform := iso.camera_transform(view)
+	# The field node shakes by moving; move the camera the opposite way so the board shakes with it.
+	var shake: Vector2 = field.position
+	transform.origin += -iso.basis.x * shake.x / iso.scale + iso.basis.y * shake.y / iso.scale
+	_camera.transform = transform
+	_environment.background_color = Palette.c("background")
+	var board: Board = field.board
+	visible = board != null
+	if board == null:
+		return
+	var signature: String = field._cells_signature()
+	if signature != _cells_signature:
+		_cells_signature = signature
+		_build_cells(board)
+	_sync_halves(board)
+	_sync_balls(board)
+
+
+## Every cell as one box in a MultiMesh: filled cells are blocks, open ones thin floor tiles
+## (inset when the grid shows, so the floor's grid colour shows between them).
+func _build_cells(board: Board) -> void:
+	var grid := board.grid
+	var regions := board.regions
+	var multimesh := _cells.multimesh
+	var count := grid.width * grid.height
+	if multimesh.instance_count != count:
+		multimesh.instance_count = count
+	var now: float = field._now
+	var reduced: bool = field._reduced()
+	var show_grid: bool = Settings.value("show_grid")
+	var inset := 0.92 if show_grid else 1.0
+
+	var locked := {}
+	for pen in board.pens:
+		if field._shows_locked(pen.locked):
+			locked[pen.region] = true
+	var pulse := {}
+	for p in field._pulses:
+		var region := regions.region_at(p["cell"])
+		if region != Grid.Regions.NONE:
+			pulse[region] = maxf(pulse.get(region, 0.0), 1.0 - (now - p["t0"]) / field.LOCK_PULSE)
+
+	var c_open := Palette.c("open")
+	var c_filled := Palette.c("filled")
+	var c_border := Palette.c("filled").darkened(0.15)
+	var c_pen := Palette.c("pen_locked")
+	var c_sweep := Palette.c("filled_rim").lightened(0.2)
+	var sweep: Dictionary = field._sweep
+	var done: Array[Vector2i] = []
+	var buffer := PackedFloat32Array()
+	buffer.resize(count * 16)
+	var i := 0
+	for y in grid.height:
+		for x in grid.width:
+			var cell := Vector2i(x, y)
+			var border := x == 0 or y == 0 or x == grid.width - 1 or y == grid.height - 1
+			var height := IsoProjection.TILE_HEIGHT
+			var side := inset
+			var color := c_open
+			if grid.is_filled(cell):
+				height = IsoProjection.BORDER_HEIGHT if border else IsoProjection.BLOCK_HEIGHT
+				side = 1.0
+				color = c_border if border else c_filled
+				if sweep.has(cell):
+					var t: float = now - sweep[cell]
+					var k: float = t / field.SWEEP_FADE
+					if t < 0.0:
+						height = IsoProjection.TILE_HEIGHT
+						side = inset
+						color = c_open
+					elif k >= 1.0:
+						done.append(cell)
+					else:
+						color = c_sweep.lerp(c_filled, k)
+						if not reduced:
+							# Captured space rises out of the floor.
+							height = lerpf(IsoProjection.TILE_HEIGHT, height, 1.0 - pow(1.0 - k, 3.0))
+			else:
+				var region := regions.region_at(cell)
+				if locked.has(region):
+					color = c_pen.lerp(c_pen.lightened(0.45), pulse.get(region, 0.0))
+			var o := i * 16
+			buffer[o] = side
+			buffer[o + 3] = x + 0.5
+			buffer[o + 5] = height
+			buffer[o + 7] = height * 0.5
+			buffer[o + 10] = side
+			buffer[o + 11] = y + 0.5
+			buffer[o + 12] = color.r
+			buffer[o + 13] = color.g
+			buffer[o + 14] = color.b
+			buffer[o + 15] = 1.0
+			i += 1
+	multimesh.buffer = buffer
+	for cell in done:
+		sweep.erase(cell)
+
+
+func _sync_halves(board: Board) -> void:
+	while _halves.size() < board.halves.size():
+		var mesh := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3.ONE
+		mesh.mesh = box
+		var material := ShaderMaterial.new()
+		material.shader = _stripe_shader
+		mesh.material_override = material
+		add_child(mesh)
+		_halves.append(mesh)
+	var scroll: float = 0.0 if field._reduced() else field._now * STRIPE_SPEED
+	for i in _halves.size():
+		var mesh := _halves[i]
+		mesh.visible = i < board.halves.size()
+		if not mesh.visible:
+			continue
+		var half := board.halves[i]
+		var rect := half.rect()
+		var target := maxf(half.target_length(board.grid), 0.01)
+		var height := IsoProjection.BLOCK_HEIGHT * lerpf(HALF_START, 1.0, clampf(half.length / target, 0.0, 1.0))
+		mesh.transform = Transform3D(Basis.from_scale(Vector3(rect.size.x, height, rect.size.y)),
+			Vector3(rect.get_center().x, height * 0.5, rect.get_center().y))
+		var material := mesh.material_override as ShaderMaterial
+		material.set_shader_parameter("color", field._half_color(half))
+		material.set_shader_parameter("stripe", Palette.c("stripe"))
+		material.set_shader_parameter("dir", Vector2(half.direction))
+		material.set_shader_parameter("scroll", scroll)
+
+
+func _sync_balls(board: Board) -> void:
+	while _balls.size() < board.balls.size():
+		var ball := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 1.0
+		sphere.height = 2.0
+		sphere.radial_segments = 24
+		sphere.rings = 12
+		ball.mesh = sphere
+		var material := StandardMaterial3D.new()
+		material.emission_enabled = true
+		ball.material_override = material
+		add_child(ball)
+		_balls.append(ball)
+		var shadow := MeshInstance3D.new()
+		var plane := PlaneMesh.new()
+		plane.size = Vector2.ONE
+		shadow.mesh = plane
+		shadow.material_override = _shadow_material.duplicate()
+		add_child(shadow)
+		_shadows.append(shadow)
+	var frozen := board.is_frozen()
+	for i in _balls.size():
+		var shown := i < board.balls.size()
+		_balls[i].visible = shown
+		_shadows[i].visible = shown
+		if not shown:
+			continue
+		var ball := board.balls[i]
+		var r := ball.radius
+		_balls[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r), Vector3(ball.position.x, r, ball.position.y))
+		_shadows[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r * 5.0), Vector3(ball.position.x, IsoProjection.TILE_HEIGHT + 0.005, ball.position.y))
+		var color := Palette.c("ball_locked") if field._shows_locked(ball.locked) else Palette.c("ball")
+		if frozen:
+			color = color.lerp(Palette.c("frozen"), 0.6)
+		var material := _balls[i].material_override as StandardMaterial3D
+		material.albedo_color = color
+		material.emission = color * 0.35
+		(_shadows[i].material_override as StandardMaterial3D).albedo_color = Color(color, 0.22 if field._shows_locked(ball.locked) else 0.35)

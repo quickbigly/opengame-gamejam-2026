@@ -142,7 +142,12 @@ export async function toPage(page, x, y) {
 }
 
 /** The centre of field cell [cx, cy] (fractions allowed), in canvas pixels. */
-export const cellCentre = (s, cx, cy) => [s.field.origin[0] + cx * s.field.cell, s.field.origin[1] + cy * s.field.cell];
+export const cellCentre = (s, cx, cy) => {
+  const f = s.field.floor;
+  if (!f) return [s.field.origin[0] + cx * s.field.cell, s.field.origin[1] + cy * s.field.cell];
+  // Either view: the floor maps to the canvas affinely (field.gd floor_state()).
+  return [f.origin[0] + cx * f.x[0] + cy * f.y[0], f.origin[1] + cx * f.x[1] + cy * f.y[1]];
+};
 
 export async function moveTo(page, x, y) {
   const [px, py] = await toPage(page, x, y);

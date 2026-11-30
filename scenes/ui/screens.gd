@@ -27,6 +27,8 @@ var _cards: Array[Button] = []
 ## What Esc does on the current screen, if anything.
 var _back_action := Callable()
 var _opened_at := 0.0
+## Seconds of engine time (never the wall clock, so `--write-movie` films it true).
+var _clock := 0.0
 
 
 ## The game's name drawn in cells, like the field's walls.
@@ -44,11 +46,10 @@ class Wordmark extends Control:
 		" ": ["..", "..", "..", "..", ".."],
 	}
 	const TEXT := "BOXED IN"
-	var _shown_at := 0.0
+	var _elapsed := 0.0
 
 	func _ready() -> void:
 		custom_minimum_size = Vector2(_columns() * CELL, 5 * CELL + 16)
-		_shown_at = Time.get_ticks_msec() / 1000.0
 
 	func _columns() -> int:
 		var count := 0
@@ -56,11 +57,12 @@ class Wordmark extends Control:
 			count += LETTERS[ch][0].length() + 1
 		return count - 1
 
-	func _process(_delta: float) -> void:
+	func _process(delta: float) -> void:
+		_elapsed += delta
 		queue_redraw()
 
 	func _draw() -> void:
-		var now := Time.get_ticks_msec() / 1000.0 - _shown_at
+		var now := _elapsed
 		var reduced: bool = Settings.reduced_motion()
 		var x0 := (size.x - _columns() * CELL) * 0.5
 		var column := 0
@@ -97,6 +99,10 @@ func _ready() -> void:
 	_apply_theme()
 	Settings.changed.connect(_apply_theme)
 	hide_all()
+
+
+func _process(delta: float) -> void:
+	_clock += delta
 
 
 func _apply_theme() -> void:
@@ -395,7 +401,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _open(width: float, dim := 0.7) -> VBoxContainer:
 	hide_all()
 	_root.visible = true
-	_opened_at = Time.get_ticks_msec() / 1000.0
+	_opened_at = _clock
 	var shade := ColorRect.new()
 	shade.color = Color(Palette.c("background"), dim)
 	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -453,7 +459,7 @@ func _confirm_button(text: String, confirm_text: String, action: Callable) -> Bu
 		button.remove_theme_color_override("font_focus_color")
 		button.remove_theme_color_override("font_hover_color")
 	button.pressed.connect(func() -> void:
-		var now := Time.get_ticks_msec() / 1000.0
+		var now := _clock
 		if now - armed_at[0] <= CONFIRM_TIME:
 			action.call()
 			return
@@ -473,7 +479,7 @@ func _wire_sounds(control: Control, press_sound: bool) -> void:
 		if control.focus_mode != Control.FOCUS_NONE and not control.has_focus():
 			control.grab_focus())
 	control.focus_entered.connect(func() -> void:
-		if Time.get_ticks_msec() / 1000.0 - _opened_at > QUIET_AFTER_OPEN:
+		if _clock - _opened_at > QUIET_AFTER_OPEN:
 			Audio.play("ui_move"))
 	if press_sound and control is BaseButton:
 		(control as BaseButton).pressed.connect(func() -> void: Audio.play("ui_select"))
