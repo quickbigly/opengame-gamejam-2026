@@ -23,7 +23,7 @@
 .EXAMPLE
     .\dev.ps1 -Shots --out=C:/temp/shots   # screenshot tour of every screen
 .EXAMPLE
-    .\dev.ps1 -Film --seed=7  # film a bot-played run to buildideooxed-in-gameplay.mp4 (needs ffmpeg)
+    .\dev.ps1 -Film --seed=7  # film a bot-played run to build\video\iced-in-gameplay.mp4 (needs ffmpeg)
 .EXAMPLE
     .\dev.ps1 -Web            # export the web build to build\web
 .EXAMPLE
@@ -289,7 +289,7 @@ if ($Setup) {
     if ($LASTEXITCODE -ne 0) {
         throw "The film run failed (Godot exit code $LASTEXITCODE)."
     }
-    $video = Join-Path $BuildDir 'videooxed-in-gameplay.mp4'
+    $video = Join-Path $BuildDir 'video\iced-in-gameplay.mp4'
     New-Item -ItemType Directory -Force (Split-Path $video) | Out-Null
     & ffmpeg -v error -y -framerate 60 -i (Join-Path $frames 'frame%08d.png') -i (Join-Path $frames 'frame.wav') `
         -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -vf 'scale=out_color_matrix=bt709' `

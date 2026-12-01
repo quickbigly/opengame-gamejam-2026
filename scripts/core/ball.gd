@@ -10,13 +10,15 @@ const DEFAULT_SPEED := 10.0  # cells per second
 ## Each substep moves the ball at most this fraction of its radius, so it can't skip a wall.
 const MAX_STEP_OF_RADIUS := 0.5
 
+## Rule names, used by the test hooks and the balance tools. Players see KIND_LABELS.
 const KIND_NAMES := ["Basic", "Swift", "Big", "Splitter", "Drifter"]
+const KIND_LABELS := ["Penguin", "Puffin", "Walrus", "Snowball", "Tuber"]
 const KIND_TEXT := [
-	"Bounces at a steady speed.",
-	"Moves 1.5× as fast.",
-	"Twice the size, and counts as 1.5 balls toward its pen's limit.",
-	"Splits in two the first time its space drops below half the field.",
-	"Its path curves, so straight lines lie.",
+	"Belly-slides at a steady speed.",
+	"Not a penguin, and in a hurry: 1.5× as fast.",
+	"Twice the size, and counts as 1.5 penguins toward its huddle's limit.",
+	"Two chicks in a snowball. It bursts into two penguins the first time its space drops below half the floe.",
+	"Spins in an inner tube, so its path curves and straight lines lie.",
 ]
 const SWIFT_SPEED := 1.5
 const BIG_RADIUS := 2.0

@@ -1,6 +1,6 @@
-# Boxed In
+# Iced In
 
-A ball-trapping arcade puzzler with roguelite upgrades, made in Godot for the OpenGame Game Jam 2026. Grow walls to split the field, box every ball into a small enough pen, and level up into a new build each run.
+A penguin-wrangling arcade puzzler with roguelite upgrades, made in Godot for the OpenGame Game Jam 2026. Dig snow walls to split the ice floe, huddle every penguin into a small enough space, and level up into a new build each run. (Formerly "Boxed In": the code and docs still say ball, wall and pen for the rules; players see penguin, snow wall and huddle.)
 
 - Design: [docs/design.md](docs/design.md)
 - Build plan: [docs/plan.md](docs/plan.md)

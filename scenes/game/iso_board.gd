@@ -1,5 +1,6 @@
 extends Node3D
-## The 2.5D view's board: the floor, filled cells as low blocks, growing walls and balls, under a
+## The 2.5D view's board: the ice floor, filled cells as low snow blocks, growing walls with a
+## crew digging at each tip, the creatures (Sprites) and decor on captured snow, under a
 ## fixed orthographic camera (see IsoProjection). It only reads the field's board and effects
 ## state; field.gd still steps the board and draws the HUD, meters, marks and effects on top.
 ## Turned on with `--view=iso`. Prototype: see docs/plan-iso.md.
@@ -38,12 +39,24 @@ var field: Node2D
 var _camera: Camera3D
 var _environment: Environment
 var _cells: MultiMeshInstance3D
+## Under the floor tiles: shows between them as the grid's lines.
+var _floor: MeshInstance3D
 var _cells_signature := ""
 var _stripe_shader: Shader
 var _halves: Array[MeshInstance3D] = []
-var _balls: Array[MeshInstance3D] = []
+var _crews: Array[Sprite3D] = []
+var _balls: Array[Sprite3D] = []
 var _shadows: Array[MeshInstance3D] = []
 var _shadow_material: StandardMaterial3D
+var _decor: Array[Sprite3D] = []
+var _decor_key := ""
+
+## Sprites stand on the floor but are drawn this far toward the camera (in cells), so a block
+## just behind a creature never clips its head, while a block in front still hides its feet.
+const LIFT := 0.45
+## Drawn heights, in cells.
+const CREW_HEIGHT := 1.5
+const DECOR_HEIGHT := {"igloo": 0.95, "flag": 1.0}
 
 
 func _ready() -> void:
@@ -85,14 +98,20 @@ func _ready() -> void:
 	_cells.multimesh = multimesh
 	add_child(_cells)
 
+	_floor = MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT)
+	_floor.mesh = plane
+	_floor.position = Vector3(Grid.DEFAULT_WIDTH * 0.5, 0.002, Grid.DEFAULT_HEIGHT * 0.5)
+	_floor.material_override = StandardMaterial3D.new()
+	add_child(_floor)
+
 	_stripe_shader = Shader.new()
 	_stripe_shader.code = STRIPE_SHADER
-	# Under each ball, a pool of its own light on the floor: on this dark floor a dark shadow
-	# barely shows, but a glow does, and it pins the ball to the floor just the same.
+	# A soft shadow on the ice under each creature pins it to the floor.
 	_shadow_material = StandardMaterial3D.new()
 	_shadow_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_shadow_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_shadow_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_shadow_material.albedo_texture = field._glow_texture
 
 
@@ -107,6 +126,7 @@ func sync() -> void:
 	transform.origin += -iso.basis.x * shake.x / iso.scale + iso.basis.y * shake.y / iso.scale
 	_camera.transform = transform
 	_environment.background_color = Palette.c("background")
+	(_floor.material_override as StandardMaterial3D).albedo_color = Palette.c("grid_line")
 	var board: Board = field.board
 	visible = board != null
 	if board == null:
@@ -115,6 +135,7 @@ func sync() -> void:
 	if signature != _cells_signature:
 		_cells_signature = signature
 		_build_cells(board)
+	_sync_decor(board)
 	_sync_halves(board)
 	_sync_balls(board)
 
@@ -227,22 +248,102 @@ func _sync_halves(board: Board) -> void:
 		material.set_shader_parameter("stripe", Palette.c("stripe"))
 		material.set_shader_parameter("dir", Vector2(half.direction))
 		material.set_shader_parameter("scroll", scroll)
+	_sync_crews(board)
+
+
+## A crew member in the half's parka, digging at each growing tip.
+func _sync_crews(board: Board) -> void:
+	while _crews.size() < board.halves.size():
+		_crews.append(_new_sprite())
+	for i in _crews.size():
+		var crew := _crews[i]
+		crew.visible = i < board.halves.size() and board.halves[i].is_growing()
+		if not crew.visible:
+			continue
+		var half := board.halves[i]
+		var tip := Vector2(half.origin) + Vector2(0.5, 0.5) + Vector2(half.direction) * half.length
+		var target := maxf(half.target_length(board.grid), 0.01)
+		var height := IsoProjection.BLOCK_HEIGHT * lerpf(HALF_START, 1.0, clampf(half.length / target, 0.0, 1.0))
+		crew.texture = Sprites.texture("crew", field._half_color(half))
+		crew.flip_h = _faces_left(Vector2(half.direction))
+		var dig := 0.0 if field._reduced() else absf(sin(field._now * 10.0 + i)) * 0.06
+		_place(crew, Vector3(tip.x, height + dig, tip.y), CREW_HEIGHT, 0.3)
+
+
+## Igloos and flags on captured snow: on filled cells with snow all around (so they never stand
+## next to open ice), spread out, chosen by the cell so they stay put. Worked out again when
+## the grid changes and no capture is still rising.
+func _sync_decor(board: Board) -> void:
+	var grid := board.grid
+	var key := "%d %d" % [board.get_instance_id(), grid.open_count()]
+	if key == _decor_key or not field._sweep.is_empty():
+		return
+	_decor_key = key
+	var spots: Array[Vector2i] = []
+	for y in range(3, grid.height - 3):
+		for x in range(3, grid.width - 3):
+			var spot_hash := ((x * 73856093) ^ (y * 19349663)) & 0x7fffffff
+			if spot_hash % 19 != 0:
+				continue
+			var cell := Vector2i(x, y)
+			if not _snow_around(grid, cell, 2):
+				continue
+			var crowded := false
+			for other in spots:
+				if absi(other.x - x) + absi(other.y - y) < 6:
+					crowded = true
+					break
+			if not crowded:
+				spots.append(cell)
+	while _decor.size() < spots.size():
+		_decor.append(_new_sprite())
+	for i in _decor.size():
+		var sprite := _decor[i]
+		sprite.visible = i < spots.size()
+		if not sprite.visible:
+			continue
+		var cell := spots[i]
+		var art := "flag" if ((cell.x * 7 + cell.y * 13) % 4) == 0 else "igloo"
+		sprite.texture = Sprites.texture(art)
+		sprite.flip_h = (cell.x + cell.y) % 2 == 0
+		_place(sprite, Vector3(cell.x + 0.5, IsoProjection.BLOCK_HEIGHT, cell.y + 0.5), DECOR_HEIGHT[art], 0.0)
+
+
+func _snow_around(grid: Grid, cell: Vector2i, reach: int) -> bool:
+	for dy in range(-reach, reach + 1):
+		for dx in range(-reach, reach + 1):
+			if not grid.is_filled(cell + Vector2i(dx, dy)):
+				return false
+	return true
+
+
+func _new_sprite() -> Sprite3D:
+	var sprite := Sprite3D.new()
+	sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sprite.shaded = false
+	sprite.alpha_cut = SpriteBase3D.ALPHA_CUT_OPAQUE_PREPASS
+	sprite.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	add_child(sprite)
+	return sprite
+
+
+## Stands a sprite with its feet at `foot` (board space: x, height, y), `height` cells tall,
+## drawn `lift` cells toward the camera.
+func _place(sprite: Sprite3D, foot: Vector3, height: float, lift: float) -> void:
+	var pixels := float(sprite.texture.get_height())
+	sprite.pixel_size = height / pixels
+	sprite.offset = Vector2(0.0, pixels * 0.5)
+	sprite.position = foot + _camera.transform.basis.z * lift
+
+
+## Whether a heading on the board points left on screen.
+func _faces_left(heading: Vector2) -> bool:
+	return field.cell_to_screen(Vector2(10, 10) + heading).x < field.cell_to_screen(Vector2(10, 10)).x
 
 
 func _sync_balls(board: Board) -> void:
 	while _balls.size() < board.balls.size():
-		var ball := MeshInstance3D.new()
-		var sphere := SphereMesh.new()
-		sphere.radius = 1.0
-		sphere.height = 2.0
-		sphere.radial_segments = 24
-		sphere.rings = 12
-		ball.mesh = sphere
-		var material := StandardMaterial3D.new()
-		material.emission_enabled = true
-		ball.material_override = material
-		add_child(ball)
-		_balls.append(ball)
+		_balls.append(_new_sprite())
 		var shadow := MeshInstance3D.new()
 		var plane := PlaneMesh.new()
 		plane.size = Vector2.ONE
@@ -251,6 +352,7 @@ func _sync_balls(board: Board) -> void:
 		add_child(shadow)
 		_shadows.append(shadow)
 	var frozen := board.is_frozen()
+	var reduced: bool = field._reduced()
 	for i in _balls.size():
 		var shown := i < board.balls.size()
 		_balls[i].visible = shown
@@ -258,13 +360,19 @@ func _sync_balls(board: Board) -> void:
 		if not shown:
 			continue
 		var ball := board.balls[i]
-		var r := ball.radius
-		_balls[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r), Vector3(ball.position.x, r, ball.position.y))
-		_shadows[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r * 5.0), Vector3(ball.position.x, IsoProjection.TILE_HEIGHT + 0.005, ball.position.y))
-		var color := Palette.c("ball_locked") if field._shows_locked(ball.locked) else Palette.c("ball")
+		var sprite := _balls[i]
+		var art: Array = Sprites.for_kind(ball.kind)
+		sprite.texture = Sprites.texture(art[0])
+		if ball.velocity != Vector2.ZERO:
+			sprite.flip_h = _faces_left(ball.velocity)
+		var locked: bool = field._shows_locked(ball.locked)
+		var tint := Color(0.78, 0.95, 0.85) if locked else Color.WHITE
 		if frozen:
-			color = color.lerp(Palette.c("frozen"), 0.6)
-		var material := _balls[i].material_override as StandardMaterial3D
-		material.albedo_color = color
-		material.emission = color * 0.35
-		(_shadows[i].material_override as StandardMaterial3D).albedo_color = Color(color, 0.22 if field._shows_locked(ball.locked) else 0.35)
+			tint = tint * Color(0.72, 0.86, 1.0)
+		sprite.modulate = tint
+		# A little waddle while sliding: a squash in time with its speed.
+		var squash := 1.0 if reduced or frozen else 1.0 + 0.045 * sin(field._now * 16.0 + i * 1.7)
+		_place(sprite, Vector3(ball.position.x, IsoProjection.TILE_HEIGHT, ball.position.y), ball.radius * art[1] * squash, LIFT)
+		var r := ball.radius
+		_shadows[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r * 2.8), Vector3(ball.position.x, IsoProjection.TILE_HEIGHT + 0.005, ball.position.y))
+		(_shadows[i].material_override as StandardMaterial3D).albedo_color = Color(0.06, 0.18, 0.32, 0.22 if locked else 0.34)

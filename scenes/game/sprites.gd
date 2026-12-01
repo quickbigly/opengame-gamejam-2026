@@ -1,0 +1,75 @@
+class_name Sprites
+extends RefCounted
+## The iso view's creature, crew and decor art, drawn as SVG and rasterised once at startup
+## (Godot's SVG module ships in the web templates, so no image files are needed). Each sprite
+## faces right; the board flips it to face the way it's moving. Designs match the penguin
+## mockup: penguin (Basic), puffin (Swift), walrus (Big), snowball (Splitter), tuber (Drifter).
+
+## Rasterising scale: SVG units to texture pixels. High enough to stay sharp when zoomed in.
+const SCALE := 4.0
+
+## name: [svg body, viewBox width, viewBox height]
+const ART := {
+	"penguin": [
+		'<ellipse cx="20" cy="29" rx="13" ry="15.5" fill="#1f2a3c"/><path d="M9 24Q2 32 7 39Q11 32 12.5 27Z" fill="#131b28"/><ellipse cx="22.5" cy="31.5" rx="8.5" ry="11.5" fill="#fbfdff"/><circle cx="20" cy="13" r="9" fill="#1f2a3c"/><ellipse cx="23.5" cy="14" rx="5" ry="5.5" fill="#fbfdff"/><ellipse cx="17" cy="21" rx="3.2" ry="2" fill="#ffd25a"/><circle cx="24.8" cy="12.8" r="1.7" fill="#1f2a3c"/><path d="M27.5 14.5L35 16.8L27.5 19Z" fill="#f5a524"/><ellipse cx="16" cy="45" rx="4.2" ry="2" fill="#f5a524"/><ellipse cx="25.5" cy="45" rx="4.2" ry="2" fill="#f5a524"/>',
+		40, 48],
+	"puffin": [
+		'<ellipse cx="20" cy="30" rx="11" ry="13.5" fill="#1f2a3c"/><path d="M10 26Q4 33 8 39Q11 33 12.5 28Z" fill="#131b28"/><ellipse cx="22" cy="33" rx="7" ry="9.5" fill="#fbfdff"/><circle cx="21" cy="14" r="9" fill="#1f2a3c"/><ellipse cx="23" cy="14.5" rx="6.5" ry="6.5" fill="#eef1f4"/><circle cx="24.5" cy="13" r="1.7" fill="#1f2a3c"/><path d="M28.5 9.5L38 15L28.5 20.5Z" fill="#e8562a"/><path d="M28.5 12L32.5 14.3L32.5 15.7L28.5 18Z" fill="#f5b324"/><ellipse cx="16.5" cy="44.5" rx="4" ry="2" fill="#f07a2a"/><ellipse cx="25" cy="44.5" rx="4" ry="2" fill="#f07a2a"/>',
+		40, 48],
+	"walrus": [
+		'<ellipse cx="36" cy="42" rx="31" ry="20" fill="#86593f"/><ellipse cx="38" cy="49" rx="22" ry="11" fill="#a0715a"/><ellipse cx="54" cy="24" rx="17" ry="15" fill="#976750"/><ellipse cx="22" cy="60" rx="11" ry="4.5" fill="#6b4532"/><ellipse cx="56" cy="61" rx="11" ry="4.5" fill="#6b4532"/><path d="M48 35L47 52L51.5 36Z" fill="#fffaf0"/><path d="M61 35L62 52L57.5 36Z" fill="#fffaf0"/><circle cx="50" cy="31" r="7" fill="#d4a382"/><circle cx="59" cy="31" r="7" fill="#d4a382"/><ellipse cx="54.5" cy="25.5" rx="3.8" ry="2.4" fill="#3f281f"/><circle cx="47" cy="17.5" r="1.9" fill="#2a1b15"/><circle cx="61" cy="17.5" r="1.9" fill="#2a1b15"/>',
+		80, 66],
+	"snowball": [
+		'<circle cx="14" cy="14" r="7.5" fill="#1f2a3c"/><ellipse cx="16" cy="14.5" rx="4" ry="4.5" fill="#fbfdff"/><circle cx="17" cy="13.5" r="1.3" fill="#1f2a3c"/><path d="M19.5 15L24 16.5L19.5 18Z" fill="#f5a524"/><circle cx="34" cy="12" r="7.5" fill="#1f2a3c"/><ellipse cx="32" cy="12.5" rx="4" ry="4.5" fill="#fbfdff"/><circle cx="31" cy="11.5" r="1.3" fill="#1f2a3c"/><path d="M28.5 13L24 14.5L28.5 16Z" fill="#f5a524"/><circle cx="24" cy="29" r="18" fill="#f7fbfe" stroke="#7fa6c2" stroke-width="1.5"/><path d="M10 37a18 18 0 0 0 28 0" fill="none" stroke="#d6e6f0" stroke-width="4" stroke-linecap="round"/><polyline points="7,30 13,27 18,32 24,27 30,32 35,27 41,30" fill="none" stroke="#2f6f9e" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>',
+		48, 48],
+	"tuber": [
+		'<path d="M4 36A20 8 0 0 1 44 36" fill="none" stroke="#e5484d" stroke-width="7"/><path d="M4 36A20 8 0 0 1 44 36" fill="none" stroke="#ffffff" stroke-width="7" stroke-dasharray="6 9"/><ellipse cx="24" cy="27" rx="10" ry="11" fill="#1f2a3c"/><ellipse cx="25.5" cy="29" rx="6" ry="8" fill="#fbfdff"/><circle cx="24" cy="13" r="8" fill="#1f2a3c"/><ellipse cx="27" cy="14" rx="4.5" ry="5" fill="#fbfdff"/><circle cx="28" cy="12.8" r="1.5" fill="#1f2a3c"/><path d="M30.5 14.5L37 16.5L30.5 18.5Z" fill="#f5a524"/><path d="M14.5 24Q9 28 8 33" stroke="#131b28" stroke-width="3.5" fill="none" stroke-linecap="round"/><path d="M33.5 24Q39 28 40 33" stroke="#131b28" stroke-width="3.5" fill="none" stroke-linecap="round"/><path d="M4 36A20 8 0 0 0 44 36" fill="none" stroke="#e5484d" stroke-width="7"/><path d="M4 36A20 8 0 0 0 44 36" fill="none" stroke="#ffffff" stroke-width="7" stroke-dasharray="6 9"/>',
+		48, 46],
+	"crew": [
+		'<path d="M22 6L25 30" stroke="#6b4a2f" stroke-width="2" stroke-linecap="round"/><path d="M21 29L29 29L27.5 36L22.5 36Z" fill="#9fb3c4"/><rect x="5" y="15" width="15" height="16" rx="5" fill="{c}"/><rect x="6" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><rect x="14" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><path d="M17 19L23 16" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="12.5" cy="10" r="7" fill="{c}"/><circle cx="13.5" cy="10.5" r="4.5" fill="#f1c9a2"/><circle cx="15" cy="10" r=".9" fill="#2a1b15"/>',
+		30, 38],
+	"igloo": [
+		'<path d="M4 28A20 20 0 0 1 44 28Z" fill="#ffffff" stroke="#8fb0c8" stroke-width="1.2"/><path d="M8 20h32M13 13h22M6 24.5h36M16 13v7M28 13v7M22 20v4.5M34 20v4.5M12 20v4.5" stroke="#c6d9e6" stroke-width="1.1"/><path d="M18 28v-6a6 6 0 0 1 12 0v6Z" fill="#35577a"/>',
+		48, 30],
+	"flag": [
+		'<path d="M8 4V34" stroke="#6b4a2f" stroke-width="2.2" stroke-linecap="round"/><path d="M9 5H26L21.5 10L26 15H9Z" fill="#e5484d"/><ellipse cx="8" cy="34" rx="6" ry="2" fill="#d6e6f0"/>',
+		30, 36],
+}
+
+static var _cache := {}
+
+
+## The named sprite as a mipmapped texture, rasterised on first use. `tint` fills the art's
+## "{c}" placeholders (the crew's parka).
+static func texture(art_name: String, tint := Color.WHITE) -> Texture2D:
+	var key := "%s %s" % [art_name, tint.to_html(false)]
+	if _cache.has(key):
+		return _cache[key]
+	var art: Array = ART[art_name]
+	var body: String = (art[0] as String).replace("{c}", "#" + tint.to_html(false))
+	var svg := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">%s</svg>' % [art[1], art[2], art[1], art[2], body]
+	var image := Image.new()
+	var error := image.load_svg_from_string(svg, SCALE)
+	if error != OK:
+		push_error("Sprites: could not rasterise '%s' (error %d)" % [art_name, error])
+		image = Image.create(int(art[1] * SCALE), int(art[2] * SCALE), false, Image.FORMAT_RGBA8)
+		image.fill(Color.MAGENTA)
+	image.generate_mipmaps()
+	var result := ImageTexture.create_from_image(image)
+	_cache[key] = result
+	return result
+
+
+## The art for a ball kind, and its drawn height as a multiple of the ball's radius. They're
+## drawn larger than the ball so they read at the fitted zoom; the shadow shows the true size.
+static func for_kind(kind: Ball.Kind) -> Array:
+	match kind:
+		Ball.Kind.SWIFT:
+			return ["puffin", 4.6]
+		Ball.Kind.BIG:
+			return ["walrus", 3.0]
+		Ball.Kind.SPLITTER:
+			return ["snowball", 4.0]
+		Ball.Kind.DRIFTER:
+			return ["tuber", 4.4]
+	return ["penguin", 4.6]

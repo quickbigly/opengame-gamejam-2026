@@ -287,19 +287,19 @@ func _on_event(event: Dictionary) -> void:
 			elif event["spared"]:
 				_flash = maxf(_flash, 0.4)
 				Audio.play("break", 1.3, -6.0)
-				_float("Close call!", rect.get_center(), Palette.c("xp"), 18)
+				_float("Thin ice!", rect.get_center(), Palette.c("xp"), 18)
 			else:
 				_flash = 1.0
 				_shake = SHAKE_BREAK
 				_hit_stop = HIT_STOP
 				Audio.play("break")
-				_float("-1 life", rect.get_center(), Palette.c("bad"), 20)
+				_float("-1 mitten", rect.get_center(), Palette.c("bad"), 20)
 				_shards(rect)
 		"half_shielded":
 			var at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
 			_ring(at, 6.0, 40.0, 0.35, Palette.c("text"))
 			Audio.play("shield")
-			_float("Shielded", at, Palette.c("text"), 16)
+			_float("Packed snow!", at, Palette.c("text"), 16)
 		"pen_locked":
 			_pulses.append({"cell": event["cell"], "t0": _now})
 			var step: int = LOCK_STEPS[mini(_locks_this_stage, LOCK_STEPS.size() - 1)]
@@ -454,7 +454,7 @@ func _try_wall(cell: Vector2i, cross: bool) -> void:
 		Audio.play("blocked")
 		_ring(_cell_center(cell), 4.0, 18.0, 0.25, Palette.c("bad"))
 		# Say why, at most twice a second: a refused click otherwise does nothing a player can read.
-		var why: String = {"busy": "Wall still building", "ball": "A ball is in the way", "wall": "A wall is in the way"}.get(blocker, "")
+		var why: String = {"busy": "Wall still building", "ball": "A penguin is in the way", "wall": "A wall is in the way"}.get(blocker, "")
 		if why != "" and _now - _last_refusal > 0.5:
 			_last_refusal = _now
 			_float(why, _cell_center(cell) + Vector2(0, -14), Palette.c("text"), 15)
@@ -733,6 +733,7 @@ func _draw_preview() -> void:
 		_preview_mode = "busy"
 		_draw_cells_rect(cell_rect, Color(dim, 0.7), 1.5)
 		_draw_direction_icon(origin.get_center() + Vector2(20, 18), dim)
+		draw_string_outline(_font, origin.position + Vector2(CELL + 6, -2), "wall building", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, Palette.c("background"))
 		draw_string(_font, origin.position + Vector2(CELL + 6, -2), "wall building", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, dim)
 		return
 	var color := Palette.c("preview") if blocker == "" else Palette.c("preview_blocked")
@@ -837,37 +838,63 @@ func _draw_snaps() -> void:
 		draw_rect(rect.grow(2.0 * (1.0 - k)), color)
 
 
-## Each special ball has its own mark, so kinds never read by colour alone.
+## Each special ball has its own mark, so kinds never read by colour alone. In the iso view
+## the 3D board draws each creature (its shape is its mark); a puffin also kicks up snow behind
+## it and a walrus sits in a dashed halo on the ice.
 func _draw_balls() -> void:
 	var frozen := board.is_frozen()
+	var mark := Palette.c("ball_mark")
 	for ball in board.balls:
 		var color := Palette.c("ball_locked") if _shows_locked(ball.locked) else Palette.c("ball")
 		if frozen:
 			color = color.lerp(Palette.c("frozen"), 0.6)
-		var at := _to_screen(ball.position, ball.radius)
 		var r := ball.radius * (iso.scale if iso else CELL)
 		# The way it's going, as drawn (in the iso view the floor is turned and foreshortened).
 		var heading := (_to_screen(ball.position + ball.velocity.normalized()) - _to_screen(ball.position)).normalized()
+		if iso:
+			var floor_at := _to_screen(ball.position)
+			match ball.kind:
+				Ball.Kind.SWIFT:
+					for i in 3:
+						draw_circle(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22), true, -1.0, true)
+				Ball.Kind.BIG:
+					_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
+			if frozen:
+				_draw_floor_ring(ball.position, ball.radius + 0.15, Color(Palette.c("frozen"), 0.9), false)
+			continue
+		var at := _to_screen(ball.position, ball.radius)
 		match ball.kind:
 			Ball.Kind.SWIFT:
 				for i in 3:
 					draw_circle(at - heading * r * (1.2 + i * 0.9), r * (0.55 - i * 0.15), Color(color, 0.45 - i * 0.12), true, -1.0, true)
 			Ball.Kind.BIG:
 				draw_circle(at, r + 3.0, Color(color, 0.3), false, 2.0, true)
-		if not iso:  # the 3D board draws the ball itself; its marks still go on top
-			draw_circle(at, r, color, true, -1.0, true)
-		if _shows_locked(ball.locked) and not iso:
+		draw_circle(at, r, color, true, -1.0, true)
+		if _shows_locked(ball.locked):
 			draw_circle(at, r + 1.0, Palette.c("background"), false, 2.0, true)  # stands out on its pen
 		match ball.kind:
 			Ball.Kind.SWIFT:
-				_draw_chevron(at, heading, r, Palette.c("background"))
+				_draw_chevron(at, heading, r, mark)
 			Ball.Kind.SPLITTER:
 				var across := heading.orthogonal() * r
-				draw_line(at - across, at + across, Palette.c("background"), 2.0, true)
+				draw_line(at - across, at + across, mark, 2.0, true)
 			Ball.Kind.DRIFTER:
-				draw_circle(at, r * 0.45, Palette.c("background"), true, -1.0, true)
+				draw_circle(at, r * 0.45, mark, true, -1.0, true)
 		if frozen:
 			draw_circle(at, r + 2.0, Color(Palette.c("frozen"), 0.8), false, 1.5, true)
+
+
+## A circle lying on the ice (an ellipse as drawn in the iso view), dashed or solid.
+func _draw_floor_ring(centre: Vector2, radius: float, color: Color, dashed: bool) -> void:
+	var points := PackedVector2Array()
+	for i in 33:
+		var angle := TAU * i / 32.0
+		points.append(_to_screen(centre + Vector2(cos(angle), sin(angle)) * radius))
+	if not dashed:
+		draw_polyline(points, color, 2.0, true)
+		return
+	for i in range(0, 32, 2):
+		draw_line(points[i], points[i + 1], color, 2.0, true)
 
 
 ## Swift's mark: an arrowhead inside the ball, pointing the way it's going.
@@ -1000,21 +1027,17 @@ func _draw_hud() -> void:
 	draw_string(_font, Vector2(left, top), stage_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, c_text)
 	draw_string(_font, Vector2(left, top), Run.thousands(run.score), HORIZONTAL_ALIGNMENT_CENTER, width, 26, c_text)
 
-	# Lives: a filled pip per life, hollow up to the cap.
+	# Lives are mittens: a red mitten per life, faint ones up to the cap.
 	var lives_color := Palette.c("bad") if board.lives <= 1 else c_text
 	var pips := maxi(run.max_lives(), board.lives)
 	var pip_x := left + width - 8.0
 	for i in pips:
-		var centre := Vector2(pip_x - i * 18.0, top - 7.0)
-		if pips - 1 - i < board.lives:
-			draw_circle(centre, 6.0, lives_color, true, -1.0, true)
-		else:
-			draw_circle(centre, 6.0, c_dim, false, 1.5, true)
-	draw_string(_font, Vector2(left, top), "Lives  %d" % board.lives, HORIZONTAL_ALIGNMENT_RIGHT, width - pips * 18.0 - 8.0, 18, lives_color)
+		_draw_mitten(Vector2(pip_x - i * 18.0, top - 7.0), pips - 1 - i < board.lives)
+	draw_string(_font, Vector2(left, top), "Mittens  %d" % board.lives, HORIZONTAL_ALIGNMENT_RIGHT, width - pips * 18.0 - 8.0, 18, lives_color)
 
-	var limit_text := "Limit %s per ball  (%d cells)" % [Run.percent(board.pen_limit), floori(board.pen_limit_cells())]
+	var limit_text := "Huddle limit %s per penguin  (%d cells)" % [Run.percent(board.pen_limit), floori(board.pen_limit_cells())]
 	draw_string(_font, Vector2(left, bottom), limit_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, c_dim)
-	var boxed_text := "Boxed  %d / %d" % [board.locked_count(), board.balls.size()]
+	var boxed_text := "Huddled  %d / %d" % [board.locked_count(), board.balls.size()]
 	draw_string(_font, Vector2(left, bottom), boxed_text, HORIZONTAL_ALIGNMENT_RIGHT, width, 16, Palette.c("good") if board.locked_count() == board.balls.size() else c_dim)
 
 	# XP bar, centred under the score.
@@ -1029,6 +1052,16 @@ func _draw_hud() -> void:
 
 	_draw_left_column()
 	_draw_right_column()
+
+
+## A mitten, centred on `centre`: red with a white cuff when held, faint when not.
+func _draw_mitten(centre: Vector2, held: bool) -> void:
+	var body := Color("e5484d") if held else Color(Palette.c("text_dim"), 0.3)
+	var cuff := Color("f3f6f9") if held else Color(Palette.c("text_dim"), 0.3)
+	draw_circle(centre + Vector2(-0.5, -3.0), 4.5, body, true, -1.0, true)
+	draw_rect(Rect2(centre + Vector2(-5.0, -3.0), Vector2(9.0, 6.5)), body)
+	draw_circle(centre + Vector2(4.5, 0.0), 2.2, body, true, -1.0, true)
+	draw_rect(Rect2(centre + Vector2(-5.5, 3.5), Vector2(10.0, 3.0)), cuff)
 
 
 ## Left of the field: the controls, and the active ability with its charge.
@@ -1049,10 +1082,10 @@ func _draw_left_column() -> void:
 		y += 42.0
 	if board.crossbeam:
 		draw_string(_font, Vector2(COLUMN_LEFT, y), "Shift + click", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text"))
-		draw_string(_font, Vector2(COLUMN_LEFT, y + 17), "+ wall (Crossbeam)", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
+		draw_string(_font, Vector2(COLUMN_LEFT, y + 17), "+ wall: Snow Cross", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
 		y += 42.0
 	# Hits the walls can still take this stage (Hardened Tip, Close Call).
-	for guard in [[board.shield_hits, "Shield", "absorbs a hit"], [board.close_calls, "Close call", "a life is spared"]]:
+	for guard in [[board.shield_hits, "Packed snow", "shrugs off a bump"], [board.close_calls, "Thin ice", "a mitten is spared"]]:
 		if guard[0] > 0:
 			draw_string(_font, Vector2(COLUMN_LEFT, y), "%s  ×%d" % [guard[1], guard[0]], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text"))
 			draw_string(_font, Vector2(COLUMN_LEFT, y + 17), guard[2], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
@@ -1069,7 +1102,7 @@ func _draw_left_column() -> void:
 	draw_rect(key, accent, false, 1.5)
 	draw_string(_font, key.position + Vector2(0, 19), "Q", HORIZONTAL_ALIGNMENT_CENTER, key.size.x, 16, Palette.c("text"))
 	var active_name: String = Upgrades.find(board.active)["name"]
-	draw_string(_font, box.position + Vector2(44, 29), active_name, HORIZONTAL_ALIGNMENT_LEFT, box.size.x - 50, 16, Palette.c("text"))
+	draw_string(_font, box.position + Vector2(42, 28), active_name, HORIZONTAL_ALIGNMENT_LEFT, box.size.x - 46, 14, Palette.c("text"))
 	draw_string(_font, box.position + Vector2(10, 58), "Ready" if ready else "%d / %d walls" % [board.active_charge, board.active_cost], HORIZONTAL_ALIGNMENT_LEFT, box.size.x - 20, 14, accent)
 	var segments := maxi(1, board.active_cost)
 	var seg_width := (box.size.x - 20.0 - (segments - 1) * 3.0) / segments
@@ -1078,33 +1111,25 @@ func _draw_left_column() -> void:
 		draw_rect(seg, accent if i < board.active_charge else Palette.c("grid_line"))
 
 
-## Right of the field: the kinds of ball in play.
+## Right of the field: who is on the ice, each with its picture on an ice tile.
 func _draw_right_column() -> void:
 	var x := FIELD_ORIGIN.x + board.grid.width * CELL + 16.0
 	var y := FIELD_ORIGIN.y + 24.0
-	draw_string(_font, Vector2(x, y), "Balls", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text_dim"))
+	draw_string(_font, Vector2(x, y), "On the ice", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text_dim"))
 	var counts := {}
 	for ball in board.balls:
 		counts[ball.kind] = counts.get(ball.kind, 0) + 1
 	var kinds := counts.keys()
 	kinds.sort()
 	for kind in kinds:
-		y += 30.0
-		var icon := Vector2(x + 8, y - 5)
-		var color := Palette.c("ball")
-		var r := 6.0
-		if kind == Ball.Kind.BIG:
-			draw_circle(icon, r + 2.5, Color(color, 0.3), false, 1.5, true)
-		if kind == Ball.Kind.SWIFT:
-			draw_circle(icon - Vector2(8, 0), 3.0, Color(color, 0.4), true, -1.0, true)
-		draw_circle(icon, r, color, true, -1.0, true)
-		if kind == Ball.Kind.SWIFT:
-			_draw_chevron(icon, Vector2.RIGHT, r, Palette.c("background"))
-		if kind == Ball.Kind.SPLITTER:
-			draw_line(icon - Vector2(0, r), icon + Vector2(0, r), Palette.c("background"), 2.0)
-		if kind == Ball.Kind.DRIFTER:
-			draw_circle(icon, r * 0.45, Palette.c("background"), true, -1.0, true)
-		draw_string(_font, Vector2(x + 22, y), "%s ×%d" % [Ball.KIND_NAMES[kind], counts[kind]], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH - 22, 14, Palette.c("text"))
+		y += 36.0
+		var tile := Rect2(x, y - 22.0, 28.0, 30.0)
+		draw_rect(tile, Palette.c("open"))
+		var texture := Sprites.texture(Sprites.for_kind(kind)[0])
+		var fit := minf(24.0 / texture.get_width(), 26.0 / texture.get_height())
+		var drawn := texture.get_size() * fit
+		draw_texture_rect(texture, Rect2(tile.position + Vector2((tile.size.x - drawn.x) * 0.5, tile.size.y - drawn.y - 2.0), drawn), false)
+		draw_string(_font, Vector2(x + 36, y - 2), "%s ×%d" % [Ball.KIND_LABELS[kind], counts[kind]], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH - 36, 14, Palette.c("text"))
 
 
 func _draw_floaters() -> void:

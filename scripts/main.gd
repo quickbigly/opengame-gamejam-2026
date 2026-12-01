@@ -83,7 +83,7 @@ func _ready() -> void:
 
 	_load_best()
 	_show_title()
-	print("Boxed In ready")
+	print("Iced In ready")
 
 
 ## On the web, mirrors a short summary to window.boxedIn whenever it changes, so a browser test

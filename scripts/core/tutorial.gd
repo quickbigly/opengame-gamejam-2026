@@ -9,19 +9,19 @@ extends RefCounted
 ## once that many walls have been started.
 const STEPS := {
 	1: [
-		{"text": "Click an empty spot to build a wall. It grows both ways from where you click.",
+		{"text": "Click open ice to start a snow wall. Two crews dig it both ways from where you click.",
 			"until": "wall_started"},
-		{"text": "Right-click or Space turns your next wall. The outline shows which way it will grow.",
+		{"text": "Right-click or Space turns your next wall. The outline shows which way it will go.",
 			"until": "turned", "skip_after": 4},
-		{"text": "A ball that touches a growing wall breaks it, and you lose a life. Finished walls are safe.",
+		{"text": "A penguin that bumps a wall still being dug knocks it down, and you lose a mitten. Finished walls are safe.",
 			"seconds": 7.0},
-		{"text": "Space with no ball in it is captured. Cut the ball's space down until it fits the limit (area / limit).",
+		{"text": "Ice with no penguin on it packs into snow. Cut the penguin's space down until it fits the limit (area / limit).",
 			"until": "cleared"},
 	],
 	2: [
-		{"text": "Two balls. Each needs a pen: a space with two balls may be up to twice the limit.",
+		{"text": "Two penguins. A space with two of them may be up to twice the limit.",
 			"seconds": 8.0},
-		{"text": "A pen that fits locks and glows. Box in every ball to clear the stage.",
+		{"text": "A space that fits turns into a huddle and glows. Huddle every penguin to clear the stage.",
 			"until": "cleared"},
 	],
 }

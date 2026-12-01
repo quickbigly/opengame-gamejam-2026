@@ -10,13 +10,13 @@ func test_stage_one_tips_follow_the_player() -> void:
 	tutorial.on_event("wall_started")
 	check(tutorial.tip.begins_with("Right-click"), "then: turn")
 	tutorial.on_event("turned")
-	check(tutorial.tip.begins_with("A ball"), "then: danger")
+	check(tutorial.tip.begins_with("A penguin"), "then: danger")
 	tutorial.update(4.0)
-	check(tutorial.tip.begins_with("A ball"), "danger shows for a while")
+	check(tutorial.tip.begins_with("A penguin"), "danger shows for a while")
 	tutorial.update(4.0)
-	check(tutorial.tip.begins_with("Space"), "then: capture and squeeze")
+	check(tutorial.tip.begins_with("Ice with no penguin"), "then: capture and squeeze")
 	tutorial.update(60.0)
-	check(tutorial.tip.begins_with("Space"), "until the stage clears")
+	check(tutorial.tip.begins_with("Ice with no penguin"), "until the stage clears")
 	tutorial.on_event("cleared")
 	check_equal(tutorial.tip, "", "no tip after the clear")
 
@@ -25,14 +25,14 @@ func test_turn_tip_gives_up_after_a_few_walls() -> void:
 	var tutorial := Tutorial.new(1)
 	for i in 4:
 		tutorial.on_event("wall_started")
-	check(tutorial.tip.begins_with("A ball"), "skipped the turn tip")
+	check(tutorial.tip.begins_with("A penguin"), "skipped the turn tip")
 
 
 func test_a_tip_for_something_already_done_is_skipped() -> void:
 	var tutorial := Tutorial.new(1)
 	tutorial.on_event("turned")  # turned before building anything
 	tutorial.on_event("wall_started")
-	check(tutorial.tip.begins_with("A ball"), "no turn tip: the player already turned")
+	check(tutorial.tip.begins_with("A penguin"), "no turn tip: the player already turned")
 
 
 func test_only_stages_one_and_two_have_tips() -> void:

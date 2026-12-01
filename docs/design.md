@@ -1,6 +1,6 @@
-# Boxed In: Design Doc
+# Iced In: Design Doc
 
-**Status:** draft v2 (2026-11-19, numbers from the M3 balance pass). "Boxed In" is a working title.
+**Status:** draft v2 (2026-11-19, numbers from the M3 balance pass). Renamed from "Boxed In" with the penguin theme (2026-11-30); see "Theme" in section 10. The rules below still use the rule words (ball, wall, pen, life).
 
 **Jam:** OpenGame Game Jam 2026. Entries close **Dec 18, 11:59 pm PT**; our target is Dec 17. Rules: [jam-rules.md](jam-rules.md). Build plan: [plan.md](plan.md).
 
@@ -171,6 +171,22 @@ Title → Run start → Stage intro (balls, pen limit) → Play → Stage clear 
 | Menus | Mouse, or arrows/Enter |
 
 ## 10. Look and Sound
+
+### Theme: Iced In
+
+The field is an ice floe at night; balls are creatures sliding on it, which makes constant-speed diagonal bounces look natural. Mockup: https://claude.ai/artifact/2A2GLABUyZctSBBPR54MMt
+
+| Rule word | On screen |
+| --- | --- |
+| Ball (Basic, Swift, Big, Splitter, Drifter) | Penguin, Puffin, Walrus, Snowball (two chicks; bursts into two penguins), Tuber (a penguin in an inner tube) |
+| Wall half | Snow wall dug by a crew member; blue parka for the half growing left or up, orange for right or down |
+| Captured space | Packed snow; igloos and flags appear on big snowfields (iso view) |
+| Pen, pen limit, locked | Huddle, huddle limit, huddled |
+| Lives | Mittens |
+| Upgrades | Quick Build: Sharper Shovels. Last Stretch: Final Push. Twin Crews: Night Shift. Hardened Tip: Packed Snow. Crossbeam: Snow Cross. Thick Air: Slush. Shrink: Molting Season. Stun: Cold Snap. Loose Fit: Roomy Huddles. Snug Reward: Warm Huddle. Auto-Lock: Close Enough. Greed: Fish Tax. Study: Field Notes. Chain: Avalanche. Reroll: Second Look. Spare: Spare Mittens. Second Wind: Hot Cocoa. Close Call: Thin Ice. Freeze: Fish Bucket. Repel: Foghorn. |
+
+Internal names (ids, `Ball.KIND_NAMES`, the test hooks, `window.boxedIn`) keep the rule words. Players see `Ball.KIND_LABELS`. In the iso view each creature is an SVG sprite (`scenes/game/sprites.gd`), rasterised at startup; its shape carries its kind's mark (the puffin also kicks up snow, the walrus sits in a dashed halo). The flat view keeps discs with marks, in the new palette. The colour notes below predate the theme: the palette is now polar night, ice, snow and the crews' blue and orange (`scripts/core/palette.gd`).
+
 
 - **Look:** clean, flat, high-contrast shapes on a dark field with a soft additive glow on balls, growing walls and locked pens. Each wall half has its own colour (cyan for the half growing left or up, orange for right or down) with a bright tip. Open space has a rim where it meets a wall; a locked pen's rim turns green. The title is the game's name built from cells, with a box around "IN". State never relies on colour alone: growing walls have stripes that move outward, locked pens get a green rim, a padlock and a full meter bar, boxed balls get a dark ring, and each ball kind has its own mark. A locking pen pulses brighter in its own colour, never toward the ball's colour. Menu focus is a thick outline in the text colour; a switch that's on is a tinted fill. Upgrade rarity strips get thicker as well as changing colour. The colour-blind palette (Okabe–Ito) swaps red and green for vermilion, blue and yellow.
 - **HUD:** stage, score, lives as pips and the XP bar across the top; the limit and the boxed count under them. Left of the field: the controls, Crossbeam's key and the active ability (Q, its charge as segments). Right: the ball kinds in play. Each pen shows area / limit with a bar.

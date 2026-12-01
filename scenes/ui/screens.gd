@@ -39,13 +39,14 @@ class Wordmark extends Control:
 		"B": ["####.", "#...#", "####.", "#...#", "####."],
 		"O": [".###.", "#...#", "#...#", "#...#", ".###."],
 		"X": ["#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
+		"C": [".####", "#....", "#....", "#....", ".####"],
 		"E": ["#####", "#....", "####.", "#....", "#####"],
 		"D": ["####.", "#...#", "#...#", "#...#", "####."],
 		"I": ["###", ".#.", ".#.", ".#.", "###"],
 		"N": ["#...#", "##..#", "#.#.#", "#..##", "#...#"],
 		" ": ["..", "..", "..", "..", ".."],
 	}
-	const TEXT := "BOXED IN"
+	const TEXT := "ICED IN"
 	var _elapsed := 0.0
 
 	func _ready() -> void:
@@ -66,8 +67,9 @@ class Wordmark extends Control:
 		var reduced: bool = Settings.reduced_motion()
 		var x0 := (size.x - _columns() * CELL) * 0.5
 		var column := 0
-		var a := Palette.c("half_a")
-		var b := Palette.c("half_b")
+		# Ice blue to snow white; the box around "IN" is the beak's orange.
+		var a := Color("7fc3ea")
+		var b := Color.WHITE
 		var total := float(_columns())
 		for ch in TEXT:
 			var rows: Array = LETTERS[ch]
@@ -89,7 +91,7 @@ class Wordmark extends Control:
 		var in_from := (_columns() - 9) * CELL + x0 - 6.0
 		var box := Rect2(in_from, -6.0, 9 * CELL + 12.0, 5 * CELL + 12.0)
 		var box_k := 1.0 if reduced else clampf((now - 0.7) / 0.3, 0.0, 1.0)
-		draw_rect(box, Color(Palette.c("good"), box_k), false, 2.0)
+		draw_rect(box, Color(Palette.c("xp"), box_k), false, 2.0)
 
 
 func _ready() -> void:
@@ -125,13 +127,13 @@ func hide_all() -> void:
 func show_title(best_score: int, best_stage: int) -> void:
 	var box := _open(620, 0.35)
 	box.add_child(Wordmark.new())
-	box.add_child(_label("Box every ball into a pen small enough.\nNo clock. Just nerve.", 20, Palette.c("text_dim")))
+	box.add_child(_label("Huddle every penguin into a space small enough.\nNo clock. Just nerve.", 20, Palette.c("text_dim")))
 	if best_score > 0:
 		box.add_child(_label("Best  %s   ·   furthest  %s" % [Run.thousands(best_score), _stage_name(best_stage)], 18, Palette.c("xp")))
 	box.add_child(_spacer(4))
 	box.add_child(_button("Start run", start_pressed.emit))
 	box.add_child(_button("Settings", settings_pressed.emit))
-	box.add_child(_label("Click: build a wall   ·   Right-click or Space: turn   ·   Esc or P: pause", 14, Palette.c("text_dim")))
+	box.add_child(_label("Click: dig a snow wall   ·   Right-click or Space: turn   ·   Esc or P: pause", 14, Palette.c("text_dim")))
 	_focus_first(box)
 
 
@@ -141,7 +143,7 @@ func show_intro(run: Run) -> void:
 	box.add_child(_label(title, 44, Palette.c("text")))
 	var balls := run.ball_count()
 	var limit_cells := floori(run.pen_limit() * Grid.new().playable_area)
-	box.add_child(_label("%d ball%s   ·   pen limit %s per ball (%d cells)" % [balls, "s" if balls > 1 else "", Run.percent(run.pen_limit()), limit_cells], 20, Palette.c("text")))
+	box.add_child(_label("%d penguin%s   ·   huddle limit %s per penguin (%d cells)" % [balls, "s" if balls > 1 else "", Run.percent(run.pen_limit()), limit_cells], 20, Palette.c("text")))
 	var fresh := StageTable.new_kinds(run.stage)
 	var shown := {}
 	for kind in run.ball_kinds():
@@ -149,32 +151,32 @@ func show_intro(run: Run) -> void:
 			continue
 		shown[kind] = true
 		var is_new: bool = fresh.has(kind)
-		var line := "%s%s: %s" % ["New!  " if is_new else "", Ball.KIND_NAMES[kind], Ball.KIND_TEXT[kind]]
+		var line := "%s%s: %s" % ["New!  " if is_new else "", Ball.KIND_LABELS[kind], Ball.KIND_TEXT[kind]]
 		box.add_child(_label(line, 17, Palette.c("xp") if is_new else Palette.c("text_dim")))
-	box.add_child(_label("Lives  %d" % run.lives, 20, Palette.c("text_dim")))
+	box.add_child(_label("Mittens  %d" % run.lives, 20, Palette.c("text_dim")))
 	if run.stage == 1 and not Settings.value("tips"):
-		box.add_child(_label("Click to build a wall. Right-click or Space turns it.\nA ball that touches a growing wall breaks it and costs a life.\nBox every ball into a pen no bigger than its limit.", 16, Palette.c("text_dim")))
+		box.add_child(_label("Click to dig a snow wall. Right-click or Space turns it.\nA penguin that bumps a wall still being dug knocks it down: you lose a mitten.\nHuddle every penguin into a space no bigger than its limit.", 16, Palette.c("text_dim")))
 	box.add_child(_button("Start stage", begin_pressed.emit))
 	_focus_first(box)
 
 
 func show_clear(run: Run, breakdown: Dictionary, tips_finished := false) -> void:
 	var box := _open(520)
-	box.add_child(_label("Stage %d clear" % run.stage, 44, Palette.c("good")))
+	box.add_child(_label("Everyone's huddled!", 44, Palette.c("good")))
 	var rows := GridContainer.new()
 	rows.columns = 2
 	rows.add_theme_constant_override("h_separation", 48)
 	rows.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_row(rows, "Captures", breakdown["captures"])
+	_row(rows, "Packed snow", breakdown["captures"])
 	if breakdown["combos"] > 0:
 		_row(rows, "Combos", breakdown["combos"])
-	_row(rows, "Squeeze bonus", breakdown["squeeze"])
+	_row(rows, "Huddle bonus", breakdown["squeeze"])
 	if breakdown["clean"] > 0:
-		_row(rows, "Clean clear", breakdown["clean"])
+		_row(rows, "No mittens lost", breakdown["clean"])
 	_row(rows, "Stage total", breakdown["total"], Palette.c("text"))
 	_row(rows, "Score", run.score, Palette.c("text"))
 	box.add_child(rows)
-	box.add_child(_label("+%d life   ·   Lives  %d" % [breakdown["lives_gained"], run.lives], 18, Palette.c("text_dim")))
+	box.add_child(_label("+%d mitten   ·   Mittens  %d" % [breakdown["lives_gained"], run.lives], 18, Palette.c("text_dim")))
 	if tips_finished:
 		box.add_child(_label("That's all the tips. You can turn them back on in Settings.", 15, Palette.c("text_dim")))
 	if run.pending_levels > 0:
@@ -216,9 +218,9 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
 	var box := _open(560)
 	if victory:
 		box.add_child(_label("Victory!", 56, Palette.c("good")))
-		box.add_child(_label("All %d stages boxed in." % run.stage_count(), 20, Palette.c("text")))
+		box.add_child(_label("All %d stages iced in." % run.stage_count(), 20, Palette.c("text")))
 	else:
-		box.add_child(_label("Out of lives", 56, Palette.c("bad")))
+		box.add_child(_label("Out of mittens", 56, Palette.c("bad")))
 		if run.is_endless_stage():
 			box.add_child(_label("Reached %s" % _stage_name(run.stage), 20, Palette.c("text")))
 		else:
@@ -236,7 +238,7 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
 	buttons.add_theme_constant_override("separation", 16)
 	if victory:
-		box.add_child(_label("Keep going in Endless: more balls, tighter pens, score is all that counts.", 16, Palette.c("text_dim")))
+		box.add_child(_label("Keep going in Endless: more penguins, tighter huddles, score is all that counts.", 16, Palette.c("text_dim")))
 		buttons.add_child(_button("Endless", endless_pressed.emit))
 	buttons.add_child(_button("Play again", again_pressed.emit))
 	buttons.add_child(_button("Title", title_pressed.emit))

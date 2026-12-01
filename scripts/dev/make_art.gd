@@ -7,6 +7,7 @@ const LETTERS := {
 	"B": ["####.", "#...#", "####.", "#...#", "####."],
 	"O": [".###.", "#...#", "#...#", "#...#", ".###."],
 	"X": ["#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
+	"C": [".####", "#....", "#....", "#....", ".####"],
 	"E": ["#####", "#....", "####.", "#....", "#####"],
 	"D": ["####.", "#...#", "#...#", "#...#", "####."],
 	"I": ["###", ".#.", ".#.", ".#.", "###"],
@@ -23,7 +24,8 @@ func _initialize() -> void:
 	quit()
 
 
-## A dark tile with a walled pen holding one ball, split by a cyan and an orange wall half.
+## An ice floe split by a blue and an orange wall half, a penguin huddled below and one
+## sliding above.
 func _icon() -> Image:
 	var size := 128
 	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
@@ -35,14 +37,23 @@ func _icon() -> Image:
 	image.fill_rect(Rect2i(64, 60, 44, 8), Palette.c("half_b"))
 	image.fill_rect(Rect2i(20, 68, 88, 40), Palette.c("pen_locked"))
 	image.fill_rect(Rect2i(20, 104, 88, 4), Palette.c("good"))
-	_disc(image, Vector2(64, 88), 11.0, Palette.c("ball_locked"))
-	_disc(image, Vector2(44, 38), 9.0, Palette.c("ball"))
+	_sprite(image, "penguin", Rect2i(50, 70, 28, 34))
+	_sprite(image, "penguin", Rect2i(34, 22, 28, 34))
 	return image
+
+
+## Draws one of the game's sprites into `area` of the image.
+func _sprite(image: Image, art: String, area: Rect2i) -> void:
+	var sprite := Sprites.texture(art).get_image()
+	sprite.clear_mipmaps()
+	sprite.resize(area.size.x, area.size.y, Image.INTERPOLATE_LANCZOS)
+	sprite.convert(Image.FORMAT_RGBA8)
+	image.blend_rect(sprite, Rect2i(Vector2i.ZERO, area.size), area.position)
 
 
 func _splash() -> Image:
 	var cell := 16
-	var text := "BOXED IN"
+	var text := "ICED IN"
 	var columns := 0
 	for ch in text:
 		columns += LETTERS[ch][0].length() + 1
@@ -57,16 +68,14 @@ func _splash() -> Image:
 			for c in rows[r].length():
 				if rows[r][c] == "#":
 					var x: int = column + c
-					var color := Palette.c("half_a").lerp(Palette.c("half_b"), float(x) / columns)
+					var color := Color("7fc3ea").lerp(Color.WHITE, float(x) / columns)
 					image.fill_rect(Rect2i(pad + x * cell + 1, pad + r * cell + 1, cell - 2, cell - 2), color)
 		column += rows[0].length() + 1
+	# A box around "IN", in the beak's orange, as on the title screen.
+	var box := Rect2i(pad + (columns - 9) * cell - 6, pad - 6, 9 * cell + 12, 5 * cell + 12)
+	var orange := Palette.c("xp")
+	image.fill_rect(Rect2i(box.position, Vector2i(box.size.x, 2)), orange)
+	image.fill_rect(Rect2i(box.position + Vector2i(0, box.size.y - 2), Vector2i(box.size.x, 2)), orange)
+	image.fill_rect(Rect2i(box.position, Vector2i(2, box.size.y)), orange)
+	image.fill_rect(Rect2i(box.position + Vector2i(box.size.x - 2, 0), Vector2i(2, box.size.y)), orange)
 	return image
-
-
-func _disc(image: Image, centre: Vector2, radius: float, color: Color) -> void:
-	for y in range(int(centre.y - radius - 1), int(centre.y + radius + 2)):
-		for x in range(int(centre.x - radius - 1), int(centre.x + radius + 2)):
-			var d := Vector2(x + 0.5, y + 0.5).distance_to(centre)
-			var a := clampf(radius - d + 0.5, 0.0, 1.0)
-			if a > 0.0:
-				image.set_pixel(x, y, image.get_pixel(x, y).lerp(color, a))
