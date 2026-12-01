@@ -1,9 +1,10 @@
 extends Node3D
-## The 2.5D view's board: the ice floor, filled cells as low snow blocks, growing walls with a
+## The game's 3D board: the ice floor, filled cells as low snow blocks, growing walls with a
 ## crew digging at each tip, the creatures (Sprites) and decor on captured snow, under a
 ## fixed orthographic camera (see IsoProjection). It only reads the field's board and effects
 ## state; field.gd still steps the board and draws the HUD, meters, marks and effects on top.
-## Turned on with `--view=iso`. Prototype: see docs/plan-iso.md.
+## The creatures are 3D models (Creature) that turn to face the way they slide.
+## Design notes: docs/plan-iso.md.
 
 const STRIPE_SHADER := """
 shader_type spatial;
@@ -29,7 +30,7 @@ void fragment() {
 }
 """
 
-## Stripes move outward this fast, in cells per second (the flat view's STRIPE_SPEED / CELL).
+## Stripes move outward this fast, in cells per second.
 const STRIPE_SPEED := 0.9
 ## The lowest a growing wall stands, as a share of BLOCK_HEIGHT, when it has just started.
 const HALF_START := 0.35
@@ -45,15 +46,16 @@ var _cells_signature := ""
 var _stripe_shader: Shader
 var _halves: Array[MeshInstance3D] = []
 var _crews: Array[Sprite3D] = []
-var _balls: Array[Sprite3D] = []
+var _balls: Array[Creature] = []
+var _last_now := 0.0
 var _shadows: Array[MeshInstance3D] = []
 var _shadow_material: StandardMaterial3D
 var _decor: Array[Sprite3D] = []
 var _decor_key := ""
 
-## Sprites stand on the floor but are drawn this far toward the camera (in cells), so a block
-## just behind a creature never clips its head, while a block in front still hides its feet.
-const LIFT := 0.45
+## Creatures are modelled with the ball's radius as one unit, and drawn this much larger so
+## they read at the fitted zoom (the shadow shows the true size).
+const CREATURE_SIZE := 1.3
 ## Drawn heights, in cells.
 const CREW_HEIGHT := 1.5
 const DECOR_HEIGHT := {"igloo": 0.95, "flag": 1.0}
@@ -342,8 +344,7 @@ func _faces_left(heading: Vector2) -> bool:
 
 
 func _sync_balls(board: Board) -> void:
-	while _balls.size() < board.balls.size():
-		_balls.append(_new_sprite())
+	while _shadows.size() < board.balls.size():
 		var shadow := MeshInstance3D.new()
 		var plane := PlaneMesh.new()
 		plane.size = Vector2.ONE
@@ -351,28 +352,41 @@ func _sync_balls(board: Board) -> void:
 		shadow.material_override = _shadow_material.duplicate()
 		add_child(shadow)
 		_shadows.append(shadow)
+	var now: float = field._now
+	var dt := clampf(now - _last_now, 0.0, 0.1)
+	_last_now = now
 	var frozen := board.is_frozen()
 	var reduced: bool = field._reduced()
-	for i in _balls.size():
+	for i in _shadows.size():
 		var shown := i < board.balls.size()
-		_balls[i].visible = shown
 		_shadows[i].visible = shown
+		if i < _balls.size():
+			_balls[i].visible = shown
 		if not shown:
 			continue
 		var ball := board.balls[i]
-		var sprite := _balls[i]
-		var art: Array = Sprites.for_kind(ball.kind)
-		sprite.texture = Sprites.texture(art[0])
-		if ball.velocity != Vector2.ZERO:
-			sprite.flip_h = _faces_left(ball.velocity)
+		# A slot whose ball changed kind (a Splitter burst, a new stage) gets the right model.
+		if i >= _balls.size() or _balls[i].kind != ball.kind:
+			var creature := Creature.of_kind(ball.kind, i * 1.7)
+			add_child(creature)
+			if i < _balls.size():
+				_balls[i].queue_free()
+				_balls[i] = creature
+			else:
+				_balls.append(creature)
+		var creature := _balls[i]
+		var fresh := creature.ball != ball
+		creature.ball = ball
+		creature.position = Vector3(ball.position.x, IsoProjection.TILE_HEIGHT, ball.position.y)
+		creature.scale = Vector3.ONE * ball.radius * CREATURE_SIZE
+		creature.face(ball.velocity, 0.0 if frozen else dt, fresh or reduced)
+		var still := frozen or reduced
+		creature.animate(now, dt, ball.velocity.length() / (ball.radius * CREATURE_SIZE), still)
 		var locked: bool = field._shows_locked(ball.locked)
 		var tint := Color(0.78, 0.95, 0.85) if locked else Color.WHITE
 		if frozen:
 			tint = tint * Color(0.72, 0.86, 1.0)
-		sprite.modulate = tint
-		# A little waddle while sliding: a squash in time with its speed.
-		var squash := 1.0 if reduced or frozen else 1.0 + 0.045 * sin(field._now * 16.0 + i * 1.7)
-		_place(sprite, Vector3(ball.position.x, IsoProjection.TILE_HEIGHT, ball.position.y), ball.radius * art[1] * squash, LIFT)
+		creature.set_tint(tint)
 		var r := ball.radius
 		_shadows[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r * 2.8), Vector3(ball.position.x, IsoProjection.TILE_HEIGHT + 0.005, ball.position.y))
 		(_shadows[i].material_override as StandardMaterial3D).albedo_color = Color(0.06, 0.18, 0.32, 0.22 if locked else 0.34)

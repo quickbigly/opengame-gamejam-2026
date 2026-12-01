@@ -1,8 +1,9 @@
 extends CanvasLayer
 ## The menu screens, built in code: title, stage intro, stage clear, upgrade pick, end of run,
-## pause and settings. One screen shows at a time over the field. Mouse, or arrows and Enter;
-## Esc goes back where there's somewhere to go back to. Exactly one control has focus, and the
-## pointer moves it. Focus changes and presses make a sound.
+## pause and settings. One screen shows at a time over the field, straight on a veil over the
+## sea (no panels; see UiStyle). Mouse, or arrows and Enter; Esc goes back where there's
+## somewhere to go back to. Exactly one control has focus, and the pointer moves it. Focus
+## changes and presses make a sound.
 
 signal start_pressed
 signal begin_pressed
@@ -31,14 +32,13 @@ var _opened_at := 0.0
 var _clock := 0.0
 
 
-## The game's name drawn in cells, like the field's walls.
+## The game's name built from blocks of snow like the crews dig: each a square face over a
+## darker side. "IN" is in the beak's orange.
 class Wordmark extends Control:
-	const CELL := 12.0
+	const CELL := 16.0
 	const GAP := 2.0
+	const SIDE := 5.0
 	const LETTERS := {
-		"B": ["####.", "#...#", "####.", "#...#", "####."],
-		"O": [".###.", "#...#", "#...#", "#...#", ".###."],
-		"X": ["#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
 		"C": [".####", "#....", "#....", "#....", ".####"],
 		"E": ["#####", "#....", "####.", "#....", "#####"],
 		"D": ["####.", "#...#", "#...#", "#...#", "####."],
@@ -50,7 +50,8 @@ class Wordmark extends Control:
 	var _elapsed := 0.0
 
 	func _ready() -> void:
-		custom_minimum_size = Vector2(_columns() * CELL, 5 * CELL + 16)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(_columns() * CELL, 5 * CELL + SIDE + 12)
 
 	func _columns() -> int:
 		var count := 0
@@ -63,14 +64,10 @@ class Wordmark extends Control:
 		queue_redraw()
 
 	func _draw() -> void:
-		var now := _elapsed
 		var reduced: bool = Settings.reduced_motion()
 		var x0 := (size.x - _columns() * CELL) * 0.5
 		var column := 0
-		# Ice blue to snow white; the box around "IN" is the beak's orange.
-		var a := Color("7fc3ea")
-		var b := Color.WHITE
-		var total := float(_columns())
+		var in_from := _columns() - 9
 		for ch in TEXT:
 			var rows: Array = LETTERS[ch]
 			for r in rows.size():
@@ -79,19 +76,30 @@ class Wordmark extends Control:
 					if row[c] != "#":
 						continue
 					var x := column + c
-					var delay := x * 0.025 + r * 0.02
-					var k := 1.0 if reduced else clampf((now - delay) / 0.25, 0.0, 1.0)
+					var k := 1.0 if reduced else clampf((_elapsed - x * 0.022 - r * 0.03) / 0.25, 0.0, 1.0)
 					if k <= 0.0:
 						continue
-					var color := a.lerp(b, x / total).lerp(Color.WHITE, (1.0 - k) * 0.8)
-					var at := Vector2(x0 + x * CELL, r * CELL + (1.0 - k) * -10.0)
-					draw_rect(Rect2(at + Vector2(GAP, GAP) * 0.5, Vector2(CELL - GAP, CELL - GAP)), Color(color, k))
+					var face := Palette.c("xp") if x >= in_from else Palette.c("filled")
+					var side := face.darkened(0.45) if x >= in_from else Palette.c("filled_rim")
+					var at := Vector2(x0 + x * CELL + GAP * 0.5, 6.0 + r * CELL - (1.0 - k) * 14.0)
+					var block := Vector2(CELL - GAP, CELL - GAP)
+					draw_rect(Rect2(at + Vector2(0, SIDE), block), Color(side, k))
+					draw_rect(Rect2(at, block), Color(face, k))
 			column += rows[0].length() + 1
-		# A box around "IN".
-		var in_from := (_columns() - 9) * CELL + x0 - 6.0
-		var box := Rect2(in_from, -6.0, 9 * CELL + 12.0, 5 * CELL + 12.0)
-		var box_k := 1.0 if reduced else clampf((now - 0.7) / 0.3, 0.0, 1.0)
-		draw_rect(box, Color(Palette.c("xp"), box_k), false, 2.0)
+
+
+## One key, drawn as a keycap.
+class KeyCap extends Control:
+	var text := ""
+
+	func _init(key_text := "") -> void:
+		text = key_text
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(UiStyle.key_width(text), UiStyle.KEY_HEIGHT)
+		size_flags_vertical = Control.SIZE_SHRINK_CENTER
+
+	func _draw() -> void:
+		UiStyle.draw_key(self, Vector2.ZERO, text, 1.0, Palette.c("text"))
 
 
 func _ready() -> void:
@@ -125,76 +133,99 @@ func hide_all() -> void:
 
 
 func show_title(best_score: int, best_stage: int) -> void:
-	var box := _open(620, 0.35)
+	var box := _open(560, 0.5)
 	box.add_child(Wordmark.new())
-	box.add_child(_label("Huddle every penguin into a space small enough.\nNo clock. Just nerve.", 20, Palette.c("text_dim")))
 	if best_score > 0:
-		box.add_child(_label("Best  %s   ·   furthest  %s" % [Run.thousands(best_score), _stage_name(best_stage)], 18, Palette.c("xp")))
-	box.add_child(_spacer(4))
-	box.add_child(_button("Start run", start_pressed.emit))
+		box.add_child(_caps("Best  %s   ·   %s" % [Run.thousands(best_score), _stage_name(best_stage)], Palette.c("xp")))
+	box.add_child(_spacer(10))
+	box.add_child(_button("Start run", start_pressed.emit, true))
 	box.add_child(_button("Settings", settings_pressed.emit))
-	box.add_child(_label("Click: dig a snow wall   ·   Right-click or Space: turn   ·   Esc or P: pause", 14, Palette.c("text_dim")))
 	_focus_first(box)
 
 
 func show_intro(run: Run) -> void:
-	var box := _open(600)
-	var title := _stage_name(run.stage).capitalize() if run.is_endless_stage() else "Stage %d / %d" % [run.stage, run.stage_count()]
-	box.add_child(_label(title, 44, Palette.c("text")))
-	var balls := run.ball_count()
-	var limit_cells := floori(run.pen_limit() * Grid.new().playable_area)
-	box.add_child(_label("%d penguin%s   ·   huddle limit %s per penguin (%d cells)" % [balls, "s" if balls > 1 else "", Run.percent(run.pen_limit()), limit_cells], 20, Palette.c("text")))
+	var box := _open(560)
+	box.add_child(_caps(_stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]))
+	box.add_child(_creatures(run))
 	var fresh := StageTable.new_kinds(run.stage)
-	var shown := {}
-	for kind in run.ball_kinds():
-		if shown.has(kind):
-			continue
-		shown[kind] = true
-		var is_new: bool = fresh.has(kind)
-		var line := "%s%s: %s" % ["New!  " if is_new else "", Ball.KIND_LABELS[kind], Ball.KIND_TEXT[kind]]
-		box.add_child(_label(line, 17, Palette.c("xp") if is_new else Palette.c("text_dim")))
-	box.add_child(_label("Mittens  %d" % run.lives, 20, Palette.c("text_dim")))
-	if run.stage == 1 and not Settings.value("tips"):
-		box.add_child(_label("Click to dig a snow wall. Right-click or Space turns it.\nA penguin that bumps a wall still being dug knocks it down: you lose a mitten.\nHuddle every penguin into a space no bigger than its limit.", 16, Palette.c("text_dim")))
-	box.add_child(_button("Start stage", begin_pressed.emit))
+	for kind in fresh:
+		var line := HBoxContainer.new()
+		line.alignment = BoxContainer.ALIGNMENT_CENTER
+		line.add_theme_constant_override("separation", 10)
+		var tag := _caps("New", Palette.c("xp"))
+		tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		line.add_child(tag)
+		var text := _label(Ball.KIND_TEXT[kind], 17, Palette.c("text"))
+		# A wrapping label has no width of its own: in a centred row it shrinks to one letter
+		# per line and pushes the Start button off the screen. Give it its text's width, up to
+		# what the row has left beside the tag, so long lines wrap and the tag stays beside them.
+		var room := 560.0 - tag.get_minimum_size().x - 10.0
+		var wide := UiStyle.body().get_string_size(text.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x + 12.0
+		text.custom_minimum_size = Vector2(minf(wide, room), 0)
+		line.add_child(text)
+		box.add_child(line)
+	box.add_child(_spacer(6))
+	box.add_child(_button("Start stage", begin_pressed.emit, true))
 	_focus_first(box)
 
 
-func show_clear(run: Run, breakdown: Dictionary, tips_finished := false) -> void:
+## Who's on the ice this stage: each kind's picture and how many.
+func _creatures(run: Run) -> Control:
+	var counts := {}
+	var kinds_list: Array = run.ball_kinds()
+	for i in run.ball_count():
+		var kind: int = kinds_list[i] if i < kinds_list.size() else Ball.Kind.BASIC
+		counts[kind] = counts.get(kind, 0) + 1
+	var kinds := counts.keys()
+	kinds.sort()
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 28)
+	for kind in kinds:
+		var item := HBoxContainer.new()
+		item.add_theme_constant_override("separation", 6)
+		var picture := TextureRect.new()
+		var texture := Sprites.icon(Sprites.for_kind(kind)[0], 56.0)
+		if texture.get_width() > 64:
+			texture = Sprites.icon(Sprites.for_kind(kind)[0], 56.0 * 64.0 / texture.get_width())
+		picture.texture = texture
+		picture.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+		picture.custom_minimum_size = Vector2(texture.get_width(), 60)
+		picture.tooltip_text = Ball.KIND_LABELS[kind]
+		item.add_child(picture)
+		var count := _label("×%d" % counts[kind], 34, Palette.c("text"))
+		count.autowrap_mode = TextServer.AUTOWRAP_OFF
+		count.size_flags_vertical = Control.SIZE_SHRINK_END
+		item.add_child(count)
+		row.add_child(item)
+	return row
+
+
+func show_clear(run: Run, breakdown: Dictionary, _tips_finished := false) -> void:
 	var box := _open(520)
-	box.add_child(_label("Everyone's huddled!", 44, Palette.c("good")))
-	var rows := GridContainer.new()
-	rows.columns = 2
-	rows.add_theme_constant_override("h_separation", 48)
-	rows.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_row(rows, "Packed snow", breakdown["captures"])
-	if breakdown["combos"] > 0:
-		_row(rows, "Combos", breakdown["combos"])
-	_row(rows, "Huddle bonus", breakdown["squeeze"])
-	if breakdown["clean"] > 0:
-		_row(rows, "No mittens lost", breakdown["clean"])
-	_row(rows, "Stage total", breakdown["total"], Palette.c("text"))
-	_row(rows, "Score", run.score, Palette.c("text"))
-	box.add_child(rows)
-	box.add_child(_label("+%d mitten   ·   Mittens  %d" % [breakdown["lives_gained"], run.lives], 18, Palette.c("text_dim")))
-	if tips_finished:
-		box.add_child(_label("That's all the tips. You can turn them back on in Settings.", 15, Palette.c("text_dim")))
+	box.add_child(_caps(("%s cleared" % _stage_name(run.stage)), Palette.c("good")))
+	box.add_child(_label("+%s" % Run.thousands(breakdown["total"]), 64, Palette.c("xp")))
+	var under := HBoxContainer.new()
+	under.alignment = BoxContainer.ALIGNMENT_CENTER
+	under.add_theme_constant_override("separation", 18)
+	under.add_child(_caps("Score  %s" % Run.thousands(run.score)))
+	under.add_child(_mittens(run.lives, run.max_lives()))
+	box.add_child(under)
+	box.add_child(_spacer(8))
 	if run.pending_levels > 0:
-		box.add_child(_label("Level %d!  %d upgrade%s to pick" % [run.level, run.pending_levels, "s" if run.pending_levels > 1 else ""], 20, Palette.c("xp")))
-		box.add_child(_button("Pick upgrade", continue_pressed.emit))
+		box.add_child(_button("Pick upgrade", continue_pressed.emit, true))
 	else:
-		box.add_child(_button("Next stage", continue_pressed.emit))
+		box.add_child(_button("Next stage", continue_pressed.emit, true))
 	_focus_first(box)
 
 
 func show_pick(run: Run) -> void:
 	var box := _open(900)
-	box.add_child(_label("Pick an upgrade", 40, Palette.c("xp")))
-	if run.pending_levels > 1:
-		box.add_child(_label("%d more after this one" % (run.pending_levels - 1), 16, Palette.c("text_dim")))
+	var title := "Upgrade" if run.pending_levels <= 1 else "Upgrade  ·  %d" % run.pending_levels
+	box.add_child(_label(title, 40, Palette.c("xp")))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 16)
+	row.add_theme_constant_override("separation", 22)
 	var held := run.active()
 	for i in run.offer.size():
 		var replaces := ""
@@ -204,44 +235,36 @@ func show_pick(run: Run) -> void:
 		row.add_child(card)
 		_cards.append(card)
 	box.add_child(row)
-	var reroll := _button("Reroll  (%d left)" % run.rerolls_left, reroll_pressed.emit)
+	box.add_child(_spacer(4))
+	var reroll := _button("Reroll  %d" % run.rerolls_left, reroll_pressed.emit)
 	reroll.disabled = run.rerolls_left <= 0
 	if reroll.disabled:
 		reroll.focus_mode = Control.FOCUS_NONE
 	box.add_child(reroll)
-	box.add_child(_label("1 / 2 / 3 to pick   ·   R to reroll", 14, Palette.c("text_dim")))
 	if not _cards.is_empty():
 		_focus_later(_cards[0])
 
 
 func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
 	var box := _open(560)
+	box.add_child(_caps(_stage_name(run.stage)))
 	if victory:
-		box.add_child(_label("Victory!", 56, Palette.c("good")))
-		box.add_child(_label("All %d stages iced in." % run.stage_count(), 20, Palette.c("text")))
+		box.add_child(_label("Iced in", 60, Palette.c("good")))
 	else:
-		box.add_child(_label("Out of mittens", 56, Palette.c("bad")))
-		if run.is_endless_stage():
-			box.add_child(_label("Reached %s" % _stage_name(run.stage), 20, Palette.c("text")))
-		else:
-			box.add_child(_label("Reached stage %d of %d" % [run.stage, run.stage_count()], 20, Palette.c("text")))
-	box.add_child(_label("Score  %s" % Run.thousands(run.score), 32, Palette.c("text")))
+		box.add_child(_label("Out of mittens", 52, Palette.c("bad")))
+	box.add_child(_label(Run.thousands(run.score), 40, Palette.c("text")))
 	if new_best:
-		box.add_child(_label("New best!", 20, Palette.c("xp")))
+		box.add_child(_caps("New best", Palette.c("xp")))
 	else:
-		box.add_child(_label("Best  %s" % Run.thousands(best_score), 18, Palette.c("text_dim")))
-	box.add_child(_label("Level %d" % run.level, 18, Palette.c("text_dim")))
-	var names := _upgrade_names(run)
-	if names != "":
-		box.add_child(_label(names, 16, Palette.c("text_dim")))
+		box.add_child(_caps("Best  %s" % Run.thousands(best_score)))
+	box.add_child(_spacer(8))
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	buttons.add_theme_constant_override("separation", 16)
+	buttons.add_theme_constant_override("separation", 20)
 	if victory:
-		box.add_child(_label("Keep going in Endless: more penguins, tighter huddles, score is all that counts.", 16, Palette.c("text_dim")))
-		buttons.add_child(_button("Endless", endless_pressed.emit))
-	buttons.add_child(_button("Play again", again_pressed.emit))
-	buttons.add_child(_button("Title", title_pressed.emit))
+		buttons.add_child(_button("Endless", endless_pressed.emit, true, 180))
+	buttons.add_child(_button("Play again", again_pressed.emit, not victory, 180))
+	buttons.add_child(_button("Title", title_pressed.emit, false, 180))
 	box.add_child(buttons)
 	_focus_first(buttons)
 
@@ -249,34 +272,31 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
 func show_pause(run: Run) -> void:
 	var box := _open(480)
 	box.add_child(_label("Paused", 44, Palette.c("text")))
-	var where := _stage_name(run.stage).capitalize() if run.is_endless_stage() else "Stage %d / %d" % [run.stage, run.stage_count()]
-	box.add_child(_label("%s   ·   Score %s" % [where, Run.thousands(run.score)], 18, Palette.c("text_dim")))
-	var names := _upgrade_names(run)
-	if names != "":
-		box.add_child(_label(names, 15, Palette.c("text_dim")))
-	box.add_child(_spacer(4))
-	box.add_child(_button("Resume", resume_pressed.emit))
+	var where := _stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]
+	box.add_child(_caps("%s   ·   %s" % [where, Run.thousands(run.score)]))
+	box.add_child(_spacer(6))
+	box.add_child(_button("Resume", resume_pressed.emit, true))
 	box.add_child(_button("Settings", settings_pressed.emit))
-	box.add_child(_confirm_button("Restart run", "Restart? Press again", restart_pressed.emit))
-	box.add_child(_confirm_button("Quit to title", "Quit? Press again", title_pressed.emit))
-	box.add_child(_label("Esc or P to resume", 14, Palette.c("text_dim")))
+	box.add_child(_confirm_button("Restart run", "Restart?", restart_pressed.emit))
+	box.add_child(_confirm_button("Quit to title", "Quit?", title_pressed.emit))
 	_back_action = resume_pressed.emit
 	_focus_first(box)
 
 
 func show_settings() -> void:
-	var box := _open(600, 0.8)
+	var box := _open(520, 0.9)
 	box.add_theme_constant_override("separation", 10)
 	box.add_child(_label("Settings", 36, Palette.c("text")))
+	box.add_child(_spacer(4))
 	var first: Control = null
 	for entry in Settings.SCHEMA:
 		var control := _setting_row(box, entry)
 		if first == null:
 			first = control
 	if not Settings.storage_ok:
-		box.add_child(_label("Your browser isn't letting the game save, so settings will reset when you leave.", 15, Palette.c("bad")))
+		box.add_child(_label("This browser won't save settings.", 15, Palette.c("bad")))
+	box.add_child(_spacer(6))
 	box.add_child(_button("Back", _close_settings))
-	box.add_child(_label("Arrows move and adjust   ·   Enter toggles   ·   Esc goes back", 14, Palette.c("text_dim")))
 	_back_action = _close_settings
 	_focus_later(first)
 
@@ -290,14 +310,17 @@ func _close_settings() -> void:
 func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 	var key: String = entry["key"]
 	var current: Variant = Settings.value(key)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	var name_label := _label(entry["label"], 18, Palette.c("text"))
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(name_label)
+	box.add_child(row)
 	if entry["default"] is float:
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 16)
-		var name_label := _label(entry["label"], 18, Palette.c("text"))
-		name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-		name_label.custom_minimum_size = Vector2(160, 0)
-		name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-		row.add_child(name_label)
+		name_label.size_flags_horizontal = Control.SIZE_FILL
+		name_label.custom_minimum_size = Vector2(120, 0)
 		var slider := HSlider.new()
 		slider.set_meta("setting", key)
 		slider.min_value = 0
@@ -307,46 +330,32 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		slider.custom_minimum_size = Vector2(0, 28)
-		var value_label := _label("%d%%" % roundi(current * 100.0), 18, Palette.c("text_dim"))
-		value_label.custom_minimum_size = Vector2(56, 0)
+		var value_label := _label("%d" % roundi(current * 100.0), 18, Palette.c("text_dim"))
+		value_label.custom_minimum_size = Vector2(44, 0)
 		value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		value_label.autowrap_mode = TextServer.AUTOWRAP_OFF
 		slider.value_changed.connect(func(v: float) -> void:
-			value_label.text = "%d%%" % roundi(v)
+			value_label.text = "%d" % roundi(v)
 			Settings.set_value(key, v / 100.0)
 			Audio.play("ui_move"))
 		_wire_sounds(slider, false)
-		# The slider draws no focus ring, so its name lights up instead.
-		slider.focus_entered.connect(func() -> void: name_label.add_theme_color_override("font_color", Palette.c("focus")))
+		# The slider's own focus ring is faint, so its name lights up too.
+		slider.focus_entered.connect(func() -> void: name_label.add_theme_color_override("font_color", Palette.c("xp")))
 		slider.focus_exited.connect(func() -> void: name_label.add_theme_color_override("font_color", Palette.c("text")))
 		row.add_child(slider)
 		row.add_child(value_label)
-		box.add_child(row)
 		return slider
-	# An option: its name and what it does on the left, an On/Off switch on the right.
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 16)
-	var text_box := VBoxContainer.new()
-	text_box.add_theme_constant_override("separation", 0)
-	text_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var name_label := _label(entry["label"], 18, Palette.c("text"))
-	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	text_box.add_child(name_label)
-	if entry.has("hint"):
-		var hint := _label(entry["hint"], 14, Palette.c("text_dim"))
-		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-		text_box.add_child(hint)
-	row.add_child(text_box)
+	# An option: an On/Off switch on the right.
 	var toggle := Button.new()
 	toggle.set_meta("setting", key)
 	toggle.toggle_mode = true
 	toggle.button_pressed = current
-	toggle.custom_minimum_size = Vector2(88, 40)
+	toggle.custom_minimum_size = Vector2(84, 36)
 	toggle.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var show_state := func(on: bool) -> void:
 		toggle.text = "On" if on else "Off"
 		var color := Palette.c("good") if on else Palette.c("text_dim")
-		for color_name in ["font_color", "font_focus_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
+		for color_name in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
 			toggle.add_theme_color_override(color_name, color)
 	show_state.call(current)
 	toggle.toggled.connect(func(on: bool) -> void:
@@ -355,24 +364,14 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 		Audio.play("ui_select"))
 	_wire_sounds(toggle, false)
 	row.add_child(toggle)
-	box.add_child(row)
 	return toggle
 
 
-## "stage 7", or "Endless 3" for stage 15.
+## "Stage 7", or "Endless 3" for stage 15.
 static func _stage_name(number: int) -> String:
 	if StageTable.is_endless(number):
 		return "Endless %d" % (number - StageTable.count())
-	return "stage %d" % number
-
-
-static func _upgrade_names(run: Run) -> String:
-	var names: Array[String] = []
-	for upgrade in Upgrades.ALL:
-		var count := run.stacks(upgrade["id"])
-		if count > 0:
-			names.append(upgrade["name"] + (" ×%d" % count if count > 1 else ""))
-	return ", ".join(names)
+	return "Stage %d" % number
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -399,27 +398,26 @@ func _unhandled_input(event: InputEvent) -> void:
 		pick_pressed.emit(index)
 
 
-## Clears the screen and opens a centred panel; returns its content box.
-func _open(width: float, dim := 0.7) -> VBoxContainer:
+## Clears the screen and lays a veil over the sea; returns the centred content box.
+func _open(width: float, dim := 0.85) -> VBoxContainer:
 	hide_all()
 	_root.visible = true
 	_opened_at = _clock
 	var shade := ColorRect.new()
-	shade.color = Color(Palette.c("background"), dim)
+	shade.color = Color(Palette.c("veil"), dim)
 	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(shade)
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(center)
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(width, 0)
-	center.add_child(panel)
 	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(width, 0)
 	box.add_theme_constant_override("separation", 14)
-	panel.add_child(box)
+	center.add_child(box)
 	return box
 
 
+## Text; from 26 px up it's a heading, in capitals.
 func _label(text: String, size: int, color: Color) -> Label:
 	var label := Label.new()
 	label.text = text
@@ -427,7 +425,33 @@ func _label(text: String, size: int, color: Color) -> Label:
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.add_theme_font_size_override("font_size", size)
 	label.add_theme_color_override("font_color", color)
+	label.add_theme_color_override("font_outline_color", Color(Palette.c("ink"), 0.5))
+	label.add_theme_constant_override("outline_size", 4 if size < 26 else 8)
+	if size >= 26:
+		label.add_theme_font_override("font", UiStyle.heading())
+		label.uppercase = true
 	return label
+
+
+## A small label in spaced capitals.
+func _caps(text: String, color := Color.TRANSPARENT) -> Label:
+	var label := _label(text, 13, Palette.c("text_dim") if color == Color.TRANSPARENT else color)
+	label.uppercase = true
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.add_theme_font_override("font", UiStyle.caps())
+	return label
+
+
+## A row of mittens: `held` red ones, then empty ones up to `cap`.
+func _mittens(held: int, cap: int) -> Control:
+	var row := Control.new()
+	var count := maxi(cap, held)
+	row.custom_minimum_size = Vector2(count * 22.0, 22.0)
+	row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.draw.connect(func() -> void:
+		for i in count:
+			UiStyle.draw_mitten(row, Vector2(i * 22.0, 0.0), i < held, 22.0))
+	return row
 
 
 func _spacer(height: float) -> Control:
@@ -436,10 +460,13 @@ func _spacer(height: float) -> Control:
 	return spacer
 
 
-func _button(text: String, action: Callable) -> Button:
+## A button; `primary` (the screen's main way on) is filled in the beak's orange.
+func _button(text: String, action: Callable, primary := false, width := 260.0) -> Button:
 	var button := Button.new()
 	button.text = text
-	button.custom_minimum_size = Vector2(220, 50)
+	if primary:
+		button.theme_type_variation = "PrimaryButton"
+	button.custom_minimum_size = Vector2(width, 48)
 	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	button.pressed.connect(action)
 	_wire_sounds(button, true)
@@ -451,7 +478,7 @@ func _button(text: String, action: Callable) -> Button:
 func _confirm_button(text: String, confirm_text: String, action: Callable) -> Button:
 	var button := Button.new()
 	button.text = text
-	button.custom_minimum_size = Vector2(220, 50)
+	button.custom_minimum_size = Vector2(260, 48)
 	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	var armed_at := [-100.0]
 	var disarm := func() -> void:
@@ -487,53 +514,55 @@ func _wire_sounds(control: Control, press_sound: bool) -> void:
 		(control as BaseButton).pressed.connect(func() -> void: Audio.play("ui_select"))
 
 
-func _row(grid: GridContainer, title: String, value: int, color := Color.TRANSPARENT) -> void:
-	if color == Color.TRANSPARENT:
-		color = Palette.c("text_dim")
-	var left := _label(title, 20, color)
-	left.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	left.autowrap_mode = TextServer.AUTOWRAP_OFF
-	var right := _label(Run.thousands(value), 20, color)
-	right.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	right.autowrap_mode = TextServer.AUTOWRAP_OFF
-	grid.add_child(left)
-	grid.add_child(right)
-
-
+## An upgrade as a leaning slab of ice: its key, name and what it does, how many are owned as
+## pips, and what it replaces. Rarity shows as the colour and thickness of the top edge.
 func _card(upgrade: Dictionary, owned: int, index: int, replaces := "") -> Button:
 	var card := Button.new()
-	card.custom_minimum_size = Vector2(260, 230)
+	card.custom_minimum_size = Vector2(250, 210)
 	card.set_meta("upgrade", upgrade["id"])
 	card.pressed.connect(func() -> void: pick_pressed.emit(index))
 	_wire_sounds(card, false)
+	var rarity: int = upgrade["rarity"]
+	var rarity_color := Palette.c(["common", "rare", "epic"][rarity])
+	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+		var style := StyleBoxFlat.new()
+		style.skew = Vector2(UiStyle.SKEW * 0.3, 0)
+		style.anti_aliasing = true
+		style.bg_color = Palette.c("ink") if state == "normal" else Palette.c("ink").lerp(Palette.c("background"), 0.6)
+		style.border_color = rarity_color
+		style.border_width_top = 3 + 4 * rarity
+		card.add_theme_stylebox_override(state, style)
+	card.add_theme_stylebox_override("focus", UiStyle.slab(Palette.c("focus"), Color.TRANSPARENT, 0, 3, 6.0, UiStyle.SKEW * 0.3))
 	var margin := MarginContainer.new()
 	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for side in ["left", "right", "top", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 16)
+	for side in ["left", "right", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 20)
+	margin.add_theme_constant_override("margin_top", 20 + 4 * rarity)
 	card.add_child(margin)
 	var box := VBoxContainer.new()
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_theme_constant_override("separation", 10)
 	margin.add_child(box)
-	var rarity: int = upgrade["rarity"]
-	var rarity_color := Palette.c(["common", "rare", "epic"][rarity])
-	box.add_child(_label("%d   %s" % [index + 1, Upgrades.RARITY_NAMES[rarity]], 14, rarity_color))
-	box.add_child(_label(upgrade["name"], 26, Palette.c("text")))
-	box.add_child(_label(upgrade["text"], 17, Palette.c("text_dim")))
+	box.add_child(KeyCap.new(str(index + 1)))
+	var name_label := _label(upgrade["name"], 26, Palette.c("text"))
+	name_label.add_theme_font_size_override("font_size", 20)
+	box.add_child(name_label)
+	box.add_child(_label(upgrade["text"], 16, Palette.c("text")))
 	if upgrade["max"] > 1 and upgrade["max"] < 99:
-		box.add_child(_label("Owned %d / %d" % [owned, upgrade["max"]], 14, Palette.c("text_dim")))
+		var pips := Control.new()
+		var count: int = upgrade["max"]
+		pips.custom_minimum_size = Vector2(count * 14.0, 10.0)
+		pips.size_flags_vertical = Control.SIZE_SHRINK_END
+		pips.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		pips.draw.connect(func() -> void: UiStyle.draw_pips(pips, Vector2.ZERO, owned, count, rarity_color))
+		box.add_child(pips)
 	if replaces != "":
-		box.add_child(_label("Replaces %s" % replaces, 14, Palette.c("bad")))
-	for label in box.get_children():
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# A strip along the top, in the rarity's colour and thicker for rarer (rarity is also named).
-	var strip := ColorRect.new()
-	strip.color = rarity_color
-	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	strip.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	strip.custom_minimum_size = Vector2(0, 4 + 4 * rarity)
-	card.add_child(strip)
+		box.add_child(_caps("Replaces %s" % replaces, Palette.c("bad")))
+	for child in box.get_children():
+		child.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if child is Label:
+			(child as Label).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	return card
 
 
@@ -554,57 +583,68 @@ static func _focus_later(control: Control) -> void:
 	grab.call_deferred()
 
 
+## Buttons are leaning slabs of ice: see-through until focused, when they turn to snow with
+## dark lettering. The main way on is the beak's orange.
 func _make_theme() -> Theme:
 	var theme := Theme.new()
-	theme.default_font_size = 20
-	var panel := StyleBoxFlat.new()
-	panel.bg_color = Palette.c("panel")
-	panel.border_color = Palette.c("panel_edge")
-	panel.set_border_width_all(2)
-	panel.set_corner_radius_all(12)
-	panel.set_content_margin_all(32)
-	theme.set_stylebox("panel", "PanelContainer", panel)
-	# Focus: a thick outline in the text colour, which no other state or palette uses as a
-	# border, so it never reads as "On" or as a rarity.
-	var focus := StyleBoxFlat.new()
-	focus.draw_center = false
-	focus.border_color = Palette.c("text")
-	focus.set_border_width_all(3)
-	focus.set_corner_radius_all(8)
-	focus.set_expand_margin_all(3)
-	var states := {"normal": Palette.c("button"), "hover": Palette.c("button_hover"), "pressed": Palette.c("panel"), "disabled": Palette.c("panel")}
+	theme.default_font = UiStyle.body()
+	theme.default_font_size = 18
+	theme.set_font("font", "Button", UiStyle.heading())
+	theme.set_font_size("font_size", "Button", 19)
+	var ink := Palette.c("ink")
+	var side := Palette.c("slab_side")
+	var states := {"normal": Palette.c("slab"), "hover": Palette.c("slab"), "pressed": Color(Palette.c("text"), 0.25),
+		"hover_pressed": Color(Palette.c("text"), 0.25), "disabled": Color(Palette.c("text"), 0.04)}
 	for state in states:
-		var style := StyleBoxFlat.new()
-		style.bg_color = states[state]
-		style.set_corner_radius_all(8)
-		style.set_content_margin_all(12)
-		theme.set_stylebox(state, "Button", style)
-	# A switch that's on: a tinted fill and its "On" text, no border.
-	var pressed_on := StyleBoxFlat.new()
-	pressed_on.bg_color = Palette.c("button").lerp(Palette.c("good"), 0.3)
-	pressed_on.set_corner_radius_all(8)
-	pressed_on.set_content_margin_all(12)
-	theme.set_stylebox("pressed", "Button", pressed_on)
-	theme.set_stylebox("hover_pressed", "Button", pressed_on)
-	theme.set_stylebox("focus", "Button", focus)
-	theme.set_stylebox("focus", "HSlider", focus)
-	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		theme.set_stylebox(state, "Button", _button_box(states[state], side))
+	# A switch that's on: a green-tinted slab, its "On" text green.
+	var on := _button_box(Color(Palette.c("good"), 0.22), side)
+	theme.set_stylebox("pressed", "Button", on)
+	theme.set_stylebox("hover_pressed", "Button", on)
+	# Focus: the slab turns to snow, lettering dark. Drawn under the text.
+	theme.set_stylebox("focus", "Button", _button_box(Palette.c("focus"), Palette.c("filled_rim")))
+	for color_name in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
 		theme.set_color(color_name, "Button", Palette.c("text"))
-	theme.set_color("font_disabled_color", "Button", Palette.c("text_dim"))
-	var track := StyleBoxFlat.new()
-	track.bg_color = Palette.c("grid_line")
-	track.set_corner_radius_all(4)
-	track.content_margin_top = 4
-	track.content_margin_bottom = 4
+	theme.set_color("font_focus_color", "Button", ink)
+	theme.set_color("font_disabled_color", "Button", Color(Palette.c("text_dim"), 0.6))
+	theme.set_type_variation("PrimaryButton", "Button")
+	var xp := Palette.c("xp")
+	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+		theme.set_stylebox(state, "PrimaryButton", _button_box(xp, xp.darkened(0.45)))
+	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		theme.set_color(color_name, "PrimaryButton", ink)
+	# Sliders: a thin dark groove, filled in orange, with a small snow block to drag.
+	var track := UiStyle.slab(Color(ink, 0.6), Color.TRANSPARENT, 0).duplicate()
+	track.content_margin_top = 3
+	track.content_margin_bottom = 3
 	theme.set_stylebox("slider", "HSlider", track)
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = Palette.c("focus")
-	fill.set_corner_radius_all(4)
-	fill.content_margin_top = 4
-	fill.content_margin_bottom = 4
+	var fill := UiStyle.slab(xp, Color.TRANSPARENT, 0).duplicate()
+	fill.content_margin_top = 3
+	fill.content_margin_bottom = 3
 	theme.set_stylebox("grabber_area", "HSlider", fill)
 	theme.set_stylebox("grabber_area_highlight", "HSlider", fill)
+	theme.set_stylebox("focus", "HSlider", UiStyle.slab(Color(Palette.c("focus"), 0.7), Color.TRANSPARENT, 0, 2, 4.0))
+	var grabber := _grabber_texture()
+	theme.set_icon("grabber", "HSlider", grabber)
+	theme.set_icon("grabber_highlight", "HSlider", grabber)
 	return theme
+
+
+func _button_box(fill: Color, side: Color) -> StyleBoxFlat:
+	var style := UiStyle.slab(fill, side).duplicate()
+	style.content_margin_left = 18
+	style.content_margin_right = 18
+	style.content_margin_top = 8
+	style.content_margin_bottom = 8 + UiStyle.DEPTH
+	return style
+
+
+## The slider's handle: a small upright block of snow.
+func _grabber_texture() -> Texture2D:
+	var image := Image.create(12, 20, false, Image.FORMAT_RGBA8)
+	image.fill(Palette.c("text"))
+	image.fill_rect(Rect2i(0, 16, 12, 4), Palette.c("filled_rim"))
+	return ImageTexture.create_from_image(image)
 
 
 ## Every visible control a player can press or change, for the test state: its kind, text,

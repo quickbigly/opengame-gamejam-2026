@@ -8,7 +8,6 @@ extends Node
 ## Command-line options (after --, e.g. `dev --seed=42 --stage=6`):
 ##   --seed=N    seed for the run
 ##   --stage=N   start the run at stage N (for testing; past the last stage is Endless)
-##   --view=iso  the isometric 3D view prototype (docs/plan-iso.md): wheel zooms, WASD pans, C resets
 
 enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER }
 
@@ -36,8 +35,6 @@ var _tutorial: Tutorial
 var _settings_from_pause := false
 var _in_settings := false
 var _build_id := "dev"
-## "flat" or "iso" (--view).
-var view := "flat"
 ## Test builds with autoplay=<tier> only: the bot that advises the browser test (TestHooks).
 var _advisor: Bot
 
@@ -53,12 +50,10 @@ func _ready() -> void:
 		match parts[0]:
 			"seed": _seed = parts[1].to_int()
 			"stage": _start_stage = clampi(parts[1].to_int(), 1, 99)
-			"view": view = parts[1]
 	if TestHooks.start_stage > 0:
 		_start_stage = TestHooks.start_stage
 
 	_field = preload("res://scenes/game/field.gd").new()
-	_field.view = view
 	_field.board_event.connect(_on_board_event)
 	_field.turned.connect(func() -> void: _tutorial_event("turned"))
 	if TestHooks.autoplay != "":
@@ -101,6 +96,7 @@ var _published := ""
 
 
 func _process(delta: float) -> void:
+	_field.menu_open = _screens.is_open()
 	if OS.has_feature("web"):
 		var summary := JSON.stringify(_summary_state())
 		if summary != _published:
@@ -342,14 +338,12 @@ func _save_best() -> void:
 
 
 ## Everything a test needs to know, read-only and rebuilt from the real state. Published by
-## TestHooks in test builds only. Cells are in grid units. In the flat view,
-## screen = FIELD_ORIGIN + cell * CELL; in either view, screen = floor.origin + cell.x * floor.x
-## + cell.y * floor.y (field.floor_state()).
+## TestHooks in test builds only. Cells are in grid units; on the canvas,
+## screen = floor.origin + cell.x * floor.x + cell.y * floor.y (field.floor_state()).
 func test_state() -> Dictionary:
 	var state := _summary_state()
 	state.merge({"tip": _field.tip, "best": {"score": _best_score, "stage": _best_stage},
-		"settings_values": Settings.values(), "field": {"origin": [_field.FIELD_ORIGIN.x, _field.FIELD_ORIGIN.y],
-		"cell": _field.CELL, "view": _field.view, "floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
+		"settings_values": Settings.values(), "field": {"floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
 		"controls": _screens.controls(), "effects": _field.effects_state()})
 	if _advisor:
 		var advice: Array = []

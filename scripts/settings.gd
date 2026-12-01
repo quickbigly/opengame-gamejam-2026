@@ -9,17 +9,14 @@ const SECTION := "settings"
 
 ## One entry per setting, in the order the settings screen shows them. Volumes are 0 to 1.
 const SCHEMA: Array[Dictionary] = [
-	{"key": "master_volume", "label": "Master volume", "default": 0.8},
+	{"key": "master_volume", "label": "Volume", "default": 0.8},
 	{"key": "music_volume", "label": "Music", "default": 0.6},
 	{"key": "sfx_volume", "label": "Effects", "default": 0.8},
-	{"key": "reduced_motion", "label": "Reduced motion", "default": false,
-		"hint": "No shake, sweeps, bursts or moving stripes."},
-	{"key": "colorblind", "label": "Colour-blind palette", "default": false,
-		"hint": "Blue, orange and yellow in place of red and green."},
-	{"key": "show_grid", "label": "Show grid", "default": true,
-		"hint": "Lines between the field's cells."},
-	{"key": "tips", "label": "Tutorial tips", "default": true,
-		"hint": "Tips on stages 1 and 2."},
+	{"key": "show_controls", "label": "Show controls", "default": true},
+	{"key": "tips", "label": "Tutorial tips", "default": true},
+	{"key": "show_grid", "label": "Grid", "default": true},
+	{"key": "reduced_motion", "label": "Reduced motion", "default": false},
+	{"key": "colorblind", "label": "Colour-blind palette", "default": false},
 ]
 
 var _values := {}

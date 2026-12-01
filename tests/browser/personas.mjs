@@ -136,8 +136,12 @@ export async function P2(ctx) {
       await h.step(b.page, 1); s = await h.state(b.page);
       const shotPath = await h.shot(b.page, ctx.out, "P2-busy-preview");
       const img = await pngOf(shotPath);
-      const [, y] = h.cellCentre(s, 0, row + 0.5);
-      const red = px.countWhere(img, [180, Math.round(y - 6), 920, 12], ([r, g, bl]) => r > g + 20 && r > bl + 10);
+      // The row runs diagonally on screen: sample a small box at each of its cells.
+      let red = 0;
+      for (let cx = 1; cx < 47; cx++) {
+        const [x, y] = h.cellCentre(s, cx + 0.5, row + 0.5);
+        red += px.countWhere(img, [Math.round(x - 6), Math.round(y - 6), 12, 12], ([r, g, bl]) => r > g + 20 && r > bl + 10);
+      }
       ctx.check("no red path while a wall builds", s.board.walls_building > 0 && red < 60,
         `preview "${s.effects.preview}", ${red} reddish pixels along the hovered row (walls building ${s.board.walls_building})`, shotPath);
     }
@@ -148,8 +152,10 @@ export async function P2(ctx) {
       await h.press(b.page, "Space"); await h.step(b.page, 1);
       const afterPath = await h.shot(b.page, ctx.out, "P2-direction-after");
       const after = await pngOf(afterPath);
+      // Where the game drew the mark ([x, y, w, h]); the old fixed spot if the build doesn't say.
+      const [mx0, my0, mw, mh] = (s.effects.direction_mark ?? [])[2] > 0 ? s.effects.direction_mark : [60, 124, 60, 36];
       let changed = 0;
-      for (let y = 124; y < 160; y++) for (let x = 60; x < 120; x++) if (px.distance(px.pixel(before, x, y), px.pixel(after, x, y)) > 60) changed++;
+      for (let y = my0; y < my0 + mh; y++) for (let x = mx0; x < mx0 + mw; x++) if (px.distance(px.pixel(before, x, y), px.pixel(after, x, y)) > 60) changed++;
       await h.press(b.page, "Space"); await h.step(b.page, 1);
       ctx.check("the HUD shows which way the next wall grows", changed > 20, `${changed} pixels changed beside "turn" when Space turned the wall`, afterPath);
     }
@@ -184,7 +190,18 @@ export async function P2(ctx) {
         if (box?.length >= 4 && n.screen === "PLAYING" && n.board.balls.some(bl => bl.y < 6 || bl.y > n.board.rows.length - 6)) near++;
         if (n.screen === "PLAYING" && n.board.halves.length) {
           meterLooks++;
-          const walls = n.board.halves.map(hf => { const [x, y] = h.cellCentre(n, hf.rect[0], hf.rect[1]); return [x, y, hf.rect[2] * n.field.cell, hf.rect[3] * n.field.cell]; });
+          // Each cell of each growing half as a box on the canvas (a half runs diagonally on
+          // screen, so its own bounding box would cover far more than the wall).
+          const box = (cx, cy) => {
+            const pts = [[cx, cy], [cx + 1, cy], [cx, cy + 1], [cx + 1, cy + 1]].map(([x, y]) => h.cellCentre(n, x, y));
+            const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+            return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+          };
+          const walls = n.board.halves.flatMap(hf => {
+            const [x0, y0, w, hh] = hf.rect, cells = [];
+            for (let cy = y0; cy < y0 + hh; cy++) for (let cx = x0; cx < x0 + w; cx++) cells.push(box(cx, cy));
+            return cells;
+          });
           const overlap = (a, c) => a[0] < c[0] + c[2] && c[0] < a[0] + a[2] && a[1] < c[1] + c[3] && c[1] < a[1] + a[3];
           if ((n.effects.meters ?? []).some(m => walls.some(wl => overlap(m, wl)))) { meterHits++; meterAt = meterAt || `stage ${n.stage}, ${n.board.time.toFixed(1)} s`; }
         }

@@ -1,9 +1,10 @@
 class_name Sprites
 extends RefCounted
-## The iso view's creature, crew and decor art, drawn as SVG and rasterised once at startup
+## The game's creature, crew and decor art, drawn as SVG and rasterised once at startup
 ## (Godot's SVG module ships in the web templates, so no image files are needed). Each sprite
 ## faces right; the board flips it to face the way it's moving. Designs match the penguin
 ## mockup: penguin (Basic), puffin (Swift), walrus (Big), snowball (Splitter), tuber (Drifter).
+## On the board the animals are 3D models (Creature); their sprites here are the HUD's icons.
 
 ## Rasterising scale: SVG units to texture pixels. High enough to stay sharp when zoomed in.
 const SCALE := 4.0
@@ -31,6 +32,16 @@ const ART := {
 	"igloo": [
 		'<path d="M4 28A20 20 0 0 1 44 28Z" fill="#ffffff" stroke="#8fb0c8" stroke-width="1.2"/><path d="M8 20h32M13 13h22M6 24.5h36M16 13v7M28 13v7M22 20v4.5M34 20v4.5M12 20v4.5" stroke="#c6d9e6" stroke-width="1.1"/><path d="M18 28v-6a6 6 0 0 1 12 0v6Z" fill="#35577a"/>',
 		48, 30],
+	# Interface icons (UiStyle): a life, a life spent, a locked pen's padlock ({c}: its colour).
+	"mitten": [
+		'<path d="M6 20V11a5.5 5.5 0 0 1 11 0v3l1.8-2.2a1.8 1.8 0 0 1 2.8 2.2L17 20Z" fill="#e5484d"/><path d="M8.5 12.5a3 3 0 0 1 3-3" fill="none" stroke="#ff8a8e" stroke-width="1.4" stroke-linecap="round"/><rect x="5.5" y="19" width="12" height="3.5" rx="1" fill="#f3f6f9"/>',
+		24, 24],
+	"mitten_empty": [
+		'<path d="M6 20V11a5.5 5.5 0 0 1 11 0v3l1.8-2.2a1.8 1.8 0 0 1 2.8 2.2L17 20Z" fill="none" stroke="#7fb0bb" stroke-opacity="0.7" stroke-width="1.4" stroke-linejoin="round"/><rect x="5.5" y="19" width="12" height="3.5" rx="1" fill="none" stroke="#7fb0bb" stroke-opacity="0.7" stroke-width="1.4"/>',
+		24, 24],
+	"lock": [
+		'<path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="{c}" stroke-width="2.6" stroke-linecap="round"/><rect x="4.5" y="10.5" width="15" height="11" rx="2.5" fill="{c}" stroke="#082731" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.6" fill="#082731"/>',
+		24, 24],
 	"flag": [
 		'<path d="M8 4V34" stroke="#6b4a2f" stroke-width="2.2" stroke-linecap="round"/><path d="M9 5H26L21.5 10L26 15H9Z" fill="#e5484d"/><ellipse cx="8" cy="34" rx="6" ry="2" fill="#d6e6f0"/>',
 		30, 36],
@@ -42,19 +53,30 @@ static var _cache := {}
 ## The named sprite as a mipmapped texture, rasterised on first use. `tint` fills the art's
 ## "{c}" placeholders (the crew's parka).
 static func texture(art_name: String, tint := Color.WHITE) -> Texture2D:
-	var key := "%s %s" % [art_name, tint.to_html(false)]
+	return _rasterise(art_name, tint, SCALE, true)
+
+
+## The named sprite rasterised `height` pixels tall, for drawing at exactly that size in the
+## interface (sharp without mipmaps).
+static func icon(art_name: String, height: float, tint := Color.WHITE) -> Texture2D:
+	return _rasterise(art_name, tint, height / float(ART[art_name][2]), false)
+
+
+static func _rasterise(art_name: String, tint: Color, scale: float, mipmaps: bool) -> Texture2D:
+	var key := "%s %s %.3f" % [art_name, tint.to_html(false), scale]
 	if _cache.has(key):
 		return _cache[key]
 	var art: Array = ART[art_name]
 	var body: String = (art[0] as String).replace("{c}", "#" + tint.to_html(false))
 	var svg := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">%s</svg>' % [art[1], art[2], art[1], art[2], body]
 	var image := Image.new()
-	var error := image.load_svg_from_string(svg, SCALE)
+	var error := image.load_svg_from_string(svg, scale)
 	if error != OK:
 		push_error("Sprites: could not rasterise '%s' (error %d)" % [art_name, error])
-		image = Image.create(int(art[1] * SCALE), int(art[2] * SCALE), false, Image.FORMAT_RGBA8)
+		image = Image.create(maxi(1, int(art[1] * scale)), maxi(1, int(art[2] * scale)), false, Image.FORMAT_RGBA8)
 		image.fill(Color.MAGENTA)
-	image.generate_mipmaps()
+	if mipmaps:
+		image.generate_mipmaps()
 	var result := ImageTexture.create_from_image(image)
 	_cache[key] = result
 	return result

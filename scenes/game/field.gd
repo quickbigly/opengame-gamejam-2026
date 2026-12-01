@@ -1,6 +1,8 @@
 extends Node2D
-## Shows a Board: steps it at a fixed rate, draws it, the HUD and the effects, plays the board's
-## sounds and takes wall input. Every board event is re-emitted as board_event for the run.
+## Shows a Board: steps it at a fixed rate, plays the board's sounds and takes wall input. The
+## board itself (floor, cells, walls, creatures) is 3D, seen through a fixed isometric camera
+## (iso_board.gd, IsoProjection); this node draws the HUD, the marks and the effects on top, at
+## projected points. Every board event is re-emitted as board_event for the run.
 ##
 ## Effects run on wall-clock time, so they keep fading while the board is held by a hit-stop or
 ## a pause. Reduced motion (Settings) turns off shake, particles, rings, the capture sweep's
@@ -12,8 +14,11 @@ signal turned
 ## The board advanced one step (for a test autoplayer; see TestHooks).
 signal stepped_once
 
+## Where the board fits at the default zoom: the whole canvas but a strip along the top for
+## the HUD's readings. The HUD's other parts sit in the corners the floe leaves empty.
+const FIT_AREA := Rect2(16, 56, 1248, 652)
+## Roughly a cell's size on the canvas at the default zoom, for nearness tests.
 const CELL := 20.0
-const FIELD_ORIGIN := Vector2(160, 64)
 const MAX_STEPS_PER_FRAME := 12
 ## Under the stepped clock (TestHooks), the most board steps run in one frame.
 const STEPPED_MAX_PER_FRAME := 240
@@ -30,15 +35,11 @@ const SWEEP_FADE := 0.35
 const SNAP_TIME := 0.32
 const LOCK_PULSE := 0.9
 const FLASH_MAX := 0.14
-const STRIPE := 8.0
-const STRIPE_SPEED := 18.0
 ## Pitch steps (semitones) for each pen that locks in a stage: a rising pentatonic run.
 const LOCK_STEPS := [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24]
-const COLUMN_LEFT := 16.0
-const COLUMN_WIDTH := 128.0
 ## A growing half warns (a pulsing outline) while a free ball is this close, in cells.
 const DANGER_CELLS := 2.0
-## The iso view's camera: zoom per wheel notch, and key panning speed in canvas pixels a second.
+## The camera: zoom per wheel notch, and key panning speed in canvas pixels a second.
 const ZOOM_STEP := 1.12
 const PAN_SPEED := 700.0
 
@@ -56,6 +57,8 @@ var hover_cell := Vector2i(-1, -1)
 var _pointer := Vector2(-1000, -1000)
 ## The tutorial tip to show over the field, or "".
 var tip := ""
+## Whether a menu screen is up over the field: the HUD then keeps only its top readings.
+var menu_open := false
 ## Seconds of board time run this frame under the stepped clock (0 otherwise).
 var stepped_seconds := 0.0
 
@@ -65,8 +68,8 @@ var _hit_stop := 0.0
 var _shake := 0.0
 var _flash := 0.0
 var _font: Font
+## A soft radial blob (the 3D board's light pool under each creature).
 var _glow_texture: Texture2D
-var _glow: Node2D
 var _wall_origins := {}
 ## Captured cells still sweeping in: Vector2i -> the time each lights up.
 var _sweep := {}
@@ -85,8 +88,6 @@ var _tip_busy := 0.0
 ## 0 to 1: how far the tip has faded to let the play under it show, when it can't move away.
 var _tip_fade := 0.0
 var _rng := RandomNumberGenerator.new()
-var _cells: Node2D
-var _cells_drawn := ""
 ## What the hover preview showed last frame: "none", "ok", "busy", "blocked" or "filled".
 var _preview_mode := "none"
 ## Growing halves drawn with the danger outline last frame.
@@ -95,38 +96,16 @@ var _danger_count := 0
 var _meter_at := {}
 var _meter_key := ""
 var _last_refusal := -10.0
-## "flat" (the shipping 2D view) or "iso" (the 2.5D prototype, docs/plan-iso.md). Set before
-## the field enters the tree (main.gd, `--view=iso`).
-var view := "flat"
-## The 2.5D view's camera math, or null in the flat view. In the iso view the 3D board
-## (iso_board.gd) draws the floor, cells, walls and balls, and this node draws the rest on top.
+## Where the HUD drew the mark showing which way the next wall grows (for the test state).
+var _direction_mark := Rect2()
+## The camera as plain math: how the 3D board maps to the canvas, and back for picking.
 var iso: IsoProjection
+## The 3D board (iso_board.gd): draws the floor, cells, walls and creatures under this node.
 var _iso_board: Node3D
 
 
-## Draws the background and the cells, behind everything else. It redraws only when what it
-## shows changes (see _cells_signature), so a quiet frame costs nothing here.
-class CellLayer extends Node2D:
-	var field: Node2D
-
-	func _draw() -> void:
-		if field.iso:
-			return  # the 3D board draws the background and cells
-		field._draw_background(self)
-		if field.board:
-			field._draw_cells(self)
-
-
-## Draws the field's glow with additive blending, on top of the field.
-class GlowLayer extends Node2D:
-	var field: Node2D
-
-	func _draw() -> void:
-		field._draw_glow(self)
-
-
 func _ready() -> void:
-	_font = ThemeDB.fallback_font
+	_font = UiStyle.body()
 	_rng.randomize()
 	var gradient := Gradient.new()
 	gradient.set_color(0, Color(1, 1, 1, 1))
@@ -140,22 +119,11 @@ func _ready() -> void:
 	texture.width = 64
 	texture.height = 64
 	_glow_texture = texture
-	_cells = CellLayer.new()
-	_cells.field = self
-	_cells.z_index = -1
-	add_child(_cells)
-	_glow = GlowLayer.new()
-	_glow.field = self
-	var material := CanvasItemMaterial.new()
-	material.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
-	_glow.material = material
-	add_child(_glow)
-	if view == "iso":
-		iso = IsoProjection.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT)
-		iso.fit(_iso_window())
-		_iso_board = preload("res://scenes/game/iso_board.gd").new()
-		_iso_board.field = self
-		add_child(_iso_board)
+	iso = IsoProjection.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT)
+	iso.fit(FIT_AREA)
+	_iso_board = preload("res://scenes/game/iso_board.gd").new()
+	_iso_board.field = self
+	add_child(_iso_board)
 
 
 func show_board(new_board: Board, new_run: Run) -> void:
@@ -223,18 +191,11 @@ func _process(delta: float) -> void:
 	_pan_with_keys(delta)
 	hover_cell = _cell_at(_mouse())
 	queue_redraw()
-	_glow.queue_redraw()
-	if _iso_board:
-		_iso_board.sync()
-		return
-	var signature := _cells_signature()
-	if signature != _cells_drawn:
-		_cells_drawn = signature
-		_cells.queue_redraw()
+	_iso_board.sync()
 
 
-## What the cell layer shows; it redraws when this changes. Sweeps and lock pulses animate, so
-## while either runs it redraws every frame.
+## What the 3D board's cells show; it rebuilds them when this changes. Sweeps and lock pulses
+## animate, so while either runs it rebuilds every frame.
 func _cells_signature() -> String:
 	if not _sweep.is_empty() or not _pulses.is_empty():
 		return "animating %f" % _now
@@ -261,7 +222,7 @@ func _emit(event: Dictionary) -> void:
 	if run.level > level_before:
 		Audio.play("level_up")
 		var bar := _xp_bar_rect()
-		_float("Level up!", bar.get_center() + Vector2(0, 44), Palette.c("xp"), 20)
+		_float("Level up!", bar.get_center() + Vector2(0, 90), Palette.c("xp"), 20)
 		_burst(bar.get_center(), Palette.c("xp"), 24, 160.0)
 		_ring(bar.get_center(), 10.0, 90.0, 0.6, Palette.c("xp"))
 
@@ -273,8 +234,7 @@ func _on_event(event: Dictionary) -> void:
 			Audio.play("wall_start")
 			_ring(_cell_center(event["cell"]), 4.0, 26.0, 0.25, Palette.c("text"))
 		"half_completed":
-			var rect := _cells_rect(event["cells"])
-			_snaps.append({"rect": rect, "cells": _cells_bounds(event["cells"]), "t0": _now})
+			_snaps.append({"cells": _cells_bounds(event["cells"]), "t0": _now})
 			Audio.play("snap", _rng.randf_range(0.97, 1.05))
 		"captured":
 			_start_sweep(event["wall_id"], event["cells"])
@@ -328,7 +288,7 @@ func _on_event(event: Dictionary) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouse:
 		_pointer = event.position
-	if iso and input_enabled and board and _camera_input(event):
+	if input_enabled and board and _camera_input(event):
 		get_viewport().set_input_as_handled()
 		return
 	if not input_enabled or board == null:
@@ -344,6 +304,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.keycode == KEY_SPACE:
 			_turn()
 			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_H:
+			Settings.set_value("show_controls", not Settings.value("show_controls"))
+			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_Q:
 			var at := _cells_at(_mouse())
 			if not board.use_active(at) and board.active != "":
@@ -351,7 +314,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
-## The iso view's camera controls, during play: the mouse wheel (or a trackpad pinch) zooms at the
+## The camera controls, during play: the mouse wheel (or a trackpad pinch) zooms at the
 ## pointer, a middle-button drag (or a two-finger trackpad swipe) pans, and C re-centres. WASD and
 ## the arrow keys pan too (see _pan_with_keys). Returns whether it used the event.
 func _camera_input(event: InputEvent) -> bool:
@@ -385,9 +348,9 @@ func _camera_input(event: InputEvent) -> bool:
 			KEY_C, KEY_HOME:
 				iso.reset()
 			KEY_EQUAL, KEY_KP_ADD:
-				iso.zoom_at(_iso_window().get_center(), ZOOM_STEP)
+				iso.zoom_at(FIT_AREA.get_center(), ZOOM_STEP)
 			KEY_MINUS, KEY_KP_SUBTRACT:
-				iso.zoom_at(_iso_window().get_center(), 1.0 / ZOOM_STEP)
+				iso.zoom_at(FIT_AREA.get_center(), 1.0 / ZOOM_STEP)
 			_:
 				return false
 		_camera_moved()
@@ -395,9 +358,9 @@ func _camera_input(event: InputEvent) -> bool:
 	return false
 
 
-## WASD and the arrow keys pan the iso view while held.
+## WASD and the arrow keys pan the view while held.
 func _pan_with_keys(delta: float) -> void:
-	if not (iso and input_enabled and board):
+	if not (input_enabled and board):
 		return
 	var push := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
@@ -417,22 +380,10 @@ func _camera_moved() -> void:
 	_meter_key = ""  # meters are placed in canvas pixels; place them again
 
 
-## The part of the canvas the iso board shows through: the flat field's place, a little larger.
-## The HUD sits on a frame around it, so a zoomed or panned board never runs under the HUD.
+## The part of the canvas the 3D board shows through, and where the pointer picks cells: all of
+## it. A zoomed board runs under the HUD, whose text has a dark edge so it reads over the ice.
 func _iso_window() -> Rect2:
-	return Rect2(FIELD_ORIGIN - Vector2(8, 4), Vector2(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT) * CELL + Vector2(16, 12))
-
-
-func _draw_iso_frame() -> void:
-	var window := _iso_window()
-	var view := get_viewport_rect().size
-	var area := Rect2(-position - Vector2(16, 16), view + Vector2(32, 32))
-	var c := Palette.c("background")
-	draw_rect(Rect2(area.position, Vector2(area.size.x, window.position.y - area.position.y)), c)
-	draw_rect(Rect2(Vector2(area.position.x, window.end.y), Vector2(area.size.x, area.end.y - window.end.y)), c)
-	draw_rect(Rect2(Vector2(area.position.x, window.position.y), Vector2(window.position.x - area.position.x, window.size.y)), c)
-	draw_rect(Rect2(Vector2(window.end.x, window.position.y), Vector2(area.end.x - window.end.x, window.size.y)), c)
-	draw_rect(window, Palette.c("panel_edge"), false, 1.0)
+	return Rect2(Vector2.ZERO, get_viewport_rect().size)
 
 
 ## The pointer in the field's own coordinates (it moves when the screen shakes).
@@ -515,17 +466,15 @@ func _update_particles(delta: float) -> void:
 # --- Geometry ---------------------------------------------------------------------------------
 
 
-## A canvas point as a position on the floor, in cells. In the iso view it's where the pointer's
-## line of sight meets the floor, so a click on a block's top aims at the cell behind it; walls
-## can't start on filled cells anyway.
+## A canvas point as a position on the floor, in cells: where the pointer's line of sight meets
+## the floor, so a click on a block's top aims at the cell behind it; walls can't start on
+## filled cells anyway.
 func _cells_at(point: Vector2) -> Vector2:
-	if iso:
-		return iso.screen_to_cell(point)
-	return (point - FIELD_ORIGIN) / CELL
+	return iso.screen_to_cell(point)
 
 
 func _cell_at(point: Vector2) -> Vector2i:
-	if iso and not _iso_window().has_point(point):
+	if not _iso_window().has_point(point):
 		return Vector2i(-1, -1)  # under the frame: the board there is hidden
 	var local := _cells_at(point)
 	return Vector2i(floori(local.x), floori(local.y))
@@ -533,9 +482,7 @@ func _cell_at(point: Vector2) -> Vector2i:
 
 ## A floor position in cells (optionally raised, in cells) on the canvas.
 func _to_screen(cells: Vector2, height := 0.0) -> Vector2:
-	if iso:
-		return iso.cell_to_screen(cells, height)
-	return FIELD_ORIGIN + cells * CELL
+	return iso.cell_to_screen(cells, height)
 
 
 ## The same, for outside callers (scenes/dev/film.gd aims the pointer with it).
@@ -544,7 +491,7 @@ func cell_to_screen(cells: Vector2) -> Vector2:
 
 
 ## How the floor maps to the canvas, for the test state: the canvas point of cell corner (0, 0)
-## and the canvas step for one cell along x and along y. The map is affine in both views.
+## and the canvas step for one cell along x and along y. The map is affine.
 func floor_state() -> Dictionary:
 	var o := _to_screen(Vector2.ZERO)
 	var x := _to_screen(Vector2.RIGHT) - o
@@ -557,19 +504,14 @@ func _cell_center(cell: Vector2i) -> Vector2:
 	return _to_screen(Vector2(cell) + Vector2(0.5, 0.5))
 
 
-## A rect of cells on the canvas. In the iso view: the bounding box of the rect raised from the
-## floor to `height`.
+## A rect of cells on the canvas: the bounding box of the rect raised from the floor to `height`.
 func _rect_to_screen(rect: Rect2, height := 0.0) -> Rect2:
-	if iso:
-		return iso.rect_to_screen(rect, 0.0, height)
-	return Rect2(_to_screen(rect.position), rect.size * CELL)
+	return iso.rect_to_screen(rect, 0.0, height)
 
 
-## Fills (or outlines, given a width) a rect of cells on the floor: a polygon in the iso view.
+## Fills (or outlines, given a width) a rect of cells on the floor, or raised to `height`, as the
+## polygon it projects to.
 func _draw_cells_rect(rect: Rect2, color: Color, width := -1.0, height := 0.0) -> void:
-	if not iso:
-		draw_rect(_rect_to_screen(rect), color, width < 0.0, width)
-		return
 	var points := iso.rect_polygon(rect, height)
 	if width < 0.0:
 		draw_colored_polygon(points, color)
@@ -586,27 +528,22 @@ func _cells_bounds(cells: PackedVector2Array) -> Rect2:
 	return rect
 
 
-func _cells_rect(cells: PackedVector2Array) -> Rect2:
-	return _rect_to_screen(_cells_bounds(cells), IsoProjection.BLOCK_HEIGHT)
-
-
 func _wall_point(wall_id: int) -> Vector2:
 	if _wall_origins.has(wall_id):
 		return _cell_center(_wall_origins[wall_id])
 	return _field_rect().get_center()
 
 
+## The field's bounding box on the canvas, kept inside the window when zoomed in.
 func _field_rect() -> Rect2:
-	if iso:
-		# The field's bounding box on the canvas, kept inside the window when zoomed in.
-		var box := iso.rect_to_screen(Rect2(Vector2.ZERO, Vector2(board.grid.width, board.grid.height)), 0.0, IsoProjection.BORDER_HEIGHT)
-		var clipped := box.intersection(_iso_window())
-		return clipped if clipped.has_area() else _iso_window()
-	return Rect2(FIELD_ORIGIN, Vector2(board.grid.width, board.grid.height) * CELL)
+	var box := iso.rect_to_screen(Rect2(Vector2.ZERO, Vector2(board.grid.width, board.grid.height)), 0.0, IsoProjection.BORDER_HEIGHT)
+	var clipped := box.intersection(_iso_window())
+	return clipped if clipped.has_area() else _iso_window()
 
 
+## The experience bar: a hairline along the top edge of the screen.
 func _xp_bar_rect() -> Rect2:
-	return Rect2(FIELD_ORIGIN.x + board.grid.width * CELL * 0.5 - 120, 42, 240, 8)
+	return Rect2(0, 0, get_viewport_rect().size.x, 4)
 
 
 # --- Drawing ----------------------------------------------------------------------------------
@@ -622,13 +559,12 @@ func _draw() -> void:
 	_draw_balls()
 	_draw_rings_and_particles()
 	if run:
-		if not TestHooks.planted("no_meter"):
+		if not TestHooks.planted("no_meter") and not menu_open:
 			_draw_pen_meters()
-		if iso:
-			_draw_iso_frame()
 		_draw_hud()
-	_draw_floaters()
-	_draw_tip()
+	if not menu_open:
+		_draw_floaters()
+		_draw_tip()
 	if _flash > 0.0:
 		var view := get_viewport_rect().size
 		var red := Palette.c("bad")
@@ -636,84 +572,8 @@ func _draw() -> void:
 		draw_rect(_field_rect().grow(3.0), Color(red, _flash), false, 4.0)
 
 
-func _draw_background(ci: CanvasItem) -> void:
-	var view := get_viewport_rect().size
-	var top := Palette.c("background")
-	var glow := Palette.c("background_glow")
-	var area := Rect2(-Vector2(16, 16), view + Vector2(32, 32))
-	ci.draw_rect(area, top)
-	var centre := view * 0.5
-	ci.draw_texture_rect(_glow_texture, Rect2(centre - view * 0.75, view * 1.5), false, Color(glow, 0.55))
-
-
-func _draw_cells(ci: CanvasItem) -> void:
-	var grid := board.grid
-	var regions := board.regions
-	var show_grid: bool = Settings.value("show_grid")
-	var field := _field_rect()
-	ci.draw_rect(field, Palette.c("grid_line") if show_grid else Palette.c("open"))
-
-	var locked := {}
-	for pen in board.pens:
-		if _shows_locked(pen.locked):
-			locked[pen.region] = true
-	var pulse := {}
-	for p in _pulses:
-		var region := regions.region_at(p["cell"])
-		if region != Grid.Regions.NONE:
-			pulse[region] = maxf(pulse.get(region, 0.0), 1.0 - (_now - p["t0"]) / LOCK_PULSE)
-
-	var c_open := Palette.c("open")
-	var c_filled := Palette.c("filled")
-	var c_rim := Palette.c("filled_rim")
-	var c_pen := Palette.c("pen_locked")
-	var c_good := Palette.c("good")
-	var c_sweep := Palette.c("filled_rim").lightened(0.2)
-	var inset := 0.5 if show_grid else 0.0
-	var done: Array[Vector2i] = []
-	for y in grid.height:
-		for x in grid.width:
-			var cell := Vector2i(x, y)
-			var rect := Rect2(FIELD_ORIGIN + Vector2(x, y) * CELL, Vector2(CELL, CELL))
-			if grid.is_filled(cell):
-				var color := c_filled
-				if _sweep.has(cell):
-					var t: float = _now - _sweep[cell]
-					if t < 0.0:
-						ci.draw_rect(rect.grow(-inset), c_open)
-						continue
-					var k := t / SWEEP_FADE
-					if k >= 1.0:
-						done.append(cell)
-					else:
-						color = c_sweep.lerp(c_filled, k)
-				ci.draw_rect(rect, color)
-				continue
-			var region := regions.region_at(cell)
-			var is_locked := locked.has(region)
-			var color := c_open
-			if is_locked:
-				# The pulse brightens the pen's own colour, never toward the boxed ball's colour.
-				color = c_pen.lerp(c_pen.lightened(0.45), pulse.get(region, 0.0))
-			ci.draw_rect(rect.grow(-inset), color)
-			# Rims where open space meets a wall; green around a locked pen.
-			var rim := c_good if is_locked else c_rim
-			if grid.is_filled(cell + Vector2i.LEFT):
-				ci.draw_rect(Rect2(rect.position, Vector2(2, CELL)), rim)
-			if grid.is_filled(cell + Vector2i.RIGHT):
-				ci.draw_rect(Rect2(rect.position + Vector2(CELL - 2, 0), Vector2(2, CELL)), rim)
-			if grid.is_filled(cell + Vector2i.UP):
-				ci.draw_rect(Rect2(rect.position, Vector2(CELL, 2)), rim)
-			if grid.is_filled(cell + Vector2i.DOWN):
-				ci.draw_rect(Rect2(rect.position + Vector2(0, CELL - 2), Vector2(CELL, 2)), rim)
-	for cell in done:
-		_sweep.erase(cell)
-	ci.draw_rect(field.grow(1.0), Color(c_rim, 0.6), false, 2.0)
-
-
 ## The wall a click would build. Its path shows only when the click would work, so a coloured
-## band never reads as "where a wall will end". While every crew is busy it shows a grey outline
-## and says so; on a ball or a growing wall, just the cell in red. Over a filled cell, a small
+## band never reads as "where a wall will end". While every crew is busy it shows a grey outline; on a ball or a growing wall, just the cell in red. Over a filled cell, a small
 ## mark beside the cursor still shows which way the next wall will grow.
 func _draw_preview() -> void:
 	_preview_mode = "none"
@@ -733,8 +593,6 @@ func _draw_preview() -> void:
 		_preview_mode = "busy"
 		_draw_cells_rect(cell_rect, Color(dim, 0.7), 1.5)
 		_draw_direction_icon(origin.get_center() + Vector2(20, 18), dim)
-		draw_string_outline(_font, origin.position + Vector2(CELL + 6, -2), "wall building", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, Palette.c("background"))
-		draw_string(_font, origin.position + Vector2(CELL + 6, -2), "wall building", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, dim)
 		return
 	var color := Palette.c("preview") if blocker == "" else Palette.c("preview_blocked")
 	_preview_mode = "ok" if blocker == "" else "blocked"
@@ -758,10 +616,10 @@ func _shows_direction() -> bool:
 	return not TestHooks.planted("no_direction_icon")
 
 
-## A small bar the way the next wall will grow: across for horizontal, upright for vertical.
-## In the iso view it points along the grid axis the wall will follow, as drawn on screen.
+## A small bar the way the next wall will grow: along the grid axis the wall will follow, as
+## drawn on screen.
 func _draw_direction_icon(centre: Vector2, color: Color) -> void:
-	var along := iso.axis(vertical) if iso else (Vector2.DOWN if vertical else Vector2.RIGHT)
+	var along := iso.axis(vertical)
 	var long := along * 9.0
 	var short := along.orthogonal() * 3.0
 	draw_line(centre - long, centre + long, color, 3.0)
@@ -773,45 +631,19 @@ func _half_color(half: WallHalf) -> Color:
 	return Palette.c("half_a") if half.direction.x + half.direction.y < 0 else Palette.c("half_b")
 
 
+## Outlines around the top of each growing 3D wall (which has its own colour and stripes): a
+## pulsing red one while a ball is close, a white one while the walls are shielded.
 func _draw_halves() -> void:
-	var stripe_color := Palette.c("stripe")
-	var scroll := 0.0 if _reduced() else fmod(_now * STRIPE_SPEED, STRIPE)
 	_danger_count = 0
 	for half in board.halves:
-		var color := _half_color(half)
 		var danger := _in_danger(half) and not TestHooks.planted("no_danger_cue")
 		if danger:
 			_danger_count += 1
-		# A ball is close: a thick outline that pulses (steady under reduced motion).
-		var beat := 1.0 if _reduced() else 0.55 + 0.45 * sin(_now * 18.0)
-		if iso:
-			# Outlines around the top of the 3D wall; it has its own colour and stripes.
-			if danger:
-				_draw_cells_rect(half.rect().grow(0.25), Color(Palette.c("bad"), beat), 3.0, IsoProjection.BLOCK_HEIGHT)
-			if board.shield_hits > 0:
-				_draw_cells_rect(half.rect().grow(0.1), Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
-			continue
-		var rect := _rect_to_screen(half.rect())
-		draw_rect(rect, color)
-		if danger:
-			draw_rect(rect.grow(4.0), Color(Palette.c("bad"), beat), false, 3.0)
+			# A thick outline that pulses (steady under reduced motion).
+			var beat := 1.0 if _reduced() else 0.55 + 0.45 * sin(_now * 18.0)
+			_draw_cells_rect(half.rect().grow(0.25), Color(Palette.c("bad"), beat), 3.0, IsoProjection.BLOCK_HEIGHT)
 		if board.shield_hits > 0:
-			draw_rect(rect.grow(2.0), Palette.c("text"), false, 2.0)  # shielded (Hardened Tip): outlined
-		# Stripes across the half, moving outward, so a growing wall never reads by colour alone.
-		var along := Vector2(half.direction).abs()
-		var span := rect.size.dot(along)
-		var outward := half.direction.x + half.direction.y > 0
-		var offset := -STRIPE + (scroll if outward else STRIPE - scroll)
-		while offset < span:
-			var from := maxf(offset, 0.0)
-			var to := minf(offset + STRIPE * 0.5, span)
-			if to > from:
-				draw_rect(Rect2(rect.position + along * from, along * (to - from) + (Vector2.ONE - along) * rect.size), stripe_color)
-			offset += STRIPE
-		# The growing tip.
-		var tip_size := along * 4.0 + (Vector2.ONE - along) * rect.size
-		var tip_at := rect.end - tip_size if outward else rect.position
-		draw_rect(Rect2(tip_at, tip_size), color.lightened(0.6))
+			_draw_cells_rect(half.rect().grow(0.1), Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
 
 
 ## Whether a free ball is within DANGER_CELLS of a growing half (its edge, not its centre).
@@ -826,65 +658,36 @@ func _in_danger(half: WallHalf) -> bool:
 	return false
 
 
+## A flash on each new wall's top face.
 func _draw_snaps() -> void:
 	for snap in _snaps:
 		var k: float = (_now - snap["t0"]) / SNAP_TIME
 		var color := Color(1, 1, 1, 0.85 * (1.0 - k) * (1.0 - k))
-		if iso:
-			# A flash on the new wall's top face.
-			_draw_cells_rect((snap["cells"] as Rect2).grow(0.1 * (1.0 - k)), color, -1.0, IsoProjection.BLOCK_HEIGHT)
-			continue
-		var rect: Rect2 = snap["rect"]
-		draw_rect(rect.grow(2.0 * (1.0 - k)), color)
+		_draw_cells_rect((snap["cells"] as Rect2).grow(0.1 * (1.0 - k)), color, -1.0, IsoProjection.BLOCK_HEIGHT)
 
 
-## Each special ball has its own mark, so kinds never read by colour alone. In the iso view
-## the 3D board draws each creature (its shape is its mark); a puffin also kicks up snow behind
-## it and a walrus sits in a dashed halo on the ice.
+## Marks on the ice under the creatures. The 3D board draws each creature (its shape is its
+## mark, so kinds never read by colour alone); a puffin also kicks up snow behind it, a walrus
+## sits in a dashed halo, and a frozen creature in a ring of frost.
 func _draw_balls() -> void:
 	var frozen := board.is_frozen()
 	var mark := Palette.c("ball_mark")
 	for ball in board.balls:
-		var color := Palette.c("ball_locked") if _shows_locked(ball.locked) else Palette.c("ball")
-		if frozen:
-			color = color.lerp(Palette.c("frozen"), 0.6)
-		var r := ball.radius * (iso.scale if iso else CELL)
-		# The way it's going, as drawn (in the iso view the floor is turned and foreshortened).
-		var heading := (_to_screen(ball.position + ball.velocity.normalized()) - _to_screen(ball.position)).normalized()
-		if iso:
-			var floor_at := _to_screen(ball.position)
-			match ball.kind:
-				Ball.Kind.SWIFT:
-					for i in 3:
-						draw_circle(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22), true, -1.0, true)
-				Ball.Kind.BIG:
-					_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
-			if frozen:
-				_draw_floor_ring(ball.position, ball.radius + 0.15, Color(Palette.c("frozen"), 0.9), false)
-			continue
-		var at := _to_screen(ball.position, ball.radius)
+		var r := ball.radius * iso.scale
+		var floor_at := _to_screen(ball.position)
 		match ball.kind:
 			Ball.Kind.SWIFT:
+				# The way it's going, as drawn (the floor is turned and foreshortened).
+				var heading := (_to_screen(ball.position + ball.velocity.normalized()) - floor_at).normalized()
 				for i in 3:
-					draw_circle(at - heading * r * (1.2 + i * 0.9), r * (0.55 - i * 0.15), Color(color, 0.45 - i * 0.12), true, -1.0, true)
+					draw_circle(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22), true, -1.0, true)
 			Ball.Kind.BIG:
-				draw_circle(at, r + 3.0, Color(color, 0.3), false, 2.0, true)
-		draw_circle(at, r, color, true, -1.0, true)
-		if _shows_locked(ball.locked):
-			draw_circle(at, r + 1.0, Palette.c("background"), false, 2.0, true)  # stands out on its pen
-		match ball.kind:
-			Ball.Kind.SWIFT:
-				_draw_chevron(at, heading, r, mark)
-			Ball.Kind.SPLITTER:
-				var across := heading.orthogonal() * r
-				draw_line(at - across, at + across, mark, 2.0, true)
-			Ball.Kind.DRIFTER:
-				draw_circle(at, r * 0.45, mark, true, -1.0, true)
+				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
 		if frozen:
-			draw_circle(at, r + 2.0, Color(Palette.c("frozen"), 0.8), false, 1.5, true)
+			_draw_floor_ring(ball.position, ball.radius + 0.15, Color(Palette.c("frozen"), 0.9), false)
 
 
-## A circle lying on the ice (an ellipse as drawn in the iso view), dashed or solid.
+## A circle lying on the ice (an ellipse as drawn), dashed or solid.
 func _draw_floor_ring(centre: Vector2, radius: float, color: Color, dashed: bool) -> void:
 	var points := PackedVector2Array()
 	for i in 33:
@@ -897,13 +700,6 @@ func _draw_floor_ring(centre: Vector2, radius: float, color: Color, dashed: bool
 		draw_line(points[i], points[i + 1], color, 2.0, true)
 
 
-## Swift's mark: an arrowhead inside the ball, pointing the way it's going.
-func _draw_chevron(at: Vector2, heading: Vector2, r: float, color: Color) -> void:
-	var side := heading.orthogonal()
-	var points := PackedVector2Array([at - heading * r * 0.25 + side * r * 0.6, at + heading * r * 0.55, at - heading * r * 0.25 - side * r * 0.6])
-	draw_polyline(points, color, 2.0, true)
-
-
 func _draw_rings_and_particles() -> void:
 	for ring in _rings:
 		var k: float = (_now - ring["t0"]) / ring["life"]
@@ -914,26 +710,6 @@ func _draw_rings_and_particles() -> void:
 		var k: float = (_now - p["t0"]) / p["life"]
 		var size: float = p["size"] * (1.0 - k * 0.5)
 		draw_rect(Rect2(p["pos"] - Vector2(size, size) * 0.5, Vector2(size, size)), Color(p["color"], 1.0 - k))
-
-
-func _draw_glow(layer: CanvasItem) -> void:
-	if board == null or iso:
-		return
-	for ball in board.balls:
-		var shown_locked := _shows_locked(ball.locked)
-		var color := Palette.c("ball_locked") if shown_locked else Palette.c("ball")
-		var r := ball.radius * CELL * 4.0
-		layer.draw_texture_rect(_glow_texture, Rect2(_to_screen(ball.position) - Vector2(r, r), Vector2(r, r) * 2.0), false, Color(color, 0.22 if shown_locked else 0.32))
-	for half in board.halves:
-		var rect := _rect_to_screen(half.rect()).grow(10.0)
-		layer.draw_texture_rect(_glow_texture, rect, false, Color(_half_color(half), 0.35))
-	for snap in _snaps:
-		var k: float = (_now - snap["t0"]) / SNAP_TIME
-		layer.draw_texture_rect(_glow_texture, (snap["rect"] as Rect2).grow(16.0), false, Color(1, 1, 1, 0.5 * (1.0 - k)))
-	for pen in board.pens:
-		if _shows_locked(pen.locked):
-			var r := sqrt(float(pen.area)) * CELL * 0.7
-			layer.draw_texture_rect(_glow_texture, Rect2(_to_screen(pen.centroid) - Vector2(r, r), Vector2(r, r) * 2.0), false, Color(Palette.c("good"), 0.12))
 
 
 ## Whether to draw something as locked: false for everything under the hide_locks plant.
@@ -949,17 +725,20 @@ func _draw_pen_meters() -> void:
 		var color := Palette.c("good") if shown_locked else Palette.c("text")
 		var at: Vector2 = _meter_at.get(pen.region, _to_screen(pen.centroid))
 		var text := "%d / %d" % [pen.area, limit]
-		var width := 120.0
-		var text_at := at + Vector2(-width * 0.5, 2)
-		draw_string_outline(_font, text_at, text, HORIZONTAL_ALIGNMENT_CENTER, width, 16, 5, Palette.c("background"))
-		draw_string(_font, text_at, text, HORIZONTAL_ALIGNMENT_CENTER, width, 16, color)
+		# A small leaning slab of dark ice, its underside green once the pen locks.
+		var font := UiStyle.heading()
+		var width := maxf(64.0, font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 22.0)
+		var chip := Rect2(at + Vector2(-width * 0.5, -13.0), Vector2(width, 28.0))
+		var side := Palette.c("good") if shown_locked else Color(Palette.c("ink"), 0.6)
+		UiStyle.draw_slab(self, chip, Color(Palette.c("ink"), 0.85), side, 3)
+		draw_string(font, at + Vector2(-width * 0.5, 3.0), text, HORIZONTAL_ALIGNMENT_CENTER, width, 14, color)
 		# How close it is to fitting: full when area <= limit.
-		var bar := Rect2(at + Vector2(-28, 8), Vector2(56, 4))
+		var bar := Rect2(chip.position + Vector2(11.0, 17.0), Vector2(width - 22.0, 3.0))
 		var fill := clampf(pen.limit / maxf(1.0, pen.area), 0.0, 1.0)
-		draw_rect(bar.grow(1.0), Palette.c("background"))
-		draw_rect(Rect2(bar.position, Vector2(bar.size.x * fill, bar.size.y)), color if shown_locked else Color(color, 0.7))
+		draw_rect(bar, Color(Palette.c("text_dim"), 0.3))
+		draw_rect(Rect2(bar.position, Vector2(maxf(3.0, bar.size.x * fill), bar.size.y)), color if shown_locked else Palette.c("xp"))
 		if shown_locked:
-			_draw_lock_icon(at + Vector2(0, -22), Palette.c("good"))
+			_draw_lock_icon(at + Vector2(0, -24), Palette.c("good"))
 
 
 ## Puts each pen's meter at the open cell nearest its centre that has room around it (5 by 3
@@ -1010,126 +789,115 @@ func _meter_fits(cell: Vector2i, region: int, paths: Array[Rect2]) -> bool:
 
 ## A small padlock, the mark of a locked pen.
 func _draw_lock_icon(centre: Vector2, color: Color) -> void:
-	draw_rect(Rect2(centre + Vector2(-6, -1), Vector2(12, 9)), Palette.c("background"))
-	draw_rect(Rect2(centre + Vector2(-5, 0), Vector2(10, 7)), color)
-	draw_arc(centre + Vector2(0, -1), 3.5, PI, TAU, 10, color, 2.0, true)
+	var icon := Sprites.icon("lock", 20.0, color)
+	draw_texture(icon, centre - icon.get_size() * 0.5)
+
+
+## The HUD: bare readings in the screen's corners, no panels. Lives top left, how many are
+## huddled top centre, score and stage top right, experience as a hairline along the top edge;
+## the controls bottom left (unless hidden), the active ability bottom right.
+const HUD_MARGIN := 24.0
 
 
 func _draw_hud() -> void:
-	var left := FIELD_ORIGIN.x
-	var width := board.grid.width * CELL
-	var top := 28.0
-	var bottom := 54.0
+	var view := get_viewport_rect().size
 	var c_text := Palette.c("text")
 	var c_dim := Palette.c("text_dim")
+	var heading := UiStyle.heading()
 
-	var stage_text := "Endless  %d" % (run.stage - run.stage_count()) if run.is_endless_stage() else "Stage %d / %d" % [run.stage, run.stage_count()]
-	draw_string(_font, Vector2(left, top), stage_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, c_text)
-	draw_string(_font, Vector2(left, top), Run.thousands(run.score), HORIZONTAL_ALIGNMENT_CENTER, width, 26, c_text)
-
-	# Lives are mittens: a red mitten per life, faint ones up to the cap.
-	var lives_color := Palette.c("bad") if board.lives <= 1 else c_text
-	var pips := maxi(run.max_lives(), board.lives)
-	var pip_x := left + width - 8.0
-	for i in pips:
-		_draw_mitten(Vector2(pip_x - i * 18.0, top - 7.0), pips - 1 - i < board.lives)
-	draw_string(_font, Vector2(left, top), "Mittens  %d" % board.lives, HORIZONTAL_ALIGNMENT_RIGHT, width - pips * 18.0 - 8.0, 18, lives_color)
-
-	var limit_text := "Huddle limit %s per penguin  (%d cells)" % [Run.percent(board.pen_limit), floori(board.pen_limit_cells())]
-	draw_string(_font, Vector2(left, bottom), limit_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, c_dim)
-	var boxed_text := "Huddled  %d / %d" % [board.locked_count(), board.balls.size()]
-	draw_string(_font, Vector2(left, bottom), boxed_text, HORIZONTAL_ALIGNMENT_RIGHT, width, 16, Palette.c("good") if board.locked_count() == board.balls.size() else c_dim)
-
-	# XP bar, centred under the score.
+	# Experience: full and pulsing while upgrades wait.
 	var bar := _xp_bar_rect()
 	var c_xp := Palette.c("xp")
-	draw_rect(bar, Palette.c("grid_line"))
-	var fill := clampf(run.xp / run.xp_needed(), 0.0, 1.0)
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * fill, bar.size.y)), c_xp)
-	draw_string(_font, Vector2(bar.position.x - 70, bottom - 2), "Lv %d" % run.level, HORIZONTAL_ALIGNMENT_RIGHT, 62, 16, c_xp)
-	if run.pending_levels > 0:
-		draw_string(_font, Vector2(bar.end.x + 8, bottom - 2), "+%d upgrade%s" % [run.pending_levels, "s" if run.pending_levels > 1 else ""], HORIZONTAL_ALIGNMENT_LEFT, -1, 16, c_xp)
+	draw_rect(bar, Color(Palette.c("ink"), 0.5))
+	var fill := 1.0 if run.pending_levels > 0 else clampf(run.xp / run.xp_needed(), 0.0, 1.0)
+	var glow := 1.0 if run.pending_levels == 0 or _reduced() else 0.7 + 0.3 * sin(_now * 6.0)
+	draw_rect(Rect2(bar.position, Vector2(bar.size.x * fill, bar.size.y)), Color(c_xp, glow))
 
-	_draw_left_column()
-	_draw_right_column()
+	# Mittens, then any guards the walls have this stage (Packed Snow, Thin Ice).
+	var pips := maxi(run.max_lives(), board.lives)
+	var x := HUD_MARGIN
+	for i in pips:
+		UiStyle.draw_mitten(self, Vector2(x, 16), i < board.lives, 26.0)
+		x += 27.0
+	x += 10.0
+	for guard in [[board.shield_hits, "Packed snow"], [board.close_calls, "Thin ice"]]:
+		if guard[0] <= 0:
+			continue
+		var text := "%s ×%d" % [guard[1], guard[0]]
+		UiStyle.draw_caps(self, Vector2(x, 34), text, c_dim)
+		x += UiStyle.caps().get_string_size(text.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 16.0
+
+	# Huddled: a padlock and the count, green once everyone's in.
+	var locked := board.locked_count()
+	var all_in := locked == board.balls.size()
+	var count := "%d / %d" % [locked, board.balls.size()]
+	var count_width := heading.get_string_size(count, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
+	var left := view.x * 0.5 - (count_width + 26.0) * 0.5
+	var lock := Sprites.icon("lock", 20.0, Palette.c("good") if all_in else c_dim)
+	draw_texture(lock, Vector2(left, 20))
+	UiStyle.draw_text(self, Vector2(left + 26.0, 39), count, heading, 24, Palette.c("good") if all_in else c_text)
+
+	# Score, with the stage over it.
+	var right := view.x - HUD_MARGIN
+	var endless := run.is_endless_stage()
+	var stage := "Endless %d" % (run.stage - run.stage_count()) if endless else "Stage %d / %d" % [run.stage, run.stage_count()]
+	UiStyle.draw_caps(self, Vector2(right - 300.0, 20), stage, c_dim, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	UiStyle.draw_text(self, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+
+	if not menu_open:
+		_draw_controls()
+		_draw_active()
 
 
-## A mitten, centred on `centre`: red with a white cuff when held, faint when not.
-func _draw_mitten(centre: Vector2, held: bool) -> void:
-	var body := Color("e5484d") if held else Color(Palette.c("text_dim"), 0.3)
-	var cuff := Color("f3f6f9") if held else Color(Palette.c("text_dim"), 0.3)
-	draw_circle(centre + Vector2(-0.5, -3.0), 4.5, body, true, -1.0, true)
-	draw_rect(Rect2(centre + Vector2(-5.0, -3.0), Vector2(9.0, 6.5)), body)
-	draw_circle(centre + Vector2(4.5, 0.0), 2.2, body, true, -1.0, true)
-	draw_rect(Rect2(centre + Vector2(-5.5, 3.5), Vector2(10.0, 3.0)), cuff)
-
-
-## Left of the field: the controls, and the active ability with its charge.
-func _draw_left_column() -> void:
-	var c_dim := Palette.c("text_dim")
-	var y := FIELD_ORIGIN.y + 24.0
-	var lines := [["Click", "build"], ["Right / Space", "turn"], ["Esc / P", "pause"]]
-	if iso:
-		lines.append(["Wheel / WASD", "zoom / move"])
-		lines.append(["C", "reset view"])
-	for line in lines:
-		draw_string(_font, Vector2(COLUMN_LEFT, y), line[0], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text"))
-		draw_string(_font, Vector2(COLUMN_LEFT, y + 17), line[1], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
-		if line[1] == "turn" and _shows_direction():
-			# Which way the next wall grows, always in view.
-			draw_string(_font, Vector2(COLUMN_LEFT + 34, y + 17), "now", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
-			_draw_direction_icon(Vector2(COLUMN_LEFT + 80, y + 12), Palette.c("text"))
-		y += 42.0
+## Bottom left: each control as its keys and a word, built up from the bottom. With the
+## controls hidden (Settings, or H), only the mark showing which way the next wall grows stays.
+func _draw_controls() -> void:
+	var view := get_viewport_rect().size
+	var bottom := view.y - HUD_MARGIN
+	_direction_mark = Rect2()
+	if not Settings.value("show_controls"):
+		if _shows_direction():
+			var centre := Vector2(HUD_MARGIN + 14.0, bottom - 10.0)
+			_direction_mark = Rect2(centre - Vector2(14, 14), Vector2(28, 28))
+			_draw_direction_icon(centre, Palette.c("text"))
+		return
+	var lines := [[["Click"], "build"], [["Space"], "turn"]]
 	if board.crossbeam:
-		draw_string(_font, Vector2(COLUMN_LEFT, y), "Shift + click", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text"))
-		draw_string(_font, Vector2(COLUMN_LEFT, y + 17), "+ wall: Snow Cross", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
-		y += 42.0
-	# Hits the walls can still take this stage (Hardened Tip, Close Call).
-	for guard in [[board.shield_hits, "Packed snow", "shrugs off a bump"], [board.close_calls, "Thin ice", "a mitten is spared"]]:
-		if guard[0] > 0:
-			draw_string(_font, Vector2(COLUMN_LEFT, y), "%s  ×%d" % [guard[1], guard[0]], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text"))
-			draw_string(_font, Vector2(COLUMN_LEFT, y + 17), guard[2], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, c_dim)
-			y += 42.0
+		lines.append([["Shift", "+", "Click"], "cross"])
+	lines.append([["Wheel", " ", "WASD", " ", "C"], "view"])
+	lines.append([["Esc"], "pause"])
+	lines.append([["H"], "hide"])
+	var y := bottom - lines.size() * 28.0
+	for line in lines:
+		var at := Vector2(HUD_MARGIN, y)
+		var keys_width := UiStyle.draw_keys(self, at, line[0])
+		UiStyle.draw_text(self, at + Vector2(keys_width + 8.0, 16.0), line[1], _font, 14, Palette.c("text_dim"))
+		if line[0][0] == "Space" and _shows_direction():
+			# Which way the next wall grows, always in view.
+			var word_width := _font.get_string_size(line[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+			var centre := at + Vector2(keys_width + word_width + 30.0, 10.0)
+			_direction_mark = Rect2(centre - Vector2(14, 14), Vector2(28, 28))
+			_draw_direction_icon(centre, Palette.c("text"))
+		y += 28.0
+
+
+## Bottom right: the active ability, its charge as pips and its key, all green when ready.
+func _draw_active() -> void:
 	if board.active == "":
 		return
-	var box := Rect2(COLUMN_LEFT, FIELD_ORIGIN.y + board.grid.height * CELL - 92.0, COLUMN_WIDTH, 92.0)
+	var view := get_viewport_rect().size
 	var ready := board.active_ready()
-	var accent := Palette.c("good") if ready else c_dim
-	draw_rect(box, Palette.c("panel"))
-	draw_rect(box, accent, false, 2.0)
-	var key := Rect2(box.position + Vector2(10, 10), Vector2(26, 26))
-	draw_rect(key, Palette.c("button"))
-	draw_rect(key, accent, false, 1.5)
-	draw_string(_font, key.position + Vector2(0, 19), "Q", HORIZONTAL_ALIGNMENT_CENTER, key.size.x, 16, Palette.c("text"))
-	var active_name: String = Upgrades.find(board.active)["name"]
-	draw_string(_font, box.position + Vector2(42, 28), active_name, HORIZONTAL_ALIGNMENT_LEFT, box.size.x - 46, 14, Palette.c("text"))
-	draw_string(_font, box.position + Vector2(10, 58), "Ready" if ready else "%d / %d walls" % [board.active_charge, board.active_cost], HORIZONTAL_ALIGNMENT_LEFT, box.size.x - 20, 14, accent)
+	var accent := Palette.c("good") if ready else Palette.c("xp")
+	var right := view.x - HUD_MARGIN
+	var bottom := view.y - HUD_MARGIN
+	var key_width := UiStyle.key_width("Q", 14)
+	UiStyle.draw_key(self, Vector2(right - key_width, bottom - 26.0), "Q", 1.0, Palette.c("good") if ready else Color.TRANSPARENT, 14)
 	var segments := maxi(1, board.active_cost)
-	var seg_width := (box.size.x - 20.0 - (segments - 1) * 3.0) / segments
-	for i in segments:
-		var seg := Rect2(box.position + Vector2(10 + i * (seg_width + 3.0), 70), Vector2(seg_width, 8))
-		draw_rect(seg, accent if i < board.active_charge else Palette.c("grid_line"))
-
-
-## Right of the field: who is on the ice, each with its picture on an ice tile.
-func _draw_right_column() -> void:
-	var x := FIELD_ORIGIN.x + board.grid.width * CELL + 16.0
-	var y := FIELD_ORIGIN.y + 24.0
-	draw_string(_font, Vector2(x, y), "On the ice", HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH, 14, Palette.c("text_dim"))
-	var counts := {}
-	for ball in board.balls:
-		counts[ball.kind] = counts.get(ball.kind, 0) + 1
-	var kinds := counts.keys()
-	kinds.sort()
-	for kind in kinds:
-		y += 36.0
-		var tile := Rect2(x, y - 22.0, 28.0, 30.0)
-		draw_rect(tile, Palette.c("open"))
-		var texture := Sprites.texture(Sprites.for_kind(kind)[0])
-		var fit := minf(24.0 / texture.get_width(), 26.0 / texture.get_height())
-		var drawn := texture.get_size() * fit
-		draw_texture_rect(texture, Rect2(tile.position + Vector2((tile.size.x - drawn.x) * 0.5, tile.size.y - drawn.y - 2.0), drawn), false)
-		draw_string(_font, Vector2(x + 36, y - 2), "%s ×%d" % [Ball.KIND_LABELS[kind], counts[kind]], HORIZONTAL_ALIGNMENT_LEFT, COLUMN_WIDTH - 36, 14, Palette.c("text"))
+	var pip := Vector2(14, 9)
+	var pips_width := segments * (pip.x + 4.0) - 4.0
+	UiStyle.draw_pips(self, Vector2(right - key_width - 12.0 - pips_width, bottom - 17.0), board.active_charge, segments, accent, pip)
+	var active_name: String = Upgrades.find(board.active)["name"]
+	UiStyle.draw_caps(self, Vector2(right - 300.0, bottom - 36.0), active_name, Palette.c("good") if ready else Palette.c("text_dim"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
 
 
 func _draw_floaters() -> void:
@@ -1139,20 +907,27 @@ func _draw_floaters() -> void:
 		var rise := 0.0 if reduced else 36.0 * (1.0 - pow(1.0 - k, 2.0))
 		var alpha := minf(1.0, (1.0 - k) * 2.5)
 		var at: Vector2 = f["at"] + Vector2(-150, -rise)
-		draw_string_outline(_font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"], 5, Color(Palette.c("background"), alpha))
-		draw_string(_font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"], Color(f["color"], alpha))
+		var font := UiStyle.heading()
+		draw_string_outline(font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"] + 2, 6, Color(Palette.c("ink"), alpha * 0.8))
+		draw_string(font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"] + 2, Color(f["color"], alpha))
 
 
-## The tutorial tip, in a panel at the bottom of the field. It never takes clicks.
-const TIP_WIDTH := 720.0
+## The tutorial tip: a slab of dark ice at the bottom of the field, with Tab (which hides tips)
+## at its end. It never takes clicks.
+const TIP_WIDTH := 640.0
 ## Seconds the tip's edge of the field must stay busy before the tip moves to the other edge.
 const TIP_MOVE_AFTER := 0.4
+const TIP_SIZE := 17
+
+
+func _tip_text_width() -> float:
+	return TIP_WIDTH - 56.0 - UiStyle.key_width("Tab")
 
 
 func _tip_box(top: bool) -> Rect2:
 	var field := _field_rect()
-	var size := _font.get_multiline_string_size(tip, HORIZONTAL_ALIGNMENT_CENTER, TIP_WIDTH - 40.0, 18)
-	var height := size.y + 46.0
+	var size := _font.get_multiline_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE)
+	var height := maxf(size.y, UiStyle.KEY_HEIGHT) + 30.0
 	var y := field.position.y + 12.0 if top else field.end.y - height - 12.0
 	return Rect2(field.get_center().x - TIP_WIDTH * 0.5, y, TIP_WIDTH, height)
 
@@ -1197,19 +972,22 @@ func _draw_tip() -> void:
 	if tip == "":
 		return
 	var alpha := clampf((_now - _tip_since) / 0.3, 0.0, 1.0) * (1.0 - 0.75 * _tip_fade)
-	var width := TIP_WIDTH
 	var box := _tip_box(_tip_top)
-	draw_rect(box, Color(Palette.c("panel"), 0.88 * alpha))
-	draw_rect(box, Color(Palette.c("xp"), 0.8 * alpha), false, 2.0)
-	draw_multiline_string(_font, box.position + Vector2(20, 30), tip, HORIZONTAL_ALIGNMENT_CENTER, width - 40.0, 18, -1, Color(Palette.c("text"), alpha))
-	draw_string(_font, Vector2(box.position.x, box.end.y - 10), "Tab hides tips", HORIZONTAL_ALIGNMENT_CENTER, width, 13, Color(Palette.c("text_dim"), alpha))
+	UiStyle.draw_slab(self, box, Color(Palette.c("ink"), 0.9 * alpha), Color(Palette.c("xp"), alpha), 4)
+	var text_size := _font.get_multiline_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE)
+	var top := box.position.y + (box.size.y - 4.0 - text_size.y) * 0.5 + _font.get_ascent(TIP_SIZE)
+	draw_multiline_string(_font, Vector2(box.position.x + 28.0, top), tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE, -1, Color(Palette.c("text"), alpha))
+	var key_at := Vector2(box.end.x - 22.0 - UiStyle.key_width("Tab"), box.position.y + (box.size.y - 4.0 - UiStyle.KEY_HEIGHT) * 0.5)
+	UiStyle.draw_key(self, key_at, "Tab", alpha * 0.8)
+
 
 ## Effects now on screen, for the test state (reduced-motion checks).
 func effects_state() -> Dictionary:
 	return {"offset": [snappedf(position.x, 0.01), snappedf(position.y, 0.01)], "shake": snappedf(_shake, 0.01),
 		"flash": snappedf(_flash, 0.01), "particles": _particles.size(), "rings": _rings.size(),
 		"sweeping": _sweep.size(), "tip_box": _tip_rect_state(), "preview": _preview_mode,
-		"danger": _danger_count, "meters": _meter_state()}
+		"danger": _danger_count, "meters": _meter_state(),
+		"direction_mark": [roundi(_direction_mark.position.x), roundi(_direction_mark.position.y), roundi(_direction_mark.size.x), roundi(_direction_mark.size.y)]}
 
 
 ## Each pen's meter as [x, y, width, height] in canvas pixels: its text, bar and padlock.
@@ -1219,7 +997,7 @@ func _meter_state() -> Array:
 		return found
 	for pen in board.pens:
 		var at: Vector2 = _meter_at.get(pen.region, _to_screen(pen.centroid))
-		found.append([roundi(at.x - 36), roundi(at.y - 28), 72, 40])
+		found.append([roundi(at.x - 42), roundi(at.y - 30), 84, 44])
 	return found
 
 

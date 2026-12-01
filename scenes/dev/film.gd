@@ -13,6 +13,8 @@ extends Node
 const Main := preload("res://scripts/main.gd")
 ## Seconds of play after which a stage counts as stuck and the film stops.
 const STAGE_LIMIT := 150.0
+## Seconds on one menu screen after which the film stops: its click isn't landing.
+const MENU_LIMIT := 30.0
 const BEST_FILES := ["user://save.cfg", "user://runs.jsonl"]
 ## Upgrades it prefers, so the film shows the ones that look different; then the strongest.
 const PREFER := ["crossbeam", "repel", "twin_crews", "freeze", "hardened_tip", "thick_air", "quick_build",
@@ -28,6 +30,7 @@ var _saved_files := {}
 var _frame := 0
 var _pauses := 0
 var _last_screen := -1
+var _screen_since := 0
 
 # The pointer glides to where the bot plans to click, arriving on the board-time it clicks.
 var _from := Vector2(640, 420)
@@ -99,10 +102,15 @@ func _process(delta: float) -> void:
 	_frame += 1
 	if _main.screen != _last_screen:
 		_last_screen = _main.screen
+		_screen_since = _frame
 		print("frame %d (%.1f s): %s, stage %d" % [_frame, _frame / 60.0, Main.Screen.keys()[_last_screen], _main.run.stage if _main.run else 0])
 	if _main.screen == Main.Screen.PAUSED:
 		_pauses += 1  # the window lost focus; the film never pauses on purpose
 		_main._resume()
+	if _main.screen not in [Main.Screen.PLAYING, Main.Screen.ENDING, Main.Screen.OVER] \
+			and (_frame - _screen_since) / 60.0 > MENU_LIMIT:
+		_finish(1, "stuck on %s for %d s; the button isn't where the film clicks" % [Main.Screen.keys()[_main.screen], MENU_LIMIT])
+		return
 	if _main.screen != Main.Screen.PLAYING or _main._advisor == null:
 		return
 	var board: Board = _field.board

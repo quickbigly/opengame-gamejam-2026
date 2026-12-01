@@ -1,6 +1,6 @@
 class_name IsoProjection
 extends RefCounted
-## The 2.5D view's camera as plain math, so field.gd can place its 2D drawing over the 3D board
+## The game's camera as plain math, so field.gd can place its 2D drawing over the 3D board
 ## and turn the pointer back into a cell without a Camera3D (it also works headless).
 ##
 ## World space: x along the grid's columns, z along its rows (cell (x, y) is the floor square

@@ -1,5 +1,5 @@
 extends TestSuite
-## The 2.5D view's projection (scenes/game/iso_projection.gd): picking must invert drawing, and
+## The camera's projection (scenes/game/iso_projection.gd): picking must invert drawing, and
 ## panning and zooming must keep the angle and stay over the field.
 
 const WINDOW := Rect2(152, 60, 976, 652)

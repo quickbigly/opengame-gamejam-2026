@@ -46,6 +46,7 @@ func _tour() -> void:
 	for entry in Settings.SCHEMA:
 		saved[entry["key"]] = Settings.value(entry["key"])
 	Settings.set_value("tips", true)
+	Settings.set_value("show_controls", true)
 	Settings.set_value("reduced_motion", false)
 	Settings.set_value("colorblind", false)
 
@@ -96,26 +97,33 @@ func _tour() -> void:
 	await _shot("09_colorblind")
 	Settings.set_value("colorblind", false)
 
-	if field.iso:
-		# The iso view's camera: zoom in at a point with the wheel, as a player would, then pan.
-		for i in 6:
-			_push_wheel(Vector2(760, 330))
-		Input.parse_input_event(_key(KEY_D, true))
-		await _wait(0.25)
-		Input.parse_input_event(_key(KEY_D, false))
-		await _wait(0.3)
-		# The pointer over a cell's drawn centre must pick that cell.
-		var cell := Vector2i(30, 12)
-		var motion := InputEventMouseMotion.new()
-		motion.position = field.cell_to_screen(Vector2(cell) + Vector2(0.5, 0.5))
-		Input.parse_input_event(motion)
-		await _wait(0.1)
-		print("zoom %.2f, pointer on %s picks %s" % [field.iso.zoom(), cell, field.hover_cell])
-		await _shot("09b_iso_zoomed")
-		field.iso.reset()
+	# The camera: zoom in at a point with the wheel, as a player would, then pan.
+	for i in 6:
+		_push_wheel(Vector2(760, 330))
+	Input.parse_input_event(_key(KEY_D, true))
+	await _wait(0.25)
+	Input.parse_input_event(_key(KEY_D, false))
+	await _wait(0.3)
+	# The pointer over a cell's drawn centre must pick that cell.
+	var cell := Vector2i(30, 12)
+	var motion := InputEventMouseMotion.new()
+	motion.position = field.cell_to_screen(Vector2(cell) + Vector2(0.5, 0.5))
+	Input.parse_input_event(motion)
+	await _wait(0.1)
+	print("zoom %.2f, pointer on %s picks %s" % [field.iso.zoom(), cell, field.hover_cell])
+	await _shot("09b_zoomed")
+	field.iso.reset()
+
+	Settings.set_value("show_controls", false)
+	await _wait(0.2)
+	await _shot("09c_controls_hidden")
+	Settings.set_value("show_controls", true)
 
 	_main.screen = _main.Screen.CLEAR
 	run.pending_levels = 2
+	_main._screens.show_clear(run, {"total": 1840, "captures": 1200, "combos": 0, "squeeze": 640, "clean": 0, "lives_gained": 1})
+	await _wait(0.3)
+	await _shot("09d_clear")
 	_main._after_clear()
 	await _wait(0.3)
 	await _shot("10_pick")
