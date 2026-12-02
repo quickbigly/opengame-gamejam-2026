@@ -4,7 +4,8 @@ extends Node3D
 ## fixed orthographic camera (see IsoProjection). It only reads the field's board and effects
 ## state; field.gd still steps the board and draws the HUD, meters, marks and effects on top.
 ## The creatures are 3D models (Creature) that turn to face the way they slide; the decor (Decor:
-## igloos, flags, pines, polar bears, boulders) are 3D models too.
+## igloos, flags, pines, polar bears, boulders) are 3D models too. The floe floats in a sea of
+## pack ice (Sea): scenery around the board, never part of it.
 ## Design notes: docs/plan-iso.md.
 
 const STRIPE_SHADER := """
@@ -54,6 +55,7 @@ var _shadow_material: StandardMaterial3D
 ## Cell to the decor standing on it.
 var _decor := {}
 var _decor_key := ""
+var _sea: Sea
 
 ## Creatures are modelled with the ball's radius as one unit, and drawn this much larger so
 ## they read at the fitted zoom (the shadow shows the true size).
@@ -86,6 +88,9 @@ func _ready() -> void:
 	var world := WorldEnvironment.new()
 	world.environment = _environment
 	add_child(world)
+
+	_sea = Sea.new()
+	add_child(_sea)
 
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
@@ -130,6 +135,7 @@ func sync() -> void:
 	_camera.transform = transform
 	_environment.background_color = Palette.c("background")
 	(_floor.material_override as StandardMaterial3D).albedo_color = Palette.c("grid_line")
+	_sea.sync(field._now, field._reduced(), iso.target)
 	var board: Board = field.board
 	visible = board != null
 	if board == null:

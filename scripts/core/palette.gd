@@ -9,6 +9,10 @@ extends RefCounted
 ## from the same ice: snow-white slabs and dark sea ink, with the beak's orange for the way on.
 const DEFAULT := {
 	"background": Color("0f4a57"),
+	## The sea around the floe (Sea): paler near the floe, deeper far out, and its foam.
+	"sea_near": Color("176a79"),
+	"sea_far": Color("092f3a"),
+	"foam": Color("e6f8ff"),
 	"grid_line": Color("8fbfd6"),
 	"open": Color("a9d6ea"),
 	"filled": Color("eef5fa"),
