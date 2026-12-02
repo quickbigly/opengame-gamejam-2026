@@ -364,6 +364,85 @@ class Builder:
 					indices.append_array([a, a + 1, c, a + 1, c + 1, c])
 		return self
 
+	## A smooth patch: `point` takes (u, v), each 0 to 1, and gives a position. `paint` is a
+	## Color, or a Callable taking (u, v) and giving a Color. Normals point away from
+	## `away_from` (a point, checked at the patch's middle), or along du × dv when it's null;
+	## `flip` turns them round after that. Where a side collapses to a point, `pole` is the normal.
+	func surface(point: Callable, paint: Variant, u_steps := 4, v_steps := 4, away_from: Variant = null, flip := false, pole := Vector3.UP) -> Builder:
+		var facing := 1.0
+		if away_from is Vector3:
+			var middle: Vector3 = point.call(0.5, 0.5)
+			if _patch_normal(point, 0.5, 0.5, pole).dot(middle - away_from) < 0.0:
+				facing = -1.0
+		if flip:
+			facing = -facing
+		var start := verts.size()
+		for i in v_steps + 1:
+			var v := float(i) / v_steps
+			for j in u_steps + 1:
+				var u := float(j) / u_steps
+				verts.append(point.call(u, v))
+				normals.append(_patch_normal(point, u, v, pole * facing) * facing)
+				colors.append(paint.call(u, v) if paint is Callable else paint)
+		for i in v_steps:
+			for j in u_steps:
+				var a := start + i * (u_steps + 1) + j
+				var c := a + u_steps + 1
+				# The winding follows the normal, as the ellipsoid's does.
+				if facing > 0.0:
+					indices.append_array([a, a + 1, c, a + 1, c + 1, c])
+				else:
+					indices.append_array([a, c, a + 1, a + 1, c, c + 1])
+		return self
+
+	## A cylinder from `a` to `b` with flat caps.
+	func cylinder(a: Vector3, b: Vector3, radius: float, color: Color, segments := 10) -> Builder:
+		var axis := (b - a).normalized()
+		var reference := Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT
+		var side := axis.cross(reference).normalized()
+		var up := side.cross(axis)
+		var ring := func(u: float) -> Vector3: return side * cos(TAU * u) + up * sin(TAU * u)
+		surface(func(u: float, v: float) -> Vector3: return a.lerp(b, v) + ring.call(u) * radius, color, segments, 1, (a + b) * 0.5)
+		for end in [a, b]:
+			surface(func(u: float, v: float) -> Vector3: return end + ring.call(u) * radius * (1.0 - v), color, segments, 1, (a + b) * 0.5, false, (end - (a + b) * 0.5).normalized())
+		return self
+
+	## A box, flat shaded, turned by `turn` about its centre.
+	func box(centre: Vector3, size: Vector3, color: Color, turn := Basis.IDENTITY) -> Builder:
+		var h := size * 0.5
+		for axis in 3:
+			for s in [-1.0, 1.0]:
+				var n := Vector3.ZERO
+				n[axis] = s
+				var p := Vector3.ZERO
+				var q := Vector3.ZERO
+				p[(axis + 1) % 3] = 1.0
+				q[(axis + 2) % 3] = 1.0
+				var face := n * h
+				var e1 := p * h
+				var e2 := q * h
+				var corners := [face - e1 - e2, face + e1 - e2, face + e1 + e2, face - e1 + e2]
+				for k in 4:
+					corners[k] = centre + turn * corners[k]
+				_quad(corners[0], corners[1], corners[2], corners[3], turn * n, color)
+		return self
+
+	func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, color: Color) -> void:
+		# Same winding as the ellipsoid: (b - a) × (d - a) along the normal.
+		if (b - a).cross(d - a).dot(n) < 0.0:
+			var t := b
+			b = d
+			d = t
+		_triangle(a, b, d, n, color)
+		_triangle(b, c, d, n, color)
+
+	func _patch_normal(point: Callable, u: float, v: float, pole: Vector3) -> Vector3:
+		var e := 0.002
+		var du: Vector3 = point.call(minf(u + e, 1.0), v) - point.call(maxf(u - e, 0.0), v)
+		var dv: Vector3 = point.call(u, minf(v + e, 1.0)) - point.call(u, maxf(v - e, 0.0))
+		var n := du.cross(dv)
+		return pole if n.length_squared() < 1e-14 else n.normalized()
+
 	func _triangle(a: Vector3, b: Vector3, c: Vector3, n: Vector3, color: Color) -> void:
 		var start := verts.size()
 		for p in [a, b, c]:

@@ -3,7 +3,8 @@ extends Node3D
 ## crew digging at each tip, the creatures (Sprites) and decor on captured snow, under a
 ## fixed orthographic camera (see IsoProjection). It only reads the field's board and effects
 ## state; field.gd still steps the board and draws the HUD, meters, marks and effects on top.
-## The creatures are 3D models (Creature) that turn to face the way they slide.
+## The creatures are 3D models (Creature) that turn to face the way they slide; the decor (Decor:
+## igloos, flags, pines, polar bears, boulders) are 3D models too.
 ## Design notes: docs/plan-iso.md.
 
 const STRIPE_SHADER := """
@@ -50,7 +51,8 @@ var _balls: Array[Creature] = []
 var _last_now := 0.0
 var _shadows: Array[MeshInstance3D] = []
 var _shadow_material: StandardMaterial3D
-var _decor: Array[Sprite3D] = []
+## Cell to the decor standing on it.
+var _decor := {}
 var _decor_key := ""
 
 ## Creatures are modelled with the ball's radius as one unit, and drawn this much larger so
@@ -58,7 +60,6 @@ var _decor_key := ""
 const CREATURE_SIZE := 1.3
 ## Drawn heights, in cells.
 const CREW_HEIGHT := 1.5
-const DECOR_HEIGHT := {"igloo": 0.95, "flag": 1.0}
 
 
 func _ready() -> void:
@@ -272,10 +273,19 @@ func _sync_crews(board: Board) -> void:
 		_place(crew, Vector3(tip.x, height + dig, tip.y), CREW_HEIGHT, 0.3)
 
 
-## Igloos and flags on captured snow: on filled cells with snow all around (so they never stand
-## next to open ice), spread out, chosen by the cell so they stay put. Worked out again when
-## the grid changes and no capture is still rising.
+## Decor on captured snow (igloos, flags, pines, polar bears, boulders): on filled cells with
+## snow all around (so they never stand next to open ice), spread out, chosen by the cell so
+## they stay put. The spots are worked out
+## again when the grid changes and no capture is still rising; a new one pops up out of the snow.
 func _sync_decor(board: Board) -> void:
+	_place_decor(board)
+	var reduced: bool = field._reduced()
+	Decor.set_wind(0.0 if reduced else field._now)
+	for decor: Decor in _decor.values():
+		decor.animate(field._now, reduced)
+
+
+func _place_decor(board: Board) -> void:
 	var grid := board.grid
 	var key := "%d %d" % [board.get_instance_id(), grid.open_count()]
 	if key == _decor_key or not field._sweep.is_empty():
@@ -297,18 +307,16 @@ func _sync_decor(board: Board) -> void:
 					break
 			if not crowded:
 				spots.append(cell)
-	while _decor.size() < spots.size():
-		_decor.append(_new_sprite())
-	for i in _decor.size():
-		var sprite := _decor[i]
-		sprite.visible = i < spots.size()
-		if not sprite.visible:
-			continue
-		var cell := spots[i]
-		var art := "flag" if ((cell.x * 7 + cell.y * 13) % 4) == 0 else "igloo"
-		sprite.texture = Sprites.texture(art)
-		sprite.flip_h = (cell.x + cell.y) % 2 == 0
-		_place(sprite, Vector3(cell.x + 0.5, IsoProjection.BLOCK_HEIGHT, cell.y + 0.5), DECOR_HEIGHT[art], 0.0)
+	for cell: Vector2i in _decor.keys():
+		if cell not in spots:
+			_decor[cell].queue_free()
+			_decor.erase(cell)
+	for cell in spots:
+		if not _decor.has(cell):
+			var decor := Decor.for_cell(cell)
+			decor.position = Vector3(cell.x + 0.5, IsoProjection.BLOCK_HEIGHT, cell.y + 0.5)
+			add_child(decor)
+			_decor[cell] = decor
 
 
 func _snow_around(grid: Grid, cell: Vector2i, reach: int) -> bool:

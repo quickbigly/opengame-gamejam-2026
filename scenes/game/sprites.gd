@@ -1,6 +1,6 @@
 class_name Sprites
 extends RefCounted
-## The game's creature, crew and decor art, drawn as SVG and rasterised once at startup
+## The game's creature, crew and interface art, drawn as SVG and rasterised once at startup
 ## (Godot's SVG module ships in the web templates, so no image files are needed). Each sprite
 ## faces right; the board flips it to face the way it's moving. Designs match the penguin
 ## mockup: penguin (Basic), puffin (Swift), walrus (Big), snowball (Splitter), tuber (Drifter).
@@ -29,9 +29,6 @@ const ART := {
 	"crew": [
 		'<path d="M22 6L25 30" stroke="#6b4a2f" stroke-width="2" stroke-linecap="round"/><path d="M21 29L29 29L27.5 36L22.5 36Z" fill="#9fb3c4"/><rect x="5" y="15" width="15" height="16" rx="5" fill="{c}"/><rect x="6" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><rect x="14" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><path d="M17 19L23 16" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="12.5" cy="10" r="7" fill="{c}"/><circle cx="13.5" cy="10.5" r="4.5" fill="#f1c9a2"/><circle cx="15" cy="10" r=".9" fill="#2a1b15"/>',
 		30, 38],
-	"igloo": [
-		'<path d="M4 28A20 20 0 0 1 44 28Z" fill="#ffffff" stroke="#8fb0c8" stroke-width="1.2"/><path d="M8 20h32M13 13h22M6 24.5h36M16 13v7M28 13v7M22 20v4.5M34 20v4.5M12 20v4.5" stroke="#c6d9e6" stroke-width="1.1"/><path d="M18 28v-6a6 6 0 0 1 12 0v6Z" fill="#35577a"/>',
-		48, 30],
 	# Interface icons (UiStyle): a life, a life spent, a locked pen's padlock ({c}: its colour).
 	"mitten": [
 		'<path d="M6 20V11a5.5 5.5 0 0 1 11 0v3l1.8-2.2a1.8 1.8 0 0 1 2.8 2.2L17 20Z" fill="#e5484d"/><path d="M8.5 12.5a3 3 0 0 1 3-3" fill="none" stroke="#ff8a8e" stroke-width="1.4" stroke-linecap="round"/><rect x="5.5" y="19" width="12" height="3.5" rx="1" fill="#f3f6f9"/>',
@@ -42,9 +39,6 @@ const ART := {
 	"lock": [
 		'<path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="{c}" stroke-width="2.6" stroke-linecap="round"/><rect x="4.5" y="10.5" width="15" height="11" rx="2.5" fill="{c}" stroke="#082731" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.6" fill="#082731"/>',
 		24, 24],
-	"flag": [
-		'<path d="M8 4V34" stroke="#6b4a2f" stroke-width="2.2" stroke-linecap="round"/><path d="M9 5H26L21.5 10L26 15H9Z" fill="#e5484d"/><ellipse cx="8" cy="34" rx="6" ry="2" fill="#d6e6f0"/>',
-		30, 36],
 }
 
 static var _cache := {}
