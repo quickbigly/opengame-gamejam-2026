@@ -50,3 +50,28 @@ func test_reduced_motion_holds_the_sea_still() -> void:
 	sea.sync(40.0, false, Vector3(24, 0, 16))
 	check(sea._snow.visible, "snow falls otherwise")
 	sea.free()
+
+
+func test_the_shore_follows_the_floe() -> void:
+	var grid := Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, FloeShape.DIAMOND)
+	var image := Sea.shore_texture(grid).get_image()
+	var m := Sea.SHORE_MARGIN
+	check(image.get_pixel(m + 24, m + 16).r < 0.0, "the middle of the floe is on it")
+	check(image.get_pixel(m + 1, m + 1).r > 3.0, "the diamond's corner is out in the water")
+	check(image.get_pixel(0, 0).r > 40.0, "the edge of the field is far out")
+	var square := Sea.shore_texture(Grid.new()).get_image()
+	check_near(square.get_pixel(m - 3, m + 16).r, 2.5, "three cells off the rectangle's left edge", 0.01)
+	check(Sea.shore_texture(grid) == Sea.shore_texture(Grid.new(48, 32, FloeShape.DIAMOND)), "made once per shape")
+
+
+func test_the_flank_follows_the_floe() -> void:
+	var sea := Sea.new()
+	sea._ready()
+	var full := sea._flank.multimesh.instance_count
+	check_equal(full, 48 * 32, "the rectangle: a box per cell")
+	var grid := Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, FloeShape.ISLE)
+	sea.set_floe(grid)
+	check(sea._flank.multimesh.instance_count < full, "the isle: none under the water")
+	check(not sea.on_floe(Vector2(0.5, 0.5)), "a corner of the isle's field is water")
+	check(sea.on_floe(Vector2(24, 16)), "its middle is ice")
+	sea.free()

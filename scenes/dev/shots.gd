@@ -132,6 +132,27 @@ func _tour() -> void:
 	await _wait(0.3)
 	await _shot("11_victory")
 
+	# Every floe shape, the first with its stage intro.
+	for shape in FloeShape.ALL:
+		run.shape_override = shape
+		_main._begin_stage()
+		if shape == FloeShape.CORNERS:
+			await _wait(0.3)
+			await _shot("12_shape_intro")
+		_main._begin_play()
+		await _wait(0.8)
+		await _shot("13_shape_" + shape)
+
+	# Meltwater: its first stage, intro and board.
+	run.shape_override = ""
+	run.stage = 4
+	_main._begin_stage()
+	await _wait(0.3)
+	await _shot("14_meltwater_intro")
+	_main._begin_play()
+	await _wait(0.8)
+	await _shot("15_meltwater")
+
 	for key in saved:
 		Settings.set_value(key, saved[key])
 	get_tree().quit()

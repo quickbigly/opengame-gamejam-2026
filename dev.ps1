@@ -19,7 +19,7 @@
 .EXAMPLE
     .\dev.ps1 -Balance --runs=50 --out=docs/balance-latest.md
 .EXAMPLE
-    .\dev.ps1 -Sounds         # regenerate the synthesised sounds and music in audio/
+    .\dev.ps1 -Sounds         # regenerate the synthesised sounds and music in audio/ (about a minute)
 .EXAMPLE
     .\dev.ps1 -Shots --out=C:/temp/shots   # screenshot tour of every screen
 .EXAMPLE
@@ -266,6 +266,10 @@ if ($Setup) {
     & $GodotConsole --headless --path $ProjectDir --script res://tests/run_tests.gd
 } elseif ($Sounds) {
     & $GodotConsole --headless --path $ProjectDir --script res://scripts/dev/make_sounds.gd
+    if ($LASTEXITCODE -eq 0) {
+        # The five gameplay music tracks (about 40 s to render).
+        & $GodotConsole --headless --path $ProjectDir --script res://scripts/dev/make_music.gd
+    }
     if ($LASTEXITCODE -eq 0) {
         # Import the new files now, so the next run sees them.
         & $GodotConsole --headless --path $ProjectDir --import 2>&1 | Out-Null

@@ -37,6 +37,10 @@ var offer: Array[String] = []
 var rerolls_left := 0
 ## Set once the player keeps going after the last stage.
 var endless := false
+## For testing (main.gd's --shape): every stage uses this floe shape instead of its own.
+var shape_override := ""
+## For testing (main.gd's --pools): every stage has this many meltwater pools, if 0 or more.
+var pools_override := -1
 ## One entry per stage played: {stage, cleared, time, walls, lives_lost, points, upgrades}.
 var history: Array[Dictionary] = []
 
@@ -111,13 +115,23 @@ func ball_kinds() -> Array:
 	return StageTable.stage(stage)["kinds"]
 
 
+## The stage's floe shape (a FloeShape id).
+func floe_shape() -> String:
+	return shape_override if shape_override != "" else StageTable.stage(stage)["shape"]
+
+
+## How many meltwater pools the stage's floe has.
+func pool_count() -> int:
+	return pools_override if pools_override >= 0 else StageTable.stage(stage).get("pools", 0)
+
+
 func active() -> String:
 	return Upgrades.held_active(upgrades)
 
 
 ## Builds the board for the current stage with every upgrade applied.
 func start_stage() -> Board:
-	board = Board.new(pen_limit(), lives)
+	board = Board.new(pen_limit(), lives, Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, floe_shape(), pool_count(), run_seed * 31 + stage))
 	board.wall_speed = Board.WALL_SPEED * pow(1.2, stacks("quick_build"))
 	board.max_walls = 2 if has("twin_crews") else 1
 	if has("twin_crews"):
@@ -224,6 +238,7 @@ func _record_stage(cleared: bool) -> void:
 		"lives_lost": lives_lost,
 		"points": stage_points,
 		"upgrades": upgrades.keys(),
+		"shape": board.grid.shape,
 	})
 
 

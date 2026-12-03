@@ -1,7 +1,9 @@
 extends Node
 ## Autoload "Audio": plays the synthesised effects (made by `dev -Sounds`) and the music loops.
-## Buses: Music and SFX, both into Master; Settings sets their volumes. Effects come from a small
-## pool of players; the same effect can't restart within MIN_GAP, so a burst of events plays one.
+## The menu has its own loop; play rotates through PLAYLIST, or keeps to the one track the
+## "music_track" setting names. Buses: Music and SFX, both into Master; Settings sets their
+## volumes. Effects come from a small pool of players; the same effect can't restart within
+## MIN_GAP, so a burst of events plays one.
 ##
 ## The levels below were set by meter (peak and RMS, printed by `dev -Sounds`). Nobody has
 ## listened to them yet.
@@ -11,15 +13,25 @@ const SOUNDS := [
 	"break", "shield", "lock", "split", "freeze", "repel", "level_up", "clear", "game_over",
 	"victory", "pick",
 ]
-## Playback level per effect, in dB. The files peak at -3 dBFS (interface at -6).
+## Playback level per effect, in dB. The files peak at -3 dBFS (interface at -6). Set by meter:
+## each effect plays as loud (loudest 50 ms, above 120 Hz) as the one it replaced did.
 const LEVELS := {
-	"ui_move": -10.0, "ui_select": -6.0, "ui_back": -6.0, "turn": -10.0, "blocked": -8.0,
-	"wall_start": -6.0, "snap": -2.0, "capture": -3.0, "break": 0.0, "shield": -4.0,
-	"lock": -3.0, "split": -5.0, "freeze": -4.0, "repel": -4.0, "level_up": -3.0,
-	"clear": -2.0, "game_over": -2.0, "victory": -1.0, "pick": -4.0,
+	"ui_move": -6.8, "ui_select": -3.8, "ui_back": -5.1, "turn": -13.1, "blocked": -11.6,
+	"wall_start": -1.8, "snap": -2.4, "capture": -3.3, "break": -2.4, "shield": -0.9,
+	"lock": -3.2, "split": 1.6, "freeze": -4.4, "repel": -4.1, "level_up": -3.7, "clear": -0.4,
+	"game_over": -2.4, "victory": -1.0, "pick": -3.7,
 }
-## Music level per loop, in dB. The menu loop is denser (RMS -13.9 against -19.1 dBFS).
-const MUSIC_LEVELS := {"menu": -14.0, "play": -9.0}
+## Music level per loop, in dB. The menu loop is denser (RMS -13.9 dBFS); the five gameplay
+## tracks all measure about -19 LUFS (RMS -17.8 to -18.7 dBFS), so they share one level.
+const MUSIC_LEVELS := {
+	"menu": -14.0, "waddle_parade": -9.0, "aurora": -9.0, "fishing_hole": -9.0,
+	"snowfall_waltz": -9.0, "last_mitten": -9.0,
+}
+## The gameplay tracks, in rotation order (Settings' "music_track" options list them in this order).
+## With the setting on "all", play moves to the next track once the current one has played whole
+## loops for about ROTATE_AFTER seconds (at least one loop), and each new run starts on the next.
+const PLAYLIST := ["waddle_parade", "aurora", "fishing_hole", "snowfall_waltz", "last_mitten"]
+const ROTATE_AFTER := 90.0
 const VOICES := 10
 const MIN_GAP := 0.04
 const PITCH_JITTER := 0.025
@@ -32,7 +44,15 @@ var _players: Array[AudioStreamPlayer] = []
 var _last_played := {}
 var _music: Array[AudioStreamPlayer] = []
 var _music_streams := {}
+## What the game asked for: "menu", "play" or "".
+var _mode := ""
+## The loop playing now: a key of MUSIC_LEVELS, or "".
 var _current_music := ""
+## Rotation: the PLAYLIST index it's on, the loops the current track has left, and the last
+## playback position seen (a drop means the loop wrapped).
+var _rotation := -1
+var _loops_left := 0
+var _last_position := 0.0
 var _ducked := false
 var _fades := {}
 var _rng := RandomNumberGenerator.new()
@@ -50,6 +70,7 @@ func _ready() -> void:
 			AudioServer.set_bus_name(index, bus_name)
 			AudioServer.set_bus_send(index, "Master")
 	Settings.apply()
+	Settings.changed.connect(_on_settings_changed)
 
 	for sound_name in SOUNDS:
 		_streams[sound_name] = load("res://audio/%s.wav" % sound_name)
@@ -70,6 +91,7 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_clock += delta
+	_rotate_music()
 
 
 func _exit_tree() -> void:
@@ -105,9 +127,54 @@ func _free_player() -> AudioStreamPlayer:
 	return oldest
 
 
-## Crossfades to a music loop ("menu", "play", or "" for silence). Does nothing if it's playing.
+## Sets the music: "menu", "play" (the rotation or the chosen track) or "" for silence. Does
+## nothing if that's already playing, so a new stage keeps the track going.
+func music(mode: String) -> void:
+	if mode == _mode:
+		return
+	_mode = mode
+	if mode != "play":
+		_switch_to(mode)
+	elif Settings.value("music_track") == "all":
+		_rotation = (_rotation + 1) % PLAYLIST.size()
+		_switch_to(PLAYLIST[_rotation])
+	else:
+		_switch_to(Settings.value("music_track"))
+
+
+## The loop playing now ("menu", a PLAYLIST track, or ""), for the test state.
+func now_playing() -> String:
+	return _current_music
+
+
+## In play with the rotation on: crossfades to the next track as the current one ends its last loop.
+func _rotate_music() -> void:
+	if _mode != "play" or Settings.value("music_track") != "all" or not _music[0].playing:
+		return
+	var position := _music[0].get_playback_position()
+	if position < _last_position - 1.0:
+		_loops_left -= 1
+	_last_position = position
+	if _loops_left <= 1 and position >= _music[0].stream.get_length() - MUSIC_FADE:
+		_rotation = (_rotation + 1) % PLAYLIST.size()
+		_switch_to(PLAYLIST[_rotation])
+
+
+## A change of the "music_track" setting takes effect at once in play. Back on "all", the
+## rotation carries on from the track that's playing.
+func _on_settings_changed() -> void:
+	if _mode != "play":
+		return
+	var pinned: String = Settings.value("music_track")
+	if pinned != "all":
+		_switch_to(pinned)
+	elif PLAYLIST.has(_current_music):
+		_rotation = PLAYLIST.find(_current_music)
+
+
+## Crossfades to a loop (a key of MUSIC_LEVELS, or "" for silence). Does nothing if it's playing.
 ## _music[0] is the current loop's player; _music[1] is the one fading out or idle.
-func music(loop_name: String) -> void:
+func _switch_to(loop_name: String) -> void:
 	if loop_name == _current_music:
 		return
 	_current_music = loop_name
@@ -119,6 +186,8 @@ func music(loop_name: String) -> void:
 	if loop_name == "":
 		return
 	incoming.stream = _music_streams[loop_name]
+	_loops_left = maxi(1, roundi(ROTATE_AFTER / incoming.stream.get_length()))
+	_last_position = 0.0
 	incoming.volume_db = -40.0
 	incoming.play()
 	_fade(incoming, _music_level(), MUSIC_FADE, false)

@@ -7,11 +7,16 @@ signal changed
 const SAVE_PATH := "user://save.cfg"
 const SECTION := "settings"
 
-## One entry per setting, in the order the settings screen shows them. Volumes are 0 to 1.
+## One entry per setting, in the order the settings screen shows them. Volumes are 0 to 1. A
+## choice lists its values in "options" and their names in "option_labels".
 const SCHEMA: Array[Dictionary] = [
-	{"key": "master_volume", "label": "Volume", "default": 0.8},
+	{"key": "master_volume", "label": "Master", "default": 0.8},
 	{"key": "music_volume", "label": "Music", "default": 0.6},
-	{"key": "sfx_volume", "label": "Effects", "default": 0.8},
+	{"key": "sfx_volume", "label": "Sound effects", "default": 0.8},
+	# "all" rotates through every track in play; the others are Audio.PLAYLIST, in order.
+	{"key": "music_track", "label": "Music track", "default": "all",
+		"options": ["all", "waddle_parade", "aurora", "fishing_hole", "snowfall_waltz", "last_mitten"],
+		"option_labels": ["Rotate all", "Waddle Parade", "Aurora", "Fishing Hole", "Snowfall Waltz", "Last Mitten"]},
 	{"key": "show_controls", "label": "Show controls", "default": true},
 	{"key": "tips", "label": "Tutorial tips", "default": true},
 	{"key": "show_grid", "label": "Grid", "default": true},
@@ -59,10 +64,15 @@ func reduced_motion() -> bool:
 
 
 static func default_of(key: String) -> Variant:
+	var entry := entry_of(key)
+	return null if entry.is_empty() else entry["default"]
+
+
+static func entry_of(key: String) -> Dictionary:
 	for entry in SCHEMA:
 		if entry["key"] == key:
-			return entry["default"]
-	return null
+			return entry
+	return {}
 
 
 ## Coerces a saved or set value into the setting's type and range. Unknown keys give null.
@@ -79,6 +89,8 @@ static func sanitize(key: String, raw: Variant) -> Variant:
 			var number := float(raw)
 			return default if is_nan(number) else clampf(number, 0.0, 1.0)
 		return default
+	if default is String:
+		return raw if raw is String and entry_of(key)["options"].has(raw) else default
 	return default
 
 

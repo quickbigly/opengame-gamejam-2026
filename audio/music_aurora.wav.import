@@ -2,13 +2,13 @@
 
 importer="wav"
 type="AudioStreamWAV"
-uid="uid://g6r4b7sh4dvi"
-path="res://.godot/imported/music_play.wav-9a84e869e2fbc8a2d7ee0268e382917b.sample"
+uid="uid://bbkklhjjpybhr"
+path="res://.godot/imported/music_aurora.wav-7d0ebdbe609828f254b420fb2b2a13a5.sample"
 
 [deps]
 
-source_file="res://audio/music_play.wav"
-dest_files=["res://.godot/imported/music_play.wav-9a84e869e2fbc8a2d7ee0268e382917b.sample"]
+source_file="res://audio/music_aurora.wav"
+dest_files=["res://.godot/imported/music_aurora.wav-7d0ebdbe609828f254b420fb2b2a13a5.sample"]
 
 [params]
 

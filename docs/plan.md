@@ -74,7 +74,7 @@ Left for real runs and M5:
 - **Exit:** it looks and sounds finished. Done, except that nobody has listened to the sound yet (see M5). Details in the design doc (§8, §10).
   - Look: `scripts/core/palette.gd` (default and colour-blind palettes), `scenes/game/field.gd` (additive glow layer, rims, moving stripes, padlocks and meter bars on pens, HUD columns), `scenes/ui/screens.gd` (cell wordmark, themed menus). Icon and loading splash from `scripts/dev/make_art.gd`.
   - Juice and sound hooks are in `field.gd`'s `_on_event`. Reduced motion turns off shake, rings, particles, moving stripes and the sweep's stagger.
-  - Sound: `dev -Sounds` writes 19 effects and two loops (`audio/`, 0.9 MB in the build after Godot's QOA compression); `scripts/audio.gd` plays them on Music and SFX buses. Levels were set by meter only.
+  - Sound: `dev -Sounds` writes 19 effects, the menu loop and five gameplay tracks (`audio/`, QOA-compressed in the build); `scripts/audio.gd` plays them on Music and SFX buses. Levels were set by meter only.
   - Menus: one schema for settings (`scripts/settings.gd`), saved on each change; pause (Esc, P, or focus loss) with Restart and Quit asking twice; focus follows the pointer, arrows and Enter everywhere, Esc goes back.
   - Tips: `scripts/core/tutorial.gd`. Tab hides them; they switch off after stage 2.
   - `dev -Shots --out=<folder>` saves a screenshot of every screen.

@@ -15,6 +15,9 @@ const DEFAULT := {
 	"foam": Color("e6f8ff"),
 	"grid_line": Color("8fbfd6"),
 	"open": Color("a9d6ea"),
+	## Meltwater pools on the floe (open, but no wall starts there), and their ripples.
+	"pool": Color("3d8fbf"),
+	"pool_ripple": Color("e6f8ff", 0.55),
 	"filled": Color("eef5fa"),
 	"filled_rim": Color("6f97b5"),
 	"pen_locked": Color("8fdcb4"),

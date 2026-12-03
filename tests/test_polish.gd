@@ -52,6 +52,9 @@ func test_settings_sanitize() -> void:
 	check_equal(settings.sanitize("reduced_motion", 0), false, "zero is off")
 	check_equal(settings.sanitize("show_grid", "yes"), true, "junk gives the default")
 	check_equal(settings.sanitize("no_such_setting", 1), null, "unknown key")
+	check_equal(settings.sanitize("music_track", "aurora"), "aurora", "a track")
+	check_equal(settings.sanitize("music_track", "music_play"), "all", "an unknown track rotates all")
+	check_equal(settings.sanitize("music_track", 3), "all", "junk rotates all")
 
 
 func test_settings_keys_are_unique() -> void:
@@ -61,6 +64,9 @@ func test_settings_keys_are_unique() -> void:
 		check(not seen.has(entry["key"]), "duplicate key " + entry["key"])
 		seen[entry["key"]] = true
 		check(entry.has("label"), entry["key"] + " has a label")
+		if entry.has("options"):
+			check_equal(entry["options"].size(), entry["option_labels"].size(), entry["key"] + " names every option")
+			check(entry["options"].has(entry["default"]), entry["key"] + " defaults to one of its options")
 
 
 func test_palettes_cover_the_same_names() -> void:
@@ -85,8 +91,16 @@ func test_every_sound_file_is_there() -> void:
 			check(stream.get_length() > 0.0 and stream.get_length() < 3.0, sound_name + " is a short one-shot")
 
 
+func test_music_track_setting_lists_the_playlist() -> void:
+	var playlist: Array = load("res://scripts/audio.gd").get_script_constant_map()["PLAYLIST"]
+	var options: Array = load("res://scripts/settings.gd").entry_of("music_track")["options"]
+	check_equal(options, ["all"] + playlist, "the setting offers all, then every track in rotation order")
+
+
 func test_music_loops() -> void:
-	for loop_name in ["menu", "play"]:
+	var levels: Dictionary = load("res://scripts/audio.gd").get_script_constant_map()["MUSIC_LEVELS"]
+	check_equal(levels.size(), 6, "the menu loop and five gameplay tracks")
+	for loop_name in levels:
 		var stream: AudioStreamWAV = load("res://audio/music_%s.wav" % loop_name)
 		check(stream != null, loop_name + " loads")
 		if stream:

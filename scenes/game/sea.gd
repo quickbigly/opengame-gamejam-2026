@@ -12,11 +12,19 @@ extends Node3D
 ##
 ## World space as in IsoProjection: x along the grid's columns, z along its rows, one unit a
 ## cell, the floe's floor at y = 0.
+##
+## The floe follows the board's outline (set_floe): its icy flank stands under every cell that
+## isn't water, and the water's paleness and foam are measured from that outline (a distance
+## field, worked out once per shape). The pack ice keeps clear of the whole rectangle, so it
+## stays put whatever the shape.
 
 ## The water's surface: the floe stands this far out of it.
 const LEVEL := -0.5
 ## The floe's footprint, in cells.
 const FLOE := Vector2(48, 32)
+## The shore distance field reaches this far past the footprint, in cells: past it, the water
+## is as far from the floe as the colour ever shows.
+const SHORE_MARGIN := 48
 ## How far the water plane reaches from the floe's centre, each way.
 const WATER_REACH := 220.0
 
@@ -74,6 +82,9 @@ uniform vec4 far : source_color;
 uniform vec4 foam : source_color;
 uniform vec2 floe = vec2(48.0, 32.0);
 uniform float time;
+// Distance from the floe's outline in cells, one texel a cell, over shore_rect (x, z, w, h).
+uniform sampler2D shore : filter_linear, repeat_disable;
+uniform vec4 shore_rect;
 varying vec3 world;
 
 void vertex() {
@@ -82,6 +93,11 @@ void vertex() {
 
 // Distance from the floe's edge, out into the water.
 float edge(vec2 p) {
+	vec2 uv = (p - shore_rect.xy) / shore_rect.zw;
+	if (uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+		return texture(shore, uv).r;
+	}
+	// Past the field: the footprint's rectangle is near enough (it's all far water there).
 	vec2 h = floe * 0.5;
 	vec2 d = abs(p - h) - h;
 	return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
@@ -143,6 +159,27 @@ void fragment() {
 }
 """
 
+## The floe's flank: ice-blue sides into the water and, on top, the colour that shows between
+## the floor tiles as the grid's lines.
+const FLANK_SHADER := """
+shader_type spatial;
+uniform vec4 top : source_color;
+uniform vec4 side : source_color;
+varying float up;
+
+void vertex() {
+	up = NORMAL.y;
+}
+
+void fragment() {
+	ALBEDO = up > 0.5 ? top.rgb : side.rgb;
+	ROUGHNESS = 0.9;
+}
+"""
+
+## Shore distance fields by grid shape and size, made once each.
+static var _shores := {}
+
 ## Each floe: {node, home (Vector2), yaw, phase, speed (Vector2), seals: [[neck, phase]]}.
 var _floes: Array[Dictionary] = []
 var _water: MeshInstance3D
@@ -152,11 +189,17 @@ var _fish: MultiMeshInstance3D
 ## Per route: [{body, wings: [Node3D, Node3D], shadow}].
 var _gulls: Array = []
 var _snow: CPUParticles3D
+var _flank: MultiMeshInstance3D
+var _flank_material: ShaderMaterial
+## The board's grid the floe follows (null: the plain rectangle).
+var _grid: Grid
+var _floe_key := ""
 
 
 func _ready() -> void:
 	_build_water()
 	_build_floe_base()
+	set_floe(null)
 	_skirt_material = ShaderMaterial.new()
 	_skirt_material.shader = _shader(SKIRT_SHADER)
 	for floe in layout():
@@ -173,6 +216,7 @@ func sync(now: float, reduced: bool, target: Vector3) -> void:
 	_water_material.set_shader_parameter("far", Palette.c("sea_far"))
 	_water_material.set_shader_parameter("foam", Palette.c("foam"))
 	_water_material.set_shader_parameter("time", t)
+	_flank_material.set_shader_parameter("top", Palette.c("grid_line"))
 	_skirt_material.set_shader_parameter("foam", Color(Palette.c("foam"), 0.8))
 	_skirt_material.set_shader_parameter("time", t)
 	for floe in _floes:
@@ -257,19 +301,127 @@ func _build_water() -> void:
 	add_child(_water)
 
 
-## The floe's icy flank, from the floor down into the water, under the border's snow.
+## The floe's icy flank, from the floor down into the water: one box per cell, set by set_floe.
+## Its top shows between the floor tiles as the grid's lines.
 func _build_floe_base() -> void:
-	var base := MeshInstance3D.new()
 	var box := BoxMesh.new()
-	box.size = Vector3(FLOE.x, 1.0, FLOE.y)
-	base.mesh = box
-	base.position = Vector3(FLOE.x * 0.5, -0.51, FLOE.y * 0.5)
-	var material := StandardMaterial3D.new()
-	material.albedo_color = ICE_SIDE.lightened(0.1)
-	material.roughness = 0.9
-	base.material_override = material
-	base.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(base)
+	box.size = Vector3.ONE
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = box
+	_flank_material = ShaderMaterial.new()
+	_flank_material.shader = _shader(FLANK_SHADER)
+	_flank_material.set_shader_parameter("side", ICE_SIDE.lightened(0.1))
+	_flank_material.set_shader_parameter("top", Palette.c("grid_line"))
+	_flank = MultiMeshInstance3D.new()
+	_flank.multimesh = multimesh
+	_flank.material_override = _flank_material
+	_flank.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_flank)
+
+
+## Shapes the floe to a board's grid: the flank under every cell that isn't water, and the
+## water's shore. null is the plain rectangle. Cheap when the shape hasn't changed.
+func set_floe(grid: Grid) -> void:
+	if grid == null:
+		grid = Grid.new(int(FLOE.x), int(FLOE.y))
+	_grid = grid
+	var key := "%s %d %d" % [grid.shape, grid.width, grid.height]
+	if key == _floe_key:
+		return
+	_floe_key = key
+	var transforms: Array[Transform3D] = []
+	for y in grid.height:
+		for x in grid.width:
+			if not grid.is_water(Vector2i(x, y)):
+				# From just above the floor (where the grid lines show) down into the water.
+				transforms.append(Transform3D(Basis.from_scale(Vector3(1.0, 1.012, 1.0)), Vector3(x + 0.5, -0.504, y + 0.5)))
+	var multimesh := _flank.multimesh
+	multimesh.instance_count = transforms.size()
+	for i in transforms.size():
+		multimesh.set_instance_transform(i, transforms[i])
+	_water_material.set_shader_parameter("shore", shore_texture(grid))
+	_water_material.set_shader_parameter("shore_rect", Vector4(-SHORE_MARGIN, -SHORE_MARGIN,
+		grid.width + SHORE_MARGIN * 2, grid.height + SHORE_MARGIN * 2))
+
+
+## Whether a point on the board (cells) is on the floe rather than in the water.
+func on_floe(at: Vector2) -> bool:
+	if _grid == null:
+		return clear_of_floe(at) == 0.0
+	return not _grid.is_water(Vector2i(floori(at.x), floori(at.y)))
+
+
+## How far each cell around the grid is from the floe, in cells (0 or less on it), one texel a
+## cell with SHORE_MARGIN cells all round. Cached by shape and size.
+static func shore_texture(grid: Grid) -> ImageTexture:
+	var key := "%s %d %d" % [grid.shape, grid.width, grid.height]
+	if _shores.has(key):
+		return _shores[key]
+	var w := grid.width + SHORE_MARGIN * 2
+	var h := grid.height + SHORE_MARGIN * 2
+	var far := 1e20
+	var squared := PackedFloat64Array()
+	squared.resize(w * h)
+	for y in h:
+		for x in w:
+			var on := not grid.is_water(Vector2i(x - SHORE_MARGIN, y - SHORE_MARGIN))
+			squared[y * w + x] = 0.0 if on else far
+	# Exact squared distance between cell centres, a row pass then a column pass.
+	var line := PackedFloat64Array()
+	for y in h:
+		line.resize(w)
+		for x in w:
+			line[x] = squared[y * w + x]
+		line = _distance_1d(line)
+		for x in w:
+			squared[y * w + x] = line[x]
+	for x in w:
+		line.resize(h)
+		for y in h:
+			line[y] = squared[y * w + x]
+		line = _distance_1d(line)
+		for y in h:
+			squared[y * w + x] = line[y]
+	var image := Image.create_empty(w, h, false, Image.FORMAT_RH)
+	for y in h:
+		for x in w:
+			# Centre to centre, less half a cell: about the distance from the floe's edge. The
+			# floe's own cells read -0.5, so the edge between them interpolates to 0.
+			image.set_pixel(x, y, Color(sqrt(squared[y * w + x]) - 0.5, 0.0, 0.0))
+	var texture := ImageTexture.create_from_image(image)
+	_shores[key] = texture
+	return texture
+
+
+## One-dimensional squared distance transform (Felzenszwalb and Huttenlocher): for each index,
+## the least of f[q] + (index − q)² over q.
+static func _distance_1d(f: PackedFloat64Array) -> PackedFloat64Array:
+	var n := f.size()
+	var result := PackedFloat64Array()
+	result.resize(n)
+	var hull := PackedInt32Array()
+	hull.resize(n)
+	var bounds := PackedFloat64Array()
+	bounds.resize(n + 1)
+	var k := 0
+	bounds[0] = -INF
+	bounds[1] = INF
+	for q in range(1, n):
+		var s := ((f[q] + q * q) - (f[hull[k]] + hull[k] * hull[k])) / (2.0 * q - 2.0 * hull[k])
+		while s <= bounds[k]:
+			k -= 1
+			s = ((f[q] + q * q) - (f[hull[k]] + hull[k] * hull[k])) / (2.0 * q - 2.0 * hull[k])
+		k += 1
+		hull[k] = q
+		bounds[k] = s
+		bounds[k + 1] = INF
+	k = 0
+	for q in n:
+		while bounds[k + 1] < q:
+			k += 1
+		result[q] = (q - hull[k]) * (q - hull[k]) + f[hull[k]]
+	return result
 
 
 # --- Pack ice ---------------------------------------------------------------------------------
@@ -521,7 +673,7 @@ func _sync_gulls(now: float, reduced: bool) -> void:
 			var wings: Array[Node3D] = gull["wings"]
 			wings[0].rotation.x = -flap
 			wings[1].rotation.x = flap
-			var floor_y := 0.02 if clear_of_floe(at) == 0.0 else LEVEL + 0.02
+			var floor_y := 0.02 if on_floe(at) else LEVEL + 0.02
 			shadow.position = Vector3(at.x, floor_y, at.y)
 			shadow.rotation.y = yaw
 

@@ -146,27 +146,40 @@ func show_title(best_score: int, best_stage: int) -> void:
 func show_intro(run: Run) -> void:
 	var box := _open(560)
 	box.add_child(_caps(_stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]))
+	var floe: Array[String] = []
+	if run.floe_shape() != FloeShape.OPEN:
+		floe.append(FloeShape.label(run.floe_shape()))
+	if run.pool_count() > 0:
+		floe.append("meltwater" if not floe.is_empty() else "Meltwater")
+	if not floe.is_empty():
+		box.add_child(_label("  ·  ".join(floe), 17, Palette.c("text_dim")))
 	box.add_child(_creatures(run))
-	var fresh := StageTable.new_kinds(run.stage)
-	for kind in fresh:
-		var line := HBoxContainer.new()
-		line.alignment = BoxContainer.ALIGNMENT_CENTER
-		line.add_theme_constant_override("separation", 10)
-		var tag := _caps("New", Palette.c("xp"))
-		tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		line.add_child(tag)
-		var text := _label(Ball.KIND_TEXT[kind], 17, Palette.c("text"))
-		# A wrapping label has no width of its own: in a centred row it shrinks to one letter
-		# per line and pushes the Start button off the screen. Give it its text's width, up to
-		# what the row has left beside the tag, so long lines wrap and the tag stays beside them.
-		var room := 560.0 - tag.get_minimum_size().x - 10.0
-		var wide := UiStyle.body().get_string_size(text.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x + 12.0
-		text.custom_minimum_size = Vector2(minf(wide, room), 0)
-		line.add_child(text)
-		box.add_child(line)
+	for kind in StageTable.new_kinds(run.stage):
+		box.add_child(_new_line(Ball.KIND_TEXT[kind]))
+	if StageTable.first_pools(run.stage):
+		box.add_child(_new_line("Meltwater pools: too slushy to start a wall on, but walls dig straight across them."))
 	box.add_child(_spacer(6))
 	box.add_child(_button("Start stage", begin_pressed.emit, true))
 	_focus_first(box)
+
+
+## A "New" tag and what's new beside it, for the stage intro.
+func _new_line(what: String) -> Control:
+	var line := HBoxContainer.new()
+	line.alignment = BoxContainer.ALIGNMENT_CENTER
+	line.add_theme_constant_override("separation", 10)
+	var tag := _caps("New", Palette.c("xp"))
+	tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	line.add_child(tag)
+	var text := _label(what, 17, Palette.c("text"))
+	# A wrapping label has no width of its own: in a centred row it shrinks to one letter
+	# per line and pushes the Start button off the screen. Give it its text's width, up to
+	# what the row has left beside the tag, so long lines wrap and the tag stays beside them.
+	var room := 560.0 - tag.get_minimum_size().x - 10.0
+	var wide := UiStyle.body().get_string_size(text.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x + 12.0
+	text.custom_minimum_size = Vector2(minf(wide, room), 0)
+	line.add_child(text)
+	return line
 
 
 ## Who's on the ice this stage: each kind's picture and how many.
@@ -345,6 +358,8 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 		row.add_child(slider)
 		row.add_child(value_label)
 		return slider
+	if entry.has("options"):
+		return _choice_row(row, entry)
 	# An option: an On/Off switch on the right.
 	var toggle := Button.new()
 	toggle.set_meta("setting", key)
@@ -365,6 +380,41 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 	_wire_sounds(toggle, false)
 	row.add_child(toggle)
 	return toggle
+
+
+## A choice: a button showing "‹ name ›". Clicking it or pressing Enter steps to the next value;
+## Left and Right (or a right-click) step back and forward.
+func _choice_row(row: HBoxContainer, entry: Dictionary) -> Button:
+	var key: String = entry["key"]
+	var options: Array = entry["options"]
+	var labels: Array = entry["option_labels"]
+	var button := Button.new()
+	button.set_meta("setting", key)
+	button.custom_minimum_size = Vector2(200, 36)
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var show_value := func() -> void:
+		button.text = "‹  %s  ›" % labels[options.find(Settings.value(key))]
+	var step := func(by: int) -> void:
+		var index := options.find(Settings.value(key))
+		Settings.set_value(key, options[posmod(index + by, options.size())])
+		show_value.call()
+		Audio.play("ui_select")
+	show_value.call()
+	button.pressed.connect(step.bind(1))
+	button.gui_input.connect(func(event: InputEvent) -> void:
+		var by := 0
+		if event.is_action_pressed("ui_left"):
+			by = -1
+		elif event.is_action_pressed("ui_right"):
+			by = 1
+		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
+			by = -1
+		if by != 0:
+			button.accept_event()
+			step.call(by))
+	_wire_sounds(button, false)
+	row.add_child(button)
+	return button
 
 
 ## "Stage 7", or "Endless 3" for stage 15.

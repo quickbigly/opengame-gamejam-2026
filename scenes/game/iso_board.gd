@@ -1,5 +1,6 @@
 extends Node3D
-## The game's 3D board: the ice floor, filled cells as low snow blocks, growing walls with a
+## The game's 3D board: the ice floor, filled cells as low snow blocks (the border and the
+## floe shape's ridges a little taller and darker), growing walls with a
 ## crew digging at each tip, the creatures (Sprites) and decor on captured snow, under a
 ## fixed orthographic camera (see IsoProjection). It only reads the field's board and effects
 ## state; field.gd still steps the board and draws the HUD, meters, marks and effects on top.
@@ -42,8 +43,6 @@ var field: Node2D
 var _camera: Camera3D
 var _environment: Environment
 var _cells: MultiMeshInstance3D
-## Under the floor tiles: shows between them as the grid's lines.
-var _floor: MeshInstance3D
 var _cells_signature := ""
 var _stripe_shader: Shader
 var _halves: Array[MeshInstance3D] = []
@@ -106,14 +105,6 @@ func _ready() -> void:
 	_cells.multimesh = multimesh
 	add_child(_cells)
 
-	_floor = MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT)
-	_floor.mesh = plane
-	_floor.position = Vector3(Grid.DEFAULT_WIDTH * 0.5, 0.002, Grid.DEFAULT_HEIGHT * 0.5)
-	_floor.material_override = StandardMaterial3D.new()
-	add_child(_floor)
-
 	_stripe_shader = Shader.new()
 	_stripe_shader.code = STRIPE_SHADER
 	# A soft shadow on the ice under each creature pins it to the floor.
@@ -134,12 +125,12 @@ func sync() -> void:
 	transform.origin += -iso.basis.x * shake.x / iso.scale + iso.basis.y * shake.y / iso.scale
 	_camera.transform = transform
 	_environment.background_color = Palette.c("background")
-	(_floor.material_override as StandardMaterial3D).albedo_color = Palette.c("grid_line")
 	_sea.sync(field._now, field._reduced(), iso.target)
 	var board: Board = field.board
 	visible = board != null
 	if board == null:
 		return
+	_sea.set_floe(board.grid)
 	var signature: String = field._cells_signature()
 	if signature != _cells_signature:
 		_cells_signature = signature
@@ -150,7 +141,8 @@ func sync() -> void:
 
 
 ## Every cell as one box in a MultiMesh: filled cells are blocks, open ones thin floor tiles
-## (inset when the grid shows, so the floor's grid colour shows between them).
+## (inset when the grid shows, so the flank's top shows between them as the grid's lines) and
+## water nothing (scaled to nothing, so the sea shows through).
 func _build_cells(board: Board) -> void:
 	var grid := board.grid
 	var regions := board.regions
@@ -174,6 +166,7 @@ func _build_cells(board: Board) -> void:
 			pulse[region] = maxf(pulse.get(region, 0.0), 1.0 - (now - p["t0"]) / field.LOCK_PULSE)
 
 	var c_open := Palette.c("open")
+	var c_pool := Palette.c("pool")
 	var c_filled := Palette.c("filled")
 	var c_border := Palette.c("filled").darkened(0.15)
 	var c_pen := Palette.c("pen_locked")
@@ -186,7 +179,8 @@ func _build_cells(board: Board) -> void:
 	for y in grid.height:
 		for x in grid.width:
 			var cell := Vector2i(x, y)
-			var border := x == 0 or y == 0 or x == grid.width - 1 or y == grid.height - 1
+			# The border and the floe shape's ridges: filled from the start, never captured.
+			var border := grid.is_fixed(cell)
 			var height := IsoProjection.TILE_HEIGHT
 			var side := inset
 			var color := c_open
@@ -210,8 +204,15 @@ func _build_cells(board: Board) -> void:
 							height = lerpf(IsoProjection.TILE_HEIGHT, height, 1.0 - pow(1.0 - k, 3.0))
 			else:
 				var region := regions.region_at(cell)
+				if grid.is_pool(cell):
+					color = c_pool
 				if locked.has(region):
 					color = c_pen.lerp(c_pen.lightened(0.45), pulse.get(region, 0.0))
+					if grid.is_pool(cell):
+						color = color.lerp(c_pool, 0.45)
+			if grid.is_water(cell):
+				side = 0.0
+				height = 0.0
 			var o := i * 16
 			buffer[o] = side
 			buffer[o + 3] = x + 0.5
@@ -280,7 +281,7 @@ func _sync_crews(board: Board) -> void:
 
 
 ## Decor on captured snow (igloos, flags, pines, polar bears, boulders): on filled cells with
-## snow all around (so they never stand next to open ice), spread out, chosen by the cell so
+## snow all around (so they never stand next to open ice or water), spread out, chosen by the cell so
 ## they stay put. The spots are worked out
 ## again when the grid changes and no capture is still rising; a new one pops up out of the snow.
 func _sync_decor(board: Board) -> void:
@@ -320,7 +321,8 @@ func _place_decor(board: Board) -> void:
 	for cell in spots:
 		if not _decor.has(cell):
 			var decor := Decor.for_cell(cell)
-			decor.position = Vector3(cell.x + 0.5, IsoProjection.BLOCK_HEIGHT, cell.y + 0.5)
+			var top := IsoProjection.BORDER_HEIGHT if grid.is_fixed(cell) else IsoProjection.BLOCK_HEIGHT
+			decor.position = Vector3(cell.x + 0.5, top, cell.y + 0.5)
 			add_child(decor)
 			_decor[cell] = decor
 
@@ -328,7 +330,8 @@ func _place_decor(board: Board) -> void:
 func _snow_around(grid: Grid, cell: Vector2i, reach: int) -> bool:
 	for dy in range(-reach, reach + 1):
 		for dx in range(-reach, reach + 1):
-			if not grid.is_filled(cell + Vector2i(dx, dy)):
+			var near := cell + Vector2i(dx, dy)
+			if not grid.is_filled(near) or grid.is_water(near):
 				return false
 	return true
 

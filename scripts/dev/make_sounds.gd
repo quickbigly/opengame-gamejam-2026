@@ -1,7 +1,7 @@
 extends SceneTree
-## Writes every sound effect and music loop to res://audio/ as 16-bit mono WAV files, and prints
-## each file's peak and RMS level. Everything is synthesised here from sine, triangle and
-## filtered noise; nothing is sampled from anywhere else. Seeded, so a rerun writes the same files.
+## Writes every sound effect and the menu music loop to res://audio/ as 16-bit mono WAV files, and prints
+## each file's peak and RMS level. Everything is synthesised here from simple waves and filtered
+## noise; nothing is sampled from anywhere else. Seeded, so a rerun writes the same files.
 ##   dev -Sounds
 ##
 ## Music loops carry a WAV "smpl" loop point, so Godot's importer ("Detect From WAV") loops them.
@@ -34,11 +34,13 @@ func _initialize() -> void:
 		_normalize(samples, peak_db)
 		_fade_edges(samples)
 		rows.append(_write(sound_name, samples, false))
-	for loop_name in ["music_menu", "music_play"]:
-		var started := Time.get_ticks_msec()
-		var samples: PackedFloat32Array = _music_menu() if loop_name == "music_menu" else _music_play()
-		_normalize(samples, MUSIC_PEAK_DB)
-		rows.append(_write(loop_name, samples, true) + "   (%.1f s to render)" % ((Time.get_ticks_msec() - started) / 1000.0))
+	# The gameplay tracks are made by make_music.gd, which `dev -Sounds` runs next. The menu loop
+	# starts from the random state the first set of effects left behind, so it keeps its notes.
+	rng.state = -8556388782026763663
+	var started := Time.get_ticks_msec()
+	var samples := _music_menu()
+	_normalize(samples, MUSIC_PEAK_DB)
+	rows.append(_write("music_menu", samples, true) + "   (%.1f s to render)" % ((Time.get_ticks_msec() - started) / 1000.0))
 	print("file                 length    peak dBFS   RMS dBFS")
 	for row in rows:
 		print(row)
@@ -150,6 +152,95 @@ func _pluck(b: PackedFloat32Array, start: float, freq: float, amp: float, length
 	_tone(b, start, length, freq * 2.0, freq * 2.0, amp * 0.25, "sine", 0.003, 12.0, 0.05, wrap)
 
 
+## A voice with optional vibrato (delayed, in semitones) and tremolo. Always wraps (loops).
+## Waves: "sine", "tri", "reed" (soft square: odd harmonics), "string" (soft saw).
+func _voice(b: PackedFloat32Array, start: float, length: float, freq: float, amp: float, wave := "sine", attack := 0.01, decay := 0.0, release := 0.05, vib_hz := 0.0, vib_st := 0.0, vib_delay := 0.0, trem_hz := 0.0, trem_depth := 0.0) -> void:
+	var i0 := int(start * RATE)
+	var n := int(length * RATE)
+	var size := b.size()
+	var phase := 0.0
+	var wave_id := ["sine", "tri", "reed", "string"].find(wave)
+	for i in n:
+		var index := (i0 + i) % size
+		var t := float(i) / RATE
+		var f := freq
+		if vib_st > 0.0 and t > vib_delay:
+			f *= 1.0 + 0.05776 * vib_st * minf(1.0, (t - vib_delay) / 0.4) * sin(TAU * vib_hz * t)
+		phase += f / RATE
+		var p := TAU * phase
+		var s: float
+		match wave_id:
+			0:
+				s = sin(p)
+			1:
+				s = 4.0 * absf(fposmod(phase, 1.0) - 0.5) - 1.0
+			2:
+				s = sin(p) + 0.3 * sin(3.0 * p) + 0.14 * sin(5.0 * p) + 0.06 * sin(7.0 * p)
+			_:
+				s = sin(p) + 0.42 * sin(2.0 * p) + 0.22 * sin(3.0 * p) + 0.1 * sin(4.0 * p)
+		var env := 1.0
+		if t < attack:
+			env = t / attack
+		if decay > 0.0:
+			env *= exp(-decay * t)
+		var left := length - t
+		if left < release:
+			env *= left / release
+		if trem_depth > 0.0:
+			env *= 1.0 - trem_depth * (0.5 + 0.5 * sin(TAU * trem_hz * t))
+		b[index] += s * amp * env
+
+
+## Freeverb-style mono reverb (4 combs, 4 allpasses) added under the mix. The input is high-passed
+## so bass stays dry. For a loop (`wrap`) it starts a few seconds before the loop's end and runs
+## on through the loop, so the tail from the end rings over the start and the seam stays smooth.
+## A one-shot starts clean, and needs silence at its end for the tail.
+func _reverb(b: PackedFloat32Array, mix: float, room := 1.0, feedback := 0.84, damp := 0.3, wrap := true) -> void:
+	var n := b.size()
+	var comb_len: Array[int] = []
+	for base in [1116, 1188, 1277, 1356]:
+		comb_len.append(int(base * 0.5 * room))
+	var ap_len: Array[int] = [278, 220, 170, 112]
+	var offs: Array[int] = []
+	var total := 0
+	for l in comb_len + ap_len:
+		offs.append(total)
+		total += l
+	var mem := PackedFloat32Array()
+	mem.resize(total)
+	var idx: Array[int] = [0, 0, 0, 0, 0, 0, 0, 0]
+	var filt: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	var wet := PackedFloat32Array()
+	wet.resize(n)
+	var hp_a := exp(-TAU * 250.0 / RATE)
+	var hp := 0.0
+	var lead := mini(n, int(4.0 * RATE)) if wrap else 0
+	for j in n + lead:
+		var i := (j - lead + n) % n
+		var x := b[i]
+		hp = hp_a * hp + (1.0 - hp_a) * x
+		var inp := (x - hp) * 0.2
+		var out := 0.0
+		for c in 4:
+			var at := offs[c] + idx[c]
+			var y := mem[at]
+			filt[c] = y * (1.0 - damp) + filt[c] * damp
+			mem[at] = inp + filt[c] * feedback
+			idx[c] = (idx[c] + 1) % comb_len[c]
+			out += y
+		for a in 4:
+			var at := offs[4 + a] + idx[4 + a]
+			var buf := mem[at]
+			var y := buf - out
+			mem[at] = out + buf * 0.5
+			idx[4 + a] = (idx[4 + a] + 1) % ap_len[a]
+			out = y
+		if j >= lead:
+			wet[i] = out
+	for i in n:
+		b[i] += wet[i] * mix
+
+
 func _normalize(b: PackedFloat32Array, peak_db: float) -> void:
 	var peak := 0.0
 	for s in b:
@@ -224,172 +315,328 @@ static func _chunk(id: String, body: PackedByteArray) -> PackedByteArray:
 	return out
 
 
+# --- Effect building blocks -------------------------------------------------------------------
+# The effects are snow, ice and penguins: crunching snow, packed-snow thumps, ice tinks, kalimba
+# notes, penguin honks and chick peeps, a bucket, a foghorn and a music box.
+
+
+## A gliding voice for one-shots: the pitch moves from f0 to f1 (evenly in pitch when `bend` is 1;
+## above 1 it holds f0 longer, below 1 it moves early), with optional vibrato in semitones.
+## Waves as _voice: "sine", "tri", "reed", "string".
+func _sweep(b: PackedFloat32Array, start: float, length: float, f0: float, f1: float, amp: float, wave := "sine", attack := 0.005, decay := 0.0, release := 0.02, bend := 1.0, vib_hz := 0.0, vib_st := 0.0) -> void:
+	var i0 := int(start * RATE)
+	var n := int(length * RATE)
+	var size := b.size()
+	var phase := 0.0
+	var ratio := f1 / f0
+	var wave_id := ["sine", "tri", "reed", "string"].find(wave)
+	for i in n:
+		var index := i0 + i
+		if index >= size:
+			return
+		var t := float(i) / RATE
+		var f := f0 * pow(ratio, pow(t / length, bend))
+		if vib_st > 0.0:
+			f *= 1.0 + 0.05776 * vib_st * sin(TAU * vib_hz * t)
+		phase += f / RATE
+		var p := TAU * phase
+		var s: float
+		match wave_id:
+			0:
+				s = sin(p)
+			1:
+				s = 4.0 * absf(fposmod(phase, 1.0) - 0.5) - 1.0
+			2:
+				s = sin(p) + 0.3 * sin(3.0 * p) + 0.14 * sin(5.0 * p) + 0.06 * sin(7.0 * p)
+			_:
+				s = sin(p) + 0.42 * sin(2.0 * p) + 0.22 * sin(3.0 * p) + 0.1 * sin(4.0 * p)
+		var env := 1.0
+		if t < attack:
+			env = t / attack
+		if decay > 0.0:
+			env *= exp(-decay * t)
+		var left := length - t
+		if left < release:
+			env *= left / release
+		b[index] += s * amp * env
+
+
+## Snow crunch: a crackle of tiny noise grains, about `density` a second, in the band hp to lp Hz.
+## The crackle as a whole follows the usual envelope.
+func _crunch(b: PackedFloat32Array, start: float, length: float, amp: float, density: float, lp: float, hp: float, attack := 0.002, decay := 0.0, release := 0.02) -> void:
+	var i0 := int(start * RATE)
+	var n := int(length * RATE)
+	var size := b.size()
+	var grain := 0.0
+	var grain_fall := exp(-1.0 / (0.003 * RATE))
+	var a := 1.0 - exp(-TAU * lp / RATE)
+	var hp_a := exp(-TAU * hp / RATE)
+	var low := 0.0
+	var high_state := 0.0
+	var chance := density / RATE
+	for i in n:
+		var index := i0 + i
+		if index >= size:
+			return
+		if rng.randf() < chance:
+			grain = rng.randf_range(0.3, 1.0)
+		grain *= grain_fall
+		low += a * (rng.randf_range(-1.0, 1.0) * grain - low)
+		high_state = hp_a * high_state + (1.0 - hp_a) * low
+		var t := float(i) / RATE
+		var env := 1.0
+		if t < attack:
+			env = t / attack
+		if decay > 0.0:
+			env *= exp(-decay * t)
+		var left := length - t
+		if left < release:
+			env *= left / release
+		b[index] += (low - high_state) * amp * env
+
+
+## A kalimba note: a round sine with a quick high overtone and a thumb click.
+func _kalimba(b: PackedFloat32Array, start: float, freq: float, amp: float, length := 0.9) -> void:
+	_tone(b, start, length, freq, freq, amp, "sine", 0.002, 4.5, 0.05)
+	if freq * 5.95 < 10000.0:
+		_tone(b, start, 0.25, freq * 5.95, freq * 5.95, amp * 0.12, "sine", 0.001, 25.0, 0.03)
+	_noise(b, start, 0.012, amp * 0.25, 3000.0, 1500.0, 300.0, 0.0005, 150.0)
+
+
+## A penguin chick's peep: a short sine chirp that rises.
+func _peep(b: PackedFloat32Array, start: float, freq: float, amp: float, length := 0.07) -> void:
+	_sweep(b, start, length, freq, freq * 1.3, amp, "sine", 0.004, 12.0, 0.02, 0.6)
+
+
+## A grown penguin's honk: a reedy call with a fast throaty flutter.
+func _honk(b: PackedFloat32Array, start: float, length: float, f0: float, f1: float, amp: float) -> void:
+	_sweep(b, start, length, f0, f1, amp, "reed", 0.01, 5.0, 0.04, 0.7, 32.0, 0.9)
+	_noise(b, start, length * 0.8, amp * 0.15, f0 * 4.0, f0 * 3.0, f0, 0.01, 6.0, 0.03)
+
+
+## A mitten patting snow: soft, low and short.
+func _pat(b: PackedFloat32Array, start: float, amp: float) -> void:
+	_noise(b, start, 0.05, amp, 2200.0, 900.0, 250.0, 0.002, 60.0)
+	_tone(b, start, 0.05, 420.0, 300.0, amp * 0.4, "sine", 0.002, 55.0)
+
+
+## Squashes the loudest moments (peak scaled to 1, then a tanh curve with `drive`), so a sound
+## full of sharp grains carries more body at the same peak.
+func _saturate(b: PackedFloat32Array, drive: float) -> void:
+	_normalize(b, 0.0)
+	for i in b.size():
+		b[i] = tanh(b[i] * drive)
+
+
 # --- Interface --------------------------------------------------------------------------------
 
 
+## Focus moves: a mitten pat.
 func _ui_move() -> PackedFloat32Array:
-	var b := _buffer(0.05)
-	_tone(b, 0.0, 0.05, 1500.0, 1600.0, 0.6, "sine", 0.002, 70.0)
+	var b := _buffer(0.07)
+	_pat(b, 0.0, 0.9)
 	return b
 
 
+## Press: a rising peep with an ice tink on top.
 func _ui_select() -> PackedFloat32Array:
-	var b := _buffer(0.16)
-	_tone(b, 0.0, 0.07, 880.0, 880.0, 0.5, "warm", 0.002, 30.0)
-	_tone(b, 0.045, 0.11, 1320.0, 1320.0, 0.5, "warm", 0.002, 25.0)
+	var b := _buffer(0.2)
+	_pat(b, 0.0, 0.4)
+	_sweep(b, 0.0, 0.09, 1050.0, 1650.0, 0.5, "tri", 0.004, 10.0, 0.03, 0.6)
+	_tone(b, 0.06, 0.13, 2637.0, 2637.0, 0.15, "sine", 0.001, 30.0)  # E7
 	return b
 
 
+## Back: a falling peep.
 func _ui_back() -> PackedFloat32Array:
-	var b := _buffer(0.16)
-	_tone(b, 0.0, 0.07, 1100.0, 1100.0, 0.45, "warm", 0.002, 30.0)
-	_tone(b, 0.045, 0.11, 740.0, 740.0, 0.45, "warm", 0.002, 25.0)
+	var b := _buffer(0.15)
+	_pat(b, 0.0, 0.4)
+	_sweep(b, 0.0, 0.11, 1400.0, 800.0, 0.5, "tri", 0.004, 8.0, 0.03, 1.4)
+	return b
+
+
+## An upgrade picked: a scoop of snow and three kalimba notes climbing (G5 C6 E6).
+func _pick() -> PackedFloat32Array:
+	var b := _buffer(0.8)
+	_crunch(b, 0.0, 0.12, 1.0, 900.0, 4000.0, 600.0, 0.003, 18.0)
+	var notes := [79.0, 84.0, 88.0]
+	for i in notes.size():
+		_kalimba(b, 0.04 + i * 0.06, _midi(notes[i]), 0.4 - i * 0.03, 0.7)
 	return b
 
 
 # --- Walls ------------------------------------------------------------------------------------
 
 
+## A crew starts digging: a shovel biting into snow.
 func _wall_start() -> PackedFloat32Array:
-	var b := _buffer(0.14)
-	_tone(b, 0.0, 0.14, 260.0, 150.0, 0.8, "warm", 0.002, 28.0)
-	_noise(b, 0.0, 0.012, 0.35, 6000.0, 3000.0, 1500.0, 0.0005, 200.0)
+	var b := _buffer(0.25)
+	_crunch(b, 0.0, 0.16, 1.3, 1400.0, 3500.0, 500.0, 0.002, 14.0)
+	_tone(b, 0.0, 0.12, 180.0, 100.0, 0.35, "sine", 0.002, 25.0)
+	_noise(b, 0.0, 0.1, 0.35, 1200.0, 500.0, 200.0, 0.004, 25.0)
 	return b
 
 
+## Turn: the swish of a shovel swung round.
 func _turn() -> PackedFloat32Array:
-	var b := _buffer(0.04)
-	_tone(b, 0.0, 0.04, 1000.0, 1150.0, 0.5, "tri", 0.002, 70.0)
+	var b := _buffer(0.09)
+	_noise(b, 0.0, 0.085, 0.7, 1500.0, 5000.0, 700.0, 0.03, 0.0, 0.045)
 	return b
 
 
+## Refused: a stubby two-note penguin "nope", low and muffled.
 func _blocked() -> PackedFloat32Array:
-	var b := _buffer(0.2)
-	_tone(b, 0.0, 0.07, 150.0, 140.0, 0.6, "warm", 0.003, 20.0)
-	_tone(b, 0.09, 0.09, 140.0, 125.0, 0.6, "warm", 0.003, 20.0)
+	var b := _buffer(0.26)
+	_honk(b, 0.0, 0.09, 330.0, 290.0, 0.3)
+	_honk(b, 0.12, 0.11, 290.0, 240.0, 0.3)
+	_noise(b, 0.0, 0.04, 0.3, 800.0, 400.0, 100.0, 0.002, 60.0)
 	return b
 
 
-## A half sets solid: a tight click with a bright, short ring.
+## A half sets solid: a packed-snow block thumps into place, with a small ice ring (C7, G7).
 func _snap() -> PackedFloat32Array:
-	var b := _buffer(0.22)
-	_noise(b, 0.0, 0.01, 0.6, 9000.0, 5000.0, 2500.0, 0.0003, 300.0)
-	_tone(b, 0.0, 0.22, 1760.0, 1760.0, 0.35, "sine", 0.001, 26.0)
-	_tone(b, 0.0, 0.16, 2637.0, 2637.0, 0.18, "sine", 0.001, 34.0)
-	_tone(b, 0.0, 0.08, 220.0, 160.0, 0.4, "sine", 0.001, 40.0)
+	var b := _buffer(0.3)
+	_tone(b, 0.0, 0.18, 170.0, 70.0, 0.8, "sine", 0.001, 22.0)
+	_crunch(b, 0.0, 0.05, 1.0, 3000.0, 5000.0, 900.0, 0.001, 50.0)
+	_tone(b, 0.005, 0.25, 2093.0, 2093.0, 0.12, "sine", 0.001, 18.0)
+	_tone(b, 0.005, 0.2, 3136.0, 3136.0, 0.06, "sine", 0.001, 25.0)
 	return b
 
 
-## Space fills in: an airy rising sweep under a short climbing shimmer.
+## Space fills in: snow pours in, packs down with a flump, and two kalimba notes sparkle (E5 B5).
 func _capture() -> PackedFloat32Array:
-	var b := _buffer(0.6)
-	_noise(b, 0.0, 0.5, 0.5, 500.0, 5000.0, 300.0, 0.08, 4.0, 0.15)
-	var notes := [76.0, 79.0, 83.0, 88.0]  # E5 G5 B5 E6
-	for i in notes.size():
-		_tone(b, 0.04 + i * 0.05, 0.45, _midi(notes[i]), _midi(notes[i]), 0.16, "sine", 0.004, 9.0, 0.08)
+	var b := _buffer(0.8)
+	_crunch(b, 0.0, 0.55, 1.0, 2500.0, 6000.0, 700.0, 0.12, 0.0, 0.25)
+	_noise(b, 0.0, 0.5, 0.3, 400.0, 1800.0, 150.0, 0.15, 0.0, 0.3)
+	_tone(b, 0.38, 0.3, 110.0, 70.0, 0.5, "sine", 0.003, 12.0)
+	_kalimba(b, 0.42, _midi(76.0), 0.25, 0.35)
+	_kalimba(b, 0.47, _midi(83.0), 0.2, 0.3)
 	return b
 
 
-## A ball breaks a growing half: a dull crunch and a falling thud.
+## A penguin breaks a growing half: ice cracks, the snow wall slumps, and the penguin squawks.
 func _break() -> PackedFloat32Array:
-	var b := _buffer(0.45)
-	_noise(b, 0.0, 0.3, 0.8, 2500.0, 400.0, 80.0, 0.001, 14.0, 0.05)
-	_tone(b, 0.0, 0.4, 320.0, 55.0, 0.7, "warm", 0.002, 8.0, 0.08)
-	for i in 4:
-		_noise(b, 0.03 + i * 0.045 + rng.randf() * 0.02, 0.02, 0.35, 4000.0, 2000.0, 800.0, 0.0005, 120.0)
+	var b := _buffer(0.7)
+	for i in 6:
+		_noise(b, i * 0.012 + rng.randf() * 0.008, 0.006, 0.4, 9000.0, 7000.0, 2000.0, 0.0003, 300.0)
+	_crunch(b, 0.01, 0.35, 1.8, 4000.0, 3000.0, 250.0, 0.001, 9.0)
+	_noise(b, 0.0, 0.3, 0.9, 1500.0, 500.0, 250.0, 0.002, 10.0, 0.05)
+	_tone(b, 0.0, 0.3, 140.0, 60.0, 0.3, "sine", 0.002, 10.0)
+	_honk(b, 0.12, 0.22, 520.0, 360.0, 0.45)
+	_saturate(b, 3.0)
 	return b
 
 
-## A shield (Hardened Tip) turns a ball away: a clean metallic ping.
+## Packed Snow turns a penguin away: a springy boing.
 func _shield() -> PackedFloat32Array:
-	var b := _buffer(0.6)
-	_bell(b, 0.0, 1200.0, 0.6, 0.6)
-	_noise(b, 0.0, 0.008, 0.3, 8000.0, 6000.0, 3000.0, 0.0003, 300.0)
+	var b := _buffer(0.5)
+	_sweep(b, 0.0, 0.4, 180.0, 520.0, 0.7, "sine", 0.002, 6.0, 0.08, 0.35, 14.0, 1.2)
+	_sweep(b, 0.0, 0.3, 360.0, 1040.0, 0.15, "tri", 0.002, 9.0, 0.06, 0.35, 14.0, 1.2)
+	_pat(b, 0.0, 0.5)
 	return b
 
 
-## A pen locks. Played at higher pitches as more pens lock in one stage.
+## A pen locks: the huddle settles with a kalimba fifth (C5, G5), a soft coo and a high glint.
+## Played at higher pitches as more pens lock in one stage.
 func _lock() -> PackedFloat32Array:
 	var b := _buffer(1.3)
-	_bell(b, 0.0, _midi(72.0), 0.55, 1.3)  # C5
-	_bell(b, 0.0, _midi(79.0), 0.25, 1.1)  # G5
+	_kalimba(b, 0.0, _midi(72.0), 0.55, 1.0)
+	_kalimba(b, 0.06, _midi(79.0), 0.4, 0.9)
+	_sweep(b, 0.02, 0.35, _midi(67.0), _midi(69.0), 0.12, "sine", 0.05, 3.0, 0.1, 1.0, 6.0, 0.3)
+	_tone(b, 0.05, 0.5, _midi(96.0), _midi(96.0), 0.04, "sine", 0.002, 8.0, 0.1)
+	_reverb(b, 0.2, 0.7, 0.75, 0.4, false)
 	return b
 
 
+## A snowball splits: a pop and two chicks peeping.
 func _split() -> PackedFloat32Array:
-	var b := _buffer(0.14)
-	_tone(b, 0.0, 0.07, 500.0, 900.0, 0.6, "sine", 0.002, 20.0)
-	_tone(b, 0.05, 0.09, 700.0, 1250.0, 0.5, "sine", 0.002, 20.0)
+	var b := _buffer(0.3)
+	_tone(b, 0.0, 0.04, 600.0, 200.0, 0.7, "sine", 0.001, 60.0)
+	_noise(b, 0.0, 0.015, 0.4, 3000.0, 1500.0, 300.0, 0.0005, 200.0)
+	_peep(b, 0.05, 1500.0, 0.3)
+	_peep(b, 0.13, 1700.0, 0.26)
 	return b
 
 
 # --- Actives ----------------------------------------------------------------------------------
 
 
+## Fish Bucket: a tin bucket clanks down, water splashes, and frost crackles over everything.
 func _freeze() -> PackedFloat32Array:
-	var b := _buffer(0.8)
-	for i in 5:
-		var f := 2600.0 + i * 410.0
-		_tone(b, i * 0.03, 0.7, f, f * 0.55, 0.14, "sine", 0.01, 4.0, 0.15)
-	_noise(b, 0.0, 0.6, 0.25, 9000.0, 3000.0, 2000.0, 0.02, 5.0, 0.2)
+	var b := _buffer(1.0)
+	var partials := [[410.0, 0.5, 9.0], [1130.0, 0.3, 12.0], [1870.0, 0.18, 16.0], [2650.0, 0.1, 20.0]]
+	for p in partials:
+		_tone(b, 0.0, 0.5, p[0], p[0] * 0.99, p[1], "sine", 0.001, p[2], 0.05)
+	_noise(b, 0.03, 0.3, 0.5, 4000.0, 1200.0, 500.0, 0.005, 9.0)
+	_crunch(b, 0.15, 0.8, 0.7, 600.0, 9000.0, 4000.0, 0.2, 0.0, 0.3)
+	_sweep(b, 0.15, 0.6, 3520.0, 2637.0, 0.08, "sine", 0.1, 2.0, 0.2)
 	return b
 
 
+## Foghorn: a low two-note horn (G2 and D3) with a slow swell and a breath of air.
 func _repel() -> PackedFloat32Array:
-	var b := _buffer(0.5)
-	_tone(b, 0.0, 0.45, 90.0, 260.0, 0.8, "warm", 0.01, 5.0, 0.12)
-	_noise(b, 0.0, 0.4, 0.4, 300.0, 3000.0, 150.0, 0.05, 6.0, 0.15)
+	var b := _buffer(1.2)
+	_sweep(b, 0.0, 1.05, 98.0, 96.0, 0.6, "reed", 0.12, 0.6, 0.3, 1.0, 4.5, 0.12)
+	_sweep(b, 0.0, 1.05, 147.0, 144.0, 0.35, "string", 0.14, 0.6, 0.3, 1.0, 4.2, 0.12)
+	_noise(b, 0.0, 0.9, 0.12, 500.0, 300.0, 80.0, 0.12, 1.0, 0.3)
 	return b
 
 
 # --- Run --------------------------------------------------------------------------------------
 
 
+## Level up: a quick kalimba run (C5 E5 G5 C6 E6) and two happy chirps.
 func _level_up() -> PackedFloat32Array:
-	var b := _buffer(0.9)
-	_tone(b, 0.0, 0.35, 400.0, 1600.0, 0.35, "warm", 0.01, 2.0, 0.08)
-	var notes := [84.0, 88.0, 91.0, 96.0]  # C6 E6 G6 C7
-	for i in notes.size():
-		_bell(b, 0.18 + i * 0.07, _midi(notes[i]), 0.22, 0.6)
-	return b
-
-
-func _clear() -> PackedFloat32Array:
-	var b := _buffer(1.6)
-	var notes := [72.0, 76.0, 79.0, 84.0]  # C5 E5 G5 C6
-	for i in notes.size():
-		_pluck(b, i * 0.09, _midi(notes[i]), 0.5, 0.6)
-	_bell(b, 0.36, _midi(84.0), 0.35, 1.2)
-	_tone(b, 0.36, 1.2, _midi(60.0), _midi(60.0), 0.3, "pad", 0.05, 2.5, 0.3)
-	return b
-
-
-func _game_over() -> PackedFloat32Array:
-	var b := _buffer(1.4)
-	var notes := [67.0, 63.0, 60.0]  # G4 Eb4 C4
-	for i in notes.size():
-		_tone(b, i * 0.26, 0.5 if i < 2 else 1.1, _midi(notes[i]), _midi(notes[i]), 0.5, "warm", 0.01, 3.0 if i < 2 else 1.8, 0.1)
-	_tone(b, 0.52, 0.9, _midi(36.0), _midi(36.0), 0.4, "sine", 0.02, 2.5, 0.2)
-	return b
-
-
-func _victory() -> PackedFloat32Array:
-	var b := _buffer(2.6)
+	var b := _buffer(1.1)
 	var notes := [72.0, 76.0, 79.0, 84.0, 88.0]
 	for i in notes.size():
-		_pluck(b, i * 0.1, _midi(notes[i]), 0.45, 0.7)
-	for note in [60.0, 64.0, 67.0, 72.0]:
-		_tone(b, 0.5, 2.1, _midi(note), _midi(note), 0.22, "pad", 0.08, 1.2, 0.5)
-	_bell(b, 0.5, _midi(84.0), 0.35, 2.0)
-	_bell(b, 0.62, _midi(91.0), 0.2, 1.8)
+		_kalimba(b, i * 0.055, _midi(notes[i]), 0.35, 0.7)
+	_peep(b, 0.3, 1800.0, 0.2, 0.09)
+	_peep(b, 0.4, 2000.0, 0.2, 0.09)
+	_reverb(b, 0.2, 0.7, 0.75, 0.4, false)
 	return b
 
 
-func _pick() -> PackedFloat32Array:
-	var b := _buffer(0.6)
-	_tone(b, 0.0, 0.08, 880.0, 880.0, 0.4, "warm", 0.002, 25.0)
-	_tone(b, 0.05, 0.12, 1320.0, 1320.0, 0.4, "warm", 0.002, 20.0)
-	_bell(b, 0.1, 1760.0, 0.3, 0.5)
+## Stage clear: a kalimba tune (C5 E5 G5 E5 C6), a snow flump, and the colony cheering.
+func _clear() -> PackedFloat32Array:
+	var b := _buffer(1.8)
+	var tune := [[72.0, 0.0], [76.0, 0.1], [79.0, 0.2], [76.0, 0.3], [84.0, 0.42]]
+	for note in tune:
+		_kalimba(b, note[1], _midi(note[0]), 0.4, 1.2 if note[0] == 84.0 else 0.6)
+	_tone(b, 0.42, 0.3, 120.0, 70.0, 0.5, "sine", 0.003, 12.0)
+	for i in 9:
+		_peep(b, rng.randf_range(0.35, 1.3), rng.randf_range(1500.0, 2600.0), rng.randf_range(0.1, 0.18), rng.randf_range(0.06, 0.1))
+	_reverb(b, 0.22, 0.8, 0.78, 0.4, false)
+	return b
+
+
+## Game over: a music box winding down, each note later and flatter (G5 E5 C5 B4 G4), under a cold
+## wind.
+func _game_over() -> PackedFloat32Array:
+	var b := _buffer(2.2)
+	var notes := [[79.0, 0.0], [76.0, 0.18], [72.0, 0.4], [71.0, 0.68], [67.0, 1.05]]
+	for i in notes.size():
+		_bell(b, notes[i][1], _midi(notes[i][0]) * (1.0 - 0.006 * i), 0.4, 1.0)
+	_noise(b, 0.2, 1.9, 0.18, 300.0, 700.0, 120.0, 0.6, 0.0, 0.9)
+	_reverb(b, 0.25, 0.9, 0.8, 0.4, false)
+	return b
+
+
+## Victory: a brassy fanfare (C5 C5 C5, then G5 over C major), kalimba glints and the whole colony
+## peeping.
+func _victory() -> PackedFloat32Array:
+	var b := _buffer(2.9)
+	for i in 3:
+		_sweep(b, i * 0.12, 0.1, _midi(72.0), _midi(72.0), 0.4, "string", 0.01, 3.0, 0.03, 1.0, 5.5, 0.1)
+	_sweep(b, 0.38, 1.6, _midi(79.0), _midi(79.0), 0.4, "string", 0.02, 1.4, 0.4, 1.0, 5.5, 0.15)
+	for note in [60.0, 64.0, 67.0]:
+		_sweep(b, 0.38, 1.7, _midi(note), _midi(note), 0.18, "string", 0.06, 1.2, 0.5, 1.0, 4.8, 0.1)
+	var glints := [84.0, 88.0, 91.0, 96.0]
+	for i in glints.size():
+		_kalimba(b, 0.4 + i * 0.07, _midi(glints[i]), 0.2, 0.8)
+	for i in 14:
+		_peep(b, rng.randf_range(0.5, 2.3), rng.randf_range(1500.0, 2800.0), rng.randf_range(0.08, 0.15), rng.randf_range(0.05, 0.1))
+	_reverb(b, 0.22, 0.9, 0.8, 0.4, false)
 	return b
 
 
@@ -420,38 +667,4 @@ func _music_menu() -> PackedFloat32Array:
 			if rng.randf() < 0.6:
 				var note: int = PENTATONIC[rng.randi_range(0, PENTATONIC.size() - 1)]
 				_bell(b, at + beat, _midi(note), 0.09, 2.0, true)
-	return b
-
-
-## In play: the same chords at 96 BPM with a soft bass, a plucked arpeggio, a quiet kick and,
-## in the second half, hats and a counter-melody. 16 bars, 40 s.
-func _music_play() -> PackedFloat32Array:
-	var beat := 60.0 / 96.0
-	var bar := beat * 4.0
-	var bars := 16
-	var b := _buffer(bar * bars)
-	var arp_order := [0, 1, 2, 3, 2, 1, 2, 3]
-	for i in bars:
-		var chord: Array = CHORDS[i % 4]
-		var at := i * bar
-		var second_half := i >= 8
-		# Pad and bass.
-		for k in range(1, chord.size()):
-			_tone(b, at, bar + 1.0, _midi(chord[k]), _midi(chord[k]), 0.10, "pad", 0.4, 0.0, 1.0, true)
-		for half in 2:
-			_tone(b, at + half * beat * 2.0, beat * 2.0, _midi(chord[0]), _midi(chord[0]), 0.30, "warm", 0.01, 1.2, 0.08, true)
-		# Arpeggio, an octave higher in the second half.
-		var lift := 24 if second_half else 12
-		for step in 8:
-			var note: int = chord[1 + arp_order[step]] + lift
-			var accent := 1.0 if step % 2 == 0 else 0.7
-			_pluck(b, at + step * beat * 0.5, _midi(note), 0.10 * accent, 0.5, true)
-		# Kick on 1 and 3.
-		for k in [0, 2]:
-			_tone(b, at + k * beat, 0.25, 110.0, 45.0, 0.45, "sine", 0.002, 14.0, 0.03, true)
-		if second_half:
-			for step in 4:
-				_noise(b, at + (step + 0.5) * beat, 0.05, 0.08, 9000.0, 7000.0, 5000.0, 0.001, 60.0, 0.01, true)
-			# Counter-melody: one long bell note per bar from the chord's top.
-			_bell(b, at, _midi(chord[4] + 12), 0.10, bar, true)
 	return b

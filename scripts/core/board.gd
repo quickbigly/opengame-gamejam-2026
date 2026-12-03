@@ -126,11 +126,31 @@ func spawn_balls(count: int, rng: RandomNumberGenerator, speed := Ball.DEFAULT_S
 				best_gap = gap
 			if gap >= SPAWN_SPACING:
 				break
+		if best_gap < 0.0:
+			best = _any_spawn_spot(rng, kind_radius)  # a shaped floe can miss 40 times running
 		var x_sign := 1 if rng.randi() % 2 == 0 else -1
 		var y_sign := 1 if rng.randi() % 2 == 0 else -1
 		var turn_sign := 1 if rng.randi() % 2 == 0 else -1
 		balls.append(Ball.of_kind(kind, best, Vector2(x_sign, y_sign), speed, radius, turn_sign))
 	_update_pens()
+
+
+## A random open cell centre where a ball of this radius fits, for when random probes keep
+## landing on ridges. Falls back to any open cell.
+func _any_spawn_spot(rng: RandomNumberGenerator, radius: float) -> Vector2:
+	var fits := PackedVector2Array()
+	var open := PackedVector2Array()
+	for y in grid.height:
+		for x in grid.width:
+			var cell := Vector2i(x, y)
+			if grid.is_filled(cell):
+				continue
+			var at := Vector2(cell) + Vector2(0.5, 0.5)
+			open.append(at)
+			if not Ball.new(at, Vector2.ZERO, radius).overlaps_filled(grid, at):
+				fits.append(at)
+	var spots := fits if not fits.is_empty() else open
+	return spots[rng.randi_range(0, spots.size() - 1)]
 
 
 func add_ball(ball: Ball) -> void:
@@ -207,12 +227,15 @@ func can_start_wall(cell: Vector2i) -> bool:
 
 
 ## Why a wall can't start at a cell: "" if it can; "over" (the stage has ended), "filled",
-## "busy" (as many walls building as allowed), "wall" (a growing half is there) or "ball".
+## "pool" (meltwater: walls cross it but never start on it), "busy" (as many walls building as
+## allowed), "wall" (a growing half is there) or "ball".
 func start_blocker(cell: Vector2i) -> String:
 	if state != State.PLAYING:
 		return "over"
 	if grid.is_filled(cell):
 		return "filled"
+	if grid.is_pool(cell):
+		return "pool"
 	if walls_building() >= max_walls:
 		return "busy"
 	var rect := Rect2(cell, Vector2.ONE)

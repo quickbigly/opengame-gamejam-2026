@@ -8,6 +8,7 @@ extends Node
 ## Command-line options (after --, e.g. `dev --seed=42 --stage=6`):
 ##   --seed=N    seed for the run
 ##   --stage=N   start the run at stage N (for testing; past the last stage is Endless)
+##   --shape=ID  play every stage on this floe shape (for testing; a FloeShape id)
 
 enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER }
 
@@ -28,6 +29,8 @@ var _screens: CanvasLayer
 var _end_timer := 0.0
 var _seed := 0
 var _start_stage := 1
+var _shape_override := ""
+var _pools_override := -1
 var _best_score := 0
 var _best_stage := 0
 var _tutorial: Tutorial
@@ -50,6 +53,8 @@ func _ready() -> void:
 		match parts[0]:
 			"seed": _seed = parts[1].to_int()
 			"stage": _start_stage = clampi(parts[1].to_int(), 1, 99)
+			"shape": _shape_override = parts[1] if FloeShape.is_shape(parts[1]) else ""
+			"pools": _pools_override = clampi(parts[1].to_int(), 0, 8)
 	if TestHooks.start_stage > 0:
 		_start_stage = TestHooks.start_stage
 
@@ -179,6 +184,8 @@ func _start_run() -> void:
 	run = Run.new(_seed)
 	run.stage = _start_stage
 	run.endless = StageTable.is_endless(_start_stage)
+	run.shape_override = _shape_override
+	run.pools_override = _pools_override
 	if TestHooks.autoplay != "":
 		_advisor = Bot.new(TestHooks.autoplay, run.run_seed * 7919 + 17)
 		_advisor.advise_only = true
@@ -343,7 +350,7 @@ func _save_best() -> void:
 func test_state() -> Dictionary:
 	var state := _summary_state()
 	state.merge({"tip": _field.tip, "best": {"score": _best_score, "stage": _best_stage},
-		"settings_values": Settings.values(), "field": {"floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
+		"settings_values": Settings.values(), "music": Audio.now_playing(), "field": {"floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
 		"controls": _screens.controls(), "effects": _field.effects_state()})
 	if _advisor:
 		var advice: Array = []

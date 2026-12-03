@@ -96,6 +96,9 @@ var _danger_count := 0
 var _meter_at := {}
 var _meter_key := ""
 var _last_refusal := -10.0
+## Meltwater cells that carry a ripple mark (a sparse scatter of the board's pools), so pools
+## never read by colour alone.
+var _ripples := PackedVector2Array()
 ## Where the HUD drew the mark showing which way the next wall grows (for the test state).
 var _direction_mark := Rect2()
 ## The camera as plain math: how the 3D board maps to the canvas, and back for picking.
@@ -141,6 +144,10 @@ func show_board(new_board: Board, new_run: Run) -> void:
 	_particles.clear()
 	_floaters.clear()
 	_locks_this_stage = 0
+	_ripples.clear()
+	for cell in board.grid.pool_cells():
+		if hash(Vector2i(cell)) % 3 == 0:
+			_ripples.append(cell)
 	queue_redraw()
 
 
@@ -405,7 +412,8 @@ func _try_wall(cell: Vector2i, cross: bool) -> void:
 		Audio.play("blocked")
 		_ring(_cell_center(cell), 4.0, 18.0, 0.25, Palette.c("bad"))
 		# Say why, at most twice a second: a refused click otherwise does nothing a player can read.
-		var why: String = {"busy": "Wall still building", "ball": "A penguin is in the way", "wall": "A wall is in the way"}.get(blocker, "")
+		var why: String = {"busy": "Wall still building", "ball": "A penguin is in the way", "wall": "A wall is in the way",
+			"pool": "Too slushy: start on solid ice"}.get(blocker, "")
 		if why != "" and _now - _last_refusal > 0.5:
 			_last_refusal = _now
 			_float(why, _cell_center(cell) + Vector2(0, -14), Palette.c("text"), 15)
@@ -552,6 +560,7 @@ func _xp_bar_rect() -> Rect2:
 func _draw() -> void:
 	if board == null:
 		return
+	_draw_ripples()
 	if input_enabled:
 		_draw_preview()
 	_draw_halves()
@@ -570,6 +579,22 @@ func _draw() -> void:
 		var red := Palette.c("bad")
 		draw_rect(Rect2(-position, view), Color(red, FLASH_MAX * _flash))
 		draw_rect(_field_rect().grow(3.0), Color(red, _flash), false, 4.0)
+
+
+## A small wave on each rippled meltwater cell still open. It bobs gently (still under reduced
+## motion).
+func _draw_ripples() -> void:
+	var color := Palette.c("pool_ripple")
+	var bob := 0.0 if _reduced() else _now * 1.6
+	for cell in _ripples:
+		if not board.grid.is_pool(Vector2i(cell)):
+			continue
+		var shift := 0.08 * sin(bob + cell.x * 1.3 + cell.y * 0.7)
+		var points := PackedVector2Array()
+		for i in 7:
+			var t := i / 6.0
+			points.append(_to_screen(cell + Vector2(0.15 + 0.7 * t + shift, 0.5 + 0.1 * sin(t * TAU))))
+		draw_polyline(points, color, 1.5, true)
 
 
 ## The wall a click would build. Its path shows only when the click would work, so a coloured

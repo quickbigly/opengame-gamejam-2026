@@ -61,7 +61,7 @@ Nobody has heard the sounds yet: every level was set by meter (`dev -Sounds` pri
 - Sound starts on the first click on the title screen, with no extra "click for sound" step.
 - The break sound is clearly the loudest effect, and the snap and capture sounds are pleasant to hear hundreds of times.
 - The lock chime rises in pitch as more pens lock in a stage.
-- The play music loops without an audible seam (it's 40 s long; the menu loop is 32 s).
+- Each of the five play tracks loops without an audible seam, and the rotation crossfades cleanly to the next track (the menu loop is 32 s).
 - The volume sliders work, and setting one to 0 silences it.
 
 ## After a few sessions
