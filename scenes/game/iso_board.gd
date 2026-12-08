@@ -55,6 +55,8 @@ const CREATURE_SIZE := 1.3
 const CREW_HEIGHT := 1.5
 ## Floats per cell in the cells' MultiMesh buffer: transform (12), colour (4), custom data (4).
 const STRIDE := 20
+## An igloo on a 2 × 2 igloo block (Grid), × the decor igloo's size.
+const IGLOO_SIZE := 1.25
 ## Chunks of broken walls at once, at most; and how fast they fall, in cells per second squared.
 const SHARDS_MAX := 90
 const SHARD_GRAVITY := 22.0
@@ -170,6 +172,7 @@ func _build_cells(board: Board) -> void:
 	var fixed := layers[1]
 	var water := layers[2]
 	var pool := layers[3]
+	var igloo := layers[4]
 	var labels := board.regions.labels
 	var show_grid := 1.0 if Settings.value("show_grid") else 0.0
 	_cells_material.set_shader_parameter("top", Palette.c("grid_line"))
@@ -184,6 +187,7 @@ func _build_cells(board: Board) -> void:
 	_pools = pool.duplicate()
 	var c_open := Palette.c("open")
 	var c_pool := Palette.c("pool")
+	var c_hole := Palette.c("hole")
 	var c_filled := Palette.c("filled")
 	var c_border := Palette.c("filled").darkened(0.15)
 	var c_pen := Palette.c("pen_locked")
@@ -201,13 +205,16 @@ func _build_cells(board: Board) -> void:
 			side = 0.0
 			height = 0.0
 		elif filled[i] == Grid.FILLED:
-			# The border and the floe shape's ridges: filled from the start, never captured.
-			var border := fixed[i] == Grid.FILLED
+			# The border and the floe shape's ridges: filled from the start, never captured. An
+			# igloo stands on a block of snow as high as captured snow.
+			var border := fixed[i] == Grid.FILLED and igloo[i] == 0
 			height = IsoProjection.BORDER_HEIGHT if border else IsoProjection.BLOCK_HEIGHT
 			color = c_border if border else c_filled
 		else:
 			if pool[i] == 1:
 				color = c_pool
+			elif grid.is_hole(Vector2i(x, y)):
+				color = c_hole
 			var region := labels[i]
 			if locked.has(region):
 				in_pen = 1.0
@@ -447,7 +454,9 @@ func _place_decor(board: Board) -> void:
 	if key == _decor_key or not field._sweep.is_empty():
 		return
 	_decor_key = key
-	var spots: Array[Vector2i] = []
+	# Each igloo (Grid) stands at its block's top-left cell, centred on the 2 × 2 block; other
+	# decor keeps clear of them.
+	var spots: Array[Vector2i] = grid.igloos.duplicate()
 	for y in range(3, grid.height - 3):
 		for x in range(3, grid.width - 3):
 			var spot_hash := ((x * 73856093) ^ (y * 19349663)) & 0x7fffffff
@@ -469,9 +478,16 @@ func _place_decor(board: Board) -> void:
 			_decor.erase(cell)
 	for cell in spots:
 		if not _decor.has(cell):
-			var decor := Decor.for_cell(cell)
-			var top := IsoProjection.BORDER_HEIGHT if grid.is_fixed(cell) else IsoProjection.BLOCK_HEIGHT
-			decor.position = Vector3(cell.x + 0.5, top, cell.y + 0.5)
+			var decor: Decor
+			if grid.is_igloo(cell):
+				var h := ((cell.x * 73856093) ^ (cell.y * 19349663)) & 0x7fffffff
+				decor = Decor.make(Decor.Kind.IGLOO, h % int(Decor.VARIANTS[Decor.Kind.IGLOO]), h)
+				decor.scale = Vector3.ONE * IGLOO_SIZE
+				decor.position = Vector3(cell.x + 1.0, IsoProjection.BLOCK_HEIGHT, cell.y + 1.0)
+			else:
+				decor = Decor.for_cell(cell)
+				var top := IsoProjection.BORDER_HEIGHT if grid.is_fixed(cell) else IsoProjection.BLOCK_HEIGHT
+				decor.position = Vector3(cell.x + 0.5, top, cell.y + 0.5)
 			add_child(decor)
 			_decor[cell] = decor
 

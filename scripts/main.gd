@@ -13,8 +13,6 @@ extends Node
 enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER }
 
 const SAVE_PATH := "user://save.cfg"
-## One JSON line per finished run: Run.summary() plus the date and whether it was staged.
-const RUN_LOG := "user://runs.jsonl"
 ## Written by `dev -Web` and `dev -WebTest` before exporting: the commit the build came from.
 const BUILD_ID_PATH := "res://build_id.txt"
 ## Pause after the last pen locks or the last life goes, before the screen changes.
@@ -31,8 +29,11 @@ var _seed := 0
 var _start_stage := 1
 var _shape_override := ""
 var _pools_override := -1
-var _best_score := 0
-var _best_stage := 0
+## Best score and stage per difficulty, from standard runs: {difficulty: {score, stage}}. The
+## Normal one lives in save.cfg's [best] section (as it always has), the others in
+## [best_<difficulty>]. Today's Daily Floe best is in [daily], keyed by date.
+var _bests := {}
+var _daily_best := {}
 var _tutorial: Tutorial
 ## Whether settings were opened from the pause screen (else from the title).
 var _settings_from_pause := false
@@ -69,17 +70,21 @@ func _ready() -> void:
 	_screens = preload("res://scenes/ui/screens.gd").new()
 	add_child(_screens)
 	_screens.start_pressed.connect(_start_run)
+	_screens.daily_pressed.connect(_start_run.bind("daily"))
+	_screens.zen_pressed.connect(_start_run.bind("zen"))
+	_screens.seed_pressed.connect(func(value: int) -> void: _start_run("seeded", value))
+	_screens.banish_pressed.connect(_on_banish)
 	_screens.begin_pressed.connect(_begin_play)
 	_screens.continue_pressed.connect(_after_clear)
 	_screens.pick_pressed.connect(_on_pick)
 	_screens.reroll_pressed.connect(_on_reroll)
-	_screens.again_pressed.connect(_start_run)
+	_screens.again_pressed.connect(func() -> void: _start_run(_last_mode, _last_seed))
 	_screens.title_pressed.connect(_show_title)
 	_screens.endless_pressed.connect(_go_endless)
 	_screens.settings_pressed.connect(_open_settings)
 	_screens.settings_closed.connect(_close_settings)
 	_screens.resume_pressed.connect(_resume)
-	_screens.restart_pressed.connect(_start_run)
+	_screens.restart_pressed.connect(func() -> void: _start_run(_last_mode, _last_seed))
 
 	_load_best()
 	_show_title()
@@ -175,13 +180,39 @@ func _show_title() -> void:
 	_field.tip = ""
 	_field.running = true
 	_field.input_enabled = false
-	_screens.show_title(_best_score, _best_stage)
+	_screens.show_title(_title_bests())
 
 
-func _start_run() -> void:
+## What the title shows: each difficulty's best, and today's Daily Floe best.
+func _title_bests() -> Dictionary:
+	var bests := _bests.duplicate(true)
+	if _daily_best.get("date", "") == Run.today():
+		bests["daily"] = _daily_best
+	return bests
+
+
+## The last run's mode and seed, so Play again and Restart replay a seeded or daily run as it was
+## (a standard or Zen run gets a fresh seed).
+var _last_mode := "standard"
+var _last_seed := -1
+
+
+## Starts a run. mode: "standard" (difficulty from the title), "daily" (today's seed, Normal),
+## "zen" or "seeded" (the given seed).
+func _start_run(mode := "standard", seed_value := -1) -> void:
 	Audio.duck(false)
 	_in_settings = false
-	run = Run.new(_seed)
+	var difficulty: String = Settings.value("difficulty")
+	var run_seed := _seed
+	match mode:
+		"daily":
+			difficulty = "normal"
+			run_seed = Run.daily_seed(Run.today())
+		"seeded":
+			run_seed = seed_value if seed_value >= 0 else _seed
+	_last_mode = mode
+	_last_seed = run_seed if mode == "seeded" else -1
+	run = Run.new(run_seed, difficulty, mode)
 	run.stage = _start_stage
 	run.endless = StageTable.is_endless(_start_stage)
 	run.shape_override = _shape_override
@@ -243,7 +274,7 @@ func _close_settings() -> void:
 	if _settings_from_pause and screen == Screen.PAUSED:
 		_screens.show_pause(run)
 	else:
-		_screens.show_title(_best_score, _best_stage)
+		_screens.show_title(_title_bests())
 
 
 func _on_board_event(event: Dictionary) -> void:
@@ -293,6 +324,20 @@ func _on_reroll() -> void:
 		_screens.show_pick(run)
 
 
+func _on_banish(index: int) -> void:
+	if screen != Screen.PICK:
+		return
+	if run.banish(index):
+		Audio.play("banish")
+		_screens.show_pick(run)
+		if run.offer.is_empty():
+			# Nothing left to offer: the pick is spent.
+			run.pending_levels = maxi(0, run.pending_levels - 1)
+			_after_clear()
+	else:
+		Audio.play("blocked")
+
+
 func _go_endless() -> void:
 	if screen != Screen.OVER or run == null:
 		return
@@ -305,33 +350,51 @@ func _show_end(victory: bool) -> void:
 	Audio.music("menu")
 	if victory:
 		Audio.play("victory")
-	var new_best := run.score > _best_score
-	if new_best:
-		_best_score = run.score
-	_best_stage = maxi(_best_stage, run.stage)
+	var best_score := 0
+	var new_best := false
+	match run.mode:
+		"standard":
+			var best: Dictionary = _bests.get(run.difficulty, {"score": 0, "stage": 0})
+			new_best = run.score > best["score"]
+			best["score"] = maxi(best["score"], run.score)
+			best["stage"] = maxi(best["stage"], run.stage)
+			_bests[run.difficulty] = best
+			best_score = best["score"]
+		"daily":
+			var today := Run.today()
+			var before: int = _daily_best.get("score", 0) if _daily_best.get("date", "") == today else 0
+			new_best = run.score > before
+			_daily_best = {"date": today, "score": maxi(before, run.score)}
+			best_score = _daily_best["score"]
 	_save_best()
 	_log_run(victory)
-	_screens.show_end(run, victory, _best_score, new_best)
+	_screens.show_end(run, victory, best_score, new_best)
 
 
 func _log_run(victory: bool) -> void:
-	var file := FileAccess.open(RUN_LOG, FileAccess.READ_WRITE) if FileAccess.file_exists(RUN_LOG) else FileAccess.open(RUN_LOG, FileAccess.WRITE)
-	if file == null:
-		return
 	var entry := run.summary(victory)
 	entry["date"] = Time.get_datetime_string_from_system()
 	entry["staged"] = _start_stage != 1
 	entry["source"] = TestHooks.run_source()
 	entry["build"] = _build_id
-	file.seek_end()
-	file.store_line(JSON.stringify(entry))
+	entry["game_speed"] = Settings.value("game_speed")
+	RunLog.append(entry)
+
+
+static func _best_section(difficulty: String) -> String:
+	return "best" if difficulty == "normal" else "best_" + difficulty
 
 
 func _load_best() -> void:
 	var config := ConfigFile.new()
-	if config.load(SAVE_PATH) == OK:
-		_best_score = config.get_value("best", "score", 0)
-		_best_stage = config.get_value("best", "stage", 0)
+	if config.load(SAVE_PATH) != OK:
+		return
+	for difficulty in Run.DIFFICULTY_ORDER:
+		var section := _best_section(difficulty)
+		if config.has_section(section):
+			_bests[difficulty] = {"score": int(config.get_value(section, "score", 0)), "stage": int(config.get_value(section, "stage", 0))}
+	if config.has_section("daily"):
+		_daily_best = {"date": str(config.get_value("daily", "date", "")), "score": int(config.get_value("daily", "score", 0))}
 
 
 func _save_best() -> void:
@@ -339,8 +402,12 @@ func _save_best() -> void:
 		return
 	var config := ConfigFile.new()
 	config.load(SAVE_PATH)
-	config.set_value("best", "score", _best_score)
-	config.set_value("best", "stage", _best_stage)
+	for difficulty in _bests:
+		config.set_value(_best_section(difficulty), "score", _bests[difficulty]["score"])
+		config.set_value(_best_section(difficulty), "stage", _bests[difficulty]["stage"])
+	if not _daily_best.is_empty():
+		config.set_value("daily", "date", _daily_best["date"])
+		config.set_value("daily", "score", _daily_best["score"])
 	config.save(SAVE_PATH)
 
 
@@ -349,7 +416,8 @@ func _save_best() -> void:
 ## screen = floor.origin + cell.x * floor.x + cell.y * floor.y (field.floor_state()).
 func test_state() -> Dictionary:
 	var state := _summary_state()
-	state.merge({"tip": _field.tip, "best": {"score": _best_score, "stage": _best_stage},
+	var normal: Dictionary = _bests.get("normal", {"score": 0, "stage": 0})
+	state.merge({"tip": _field.tip, "best": {"score": normal["score"], "stage": normal["stage"]}, "bests": _title_bests(),
 		"settings_values": Settings.values(), "music": Audio.now_playing(), "field": {"floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
 		"controls": _screens.controls(), "effects": _field.effects_state()})
 	if _advisor:
@@ -363,7 +431,9 @@ func test_state() -> Dictionary:
 			advice.append(item)
 		state["advice"] = advice
 	if run:
-		state["run"] = {"seed": run.run_seed, "endless": run.endless, "xp": int(run.xp),
+		state["run"] = {"seed": run.run_seed, "difficulty": run.difficulty, "mode": run.mode,
+			"goal": run.goal.get("id", ""), "goal_state": run.goal_state(), "streak": run.streak,
+			"banishes_left": run.banishes_left, "banished": run.banished.duplicate(), "endless": run.endless, "xp": int(run.xp),
 			"xp_needed": int(run.xp_needed()), "pending_levels": run.pending_levels,
 			"upgrades": run.upgrades.duplicate(), "offer": run.offer.duplicate(),
 			"rerolls_left": run.rerolls_left}
@@ -396,6 +466,7 @@ func test_state() -> Dictionary:
 			"wall_speed": board.wall_speed, "walls_started": board.walls_started,
 			"crossbeam": board.crossbeam, "active": board.active, "active_ready": board.active_ready(),
 			"active_charge": board.active_charge, "active_cost": board.active_cost,
-			"frozen": board.is_frozen(), "shield_hits": board.shield_hits,
+			"frozen": board.is_frozen(), "shield_hits": board.shield_hits, "head_start": board.head_start,
+			"infinite_lives": board.infinite_lives, "blizzard": snappedf(board.blizzard_left(), 0.01),
 			"rows": rows, "balls": balls, "halves": halves, "pens": pens}
 	return state

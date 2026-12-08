@@ -54,6 +54,9 @@ func _initialize() -> void:
 		"capture": _capture, "break": _break, "shield": _shield, "lock": _lock, "split": _split,
 		"freeze": _freeze, "repel": _repel, "level_up": _level_up, "clear": _clear,
 		"game_over": _game_over, "victory": _victory, "pick": _pick,
+		# Added with the feature plan, after the first 19 so those stay byte-identical.
+		"near_miss": _near_miss, "combo": _combo, "whistle": _whistle, "blizzard": _blizzard,
+		"banish": _banish, "goal": _goal, "plop": _plop,
 	}
 	_attack_floor = MIN_ATTACK
 	for sound_name in sounds:
@@ -713,6 +716,72 @@ func _repel() -> PackedFloat32Array:
 	_sweep(b, 0.0, 1.05, 98.0, 96.0, 0.6, "reed", 0.12, 0.6, 0.3, 1.0, 4.5, 0.12)
 	_sweep(b, 0.0, 1.05, 147.0, 144.0, 0.35, "string", 0.14, 0.6, 0.3, 1.0, 4.2, 0.12)
 	_noise(b, 0.0, 0.9, 0.12, 500.0, 300.0, 80.0, 0.12, 1.0, 0.3)
+	return b
+
+
+## Whistle: a bright two-note call, up and then up again (A5, D6), with a breathy edge.
+func _whistle() -> PackedFloat32Array:
+	var b := _buffer(0.6)
+	_sweep(b, 0.0, 0.18, _midi(76.0), _midi(81.0), 0.4, "sine", 0.01, 4.0, 0.04, 0.5, 9.0, 0.15)
+	_sweep(b, 0.22, 0.3, _midi(81.0), _midi(86.0), 0.4, "sine", 0.01, 3.0, 0.08, 0.5, 9.0, 0.2)
+	_noise(b, 0.0, 0.5, 0.06, 2200.0, 2600.0, 1400.0, 0.02, 3.0, 0.1)
+	return b
+
+
+## Blizzard: a gust of wind that swells and blows through, snow hissing in it.
+func _blizzard() -> PackedFloat32Array:
+	var b := _buffer(1.3)
+	_noise(b, 0.0, 1.2, 0.7, 300.0, 1200.0, 120.0, 0.3, 0.0, 0.6)
+	_noise(b, 0.15, 0.9, 0.25, 2000.0, 3200.0, 900.0, 0.25, 0.0, 0.4)
+	_sweep(b, 0.0, 1.1, 180.0, 260.0, 0.12, "tri", 0.3, 0.0, 0.5, 1.0, 3.0, 0.4)
+	return b
+
+
+# --- Moments ----------------------------------------------------------------------------------
+
+
+## A near miss: a quick swish past the wall and a small, surprised peep.
+func _near_miss() -> PackedFloat32Array:
+	var b := _buffer(0.3)
+	_noise(b, 0.0, 0.12, 0.6, 600.0, 2200.0, 300.0, 0.02, 0.0, 0.06)
+	_peep(b, 0.09, 1650.0, 0.25, 0.06)
+	return b
+
+
+## A combo: a bright kalimba stab (G5 over C5), played higher for bigger combos.
+func _combo() -> PackedFloat32Array:
+	var b := _buffer(0.6)
+	_kalimba(b, 0.0, _midi(72.0), 0.4, 0.5)
+	_kalimba(b, 0.0, _midi(79.0), 0.35, 0.5)
+	_kalimba(b, 0.05, _midi(84.0), 0.3, 0.45)
+	_pat(b, 0.0, 0.5)
+	return b
+
+
+## Banish: a card blown away in a puff of snow.
+func _banish() -> PackedFloat32Array:
+	var b := _buffer(0.35)
+	_noise(b, 0.0, 0.28, 0.6, 1600.0, 500.0, 200.0, 0.01, 8.0, 0.06)
+	_sweep(b, 0.0, 0.2, 700.0, 380.0, 0.2, "sine", 0.006, 10.0, 0.04)
+	return b
+
+
+## A stage goal met: two kalimba notes and a chime a fifth apart (D5 A5, then D6).
+func _goal() -> PackedFloat32Array:
+	var b := _buffer(1.0)
+	_kalimba(b, 0.0, _midi(74.0), 0.4, 0.6)
+	_kalimba(b, 0.08, _midi(81.0), 0.35, 0.6)
+	_bell(b, 0.16, _midi(86.0), 0.2, 0.7)
+	_reverb(b, 0.18, 0.7, 0.75, 0.4, false)
+	return b
+
+
+## A breathing hole: a penguin plops in, with a bubble.
+func _plop() -> PackedFloat32Array:
+	var b := _buffer(0.35)
+	_sweep(b, 0.0, 0.08, 900.0, 300.0, 0.5, "sine", 0.004, 30.0, 0.02, 0.6)
+	_noise(b, 0.0, 0.06, 0.3, 900.0, 500.0, 200.0, 0.004, 40.0)
+	_sweep(b, 0.12, 0.06, 500.0, 1100.0, 0.18, "sine", 0.005, 30.0, 0.02, 1.0)
 	return b
 
 

@@ -71,6 +71,12 @@ var pace := 1.0
 var clock := 0.0
 ## Its radius when it was made (a snowball grows from it; its chicks are this size).
 var base_radius: float
+## Breathing holes (Grid): the cell index of the hole it last came out of, while its centre is
+## still on it (it can't dive straight back in), else -1; how many times it has dived, and the
+## hole it last went into (cell units, its centre).
+var hole := -1
+var dives := 0
+var dived_from := Vector2.ZERO
 
 
 func _init(start: Vector2, start_velocity: Vector2, ball_radius := DEFAULT_RADIUS) -> void:
@@ -107,6 +113,9 @@ func copy() -> Ball:
 	twin.pace = pace
 	twin.clock = clock
 	twin.base_radius = base_radius
+	twin.hole = hole
+	twin.dives = dives
+	twin.dived_from = dived_from
 	return twin
 
 
@@ -233,3 +242,28 @@ func step(grid: Grid, dt: float) -> void:
 			position = moved_y
 		if bounced:
 			_bounced()
+		if grid.has_holes():
+			_use_holes(grid)
+
+
+## A ball whose centre comes onto a breathing hole comes out of its partner, heading the same
+## way, if the grid says the partner leads somewhere and it fits there. A puffin in mid-hop
+## passes over.
+func _use_holes(grid: Grid) -> void:
+	var at := cell()
+	var index := grid.index_of(at) if grid.in_bounds(at) else -1
+	if index == hole:
+		return
+	hole = -1
+	if index < 0 or is_airborne():
+		return
+	var exit := grid.hole_exit(index)
+	if exit < 0:
+		return
+	var to := Vector2(grid.cell_of(exit)) + Vector2(0.5, 0.5)
+	if overlaps_filled(grid, to):
+		return
+	dived_from = position
+	position = to
+	hole = exit
+	dives += 1

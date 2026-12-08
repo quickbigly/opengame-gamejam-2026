@@ -23,8 +23,14 @@ const MAX_STEPS_PER_FRAME := 12
 ## Under the stepped clock (TestHooks), the most board steps run in one frame.
 const STEPPED_MAX_PER_FRAME := 240
 
-## Seconds the board holds still after a wall breaks.
+## Seconds the board holds still after a wall breaks, and for a beat after a near miss.
 const HIT_STOP := 0.09
+const NEAR_MISS_STOP := 0.06
+## The last huddle: the camera eases in this much over this long, toward it.
+const FINAL_ZOOM := 1.1
+const FINAL_ZOOM_TIME := 0.6
+## Combo callouts by how many spaces one wall packed (2, 3, 4 or more).
+const COMBO_WORDS := ["Double!", "Triple!", "Avalanche!"]
 const SHAKE_BREAK := 7.0
 const SHAKE_DECAY := 30.0
 ## The capture sweep: each cell lights this long after the one before it, by distance from
@@ -42,6 +48,9 @@ const DANGER_CELLS := 2.0
 ## The camera: zoom per wheel notch, and key panning speed in canvas pixels a second.
 const ZOOM_STEP := 1.12
 const PAN_SPEED := 700.0
+## The keyboard cursor (Settings' "Arrow keys aim") keeps this far inside the window; the view
+## pans to follow it past that.
+const CURSOR_MARGIN := 90.0
 
 var board: Board
 ## The run the board belongs to, for the HUD. Null on the title screen.
@@ -96,12 +105,21 @@ var _danger_count := 0
 var _meter_at := {}
 var _meter_key := ""
 var _last_refusal := -10.0
+## The final huddle's zoom: where it eases toward, when it began and how much it has zoomed so
+## far (undone when the next board shows). Empty when there's none.
+var _final_zoom := {}
+## Where the last pen locked, in cells (the final huddle zooms toward it).
+var _last_lock := Vector2(-1, -1)
 ## Meltwater cells that carry a ripple mark (a sparse scatter of the board's pools), so pools
 ## never read by colour alone.
 var _ripples := PackedVector2Array()
 ## Where the HUD drew the mark showing which way the next wall grows (for the test state).
 var _direction_mark := Rect2()
 var _hud_layer: Node2D
+## The keyboard cursor's cell, and whether it (not the mouse) is aiming: arrow keys take over,
+## moving the mouse gives the aim back.
+var key_cell := Vector2i(-1, -1)
+var _key_aiming := false
 ## What the HUD layer last drew (see _hud_key).
 var _hud_drawn := ""
 ## The camera as plain math: how the 3D board maps to the canvas, and back for picking.
@@ -138,6 +156,11 @@ func _ready() -> void:
 
 
 func show_board(new_board: Board, new_run: Run) -> void:
+	if not _final_zoom.is_empty():
+		iso.zoom_at(_final_zoom["at"], 1.0 / _final_zoom["done"])
+		_final_zoom = {}
+		_camera_moved()
+	_last_lock = Vector2(-1, -1)
 	board = new_board
 	run = new_run
 	_accumulator = 0.0
@@ -163,6 +186,24 @@ func _reduced() -> bool:
 	return Settings.reduced_motion()
 
 
+## How fast the board runs, as a share of real time: the Game speed setting during a run (the
+## title's demo always runs at full speed).
+func game_speed() -> float:
+	return Settings.value("game_speed") if run else 1.0
+
+
+## Eases the camera toward the last huddle while a stage ends (not under reduced motion).
+func _ease_final_zoom() -> void:
+	if _final_zoom.is_empty():
+		return
+	var k := clampf((_now - _final_zoom["t0"]) / FINAL_ZOOM_TIME, 0.0, 1.0)
+	var want := lerpf(1.0, FINAL_ZOOM, 1.0 - pow(1.0 - k, 3.0))
+	if want != _final_zoom["done"]:
+		iso.zoom_at(_final_zoom["at"], want / _final_zoom["done"])
+		_final_zoom["done"] = want
+		_camera_moved()
+
+
 func _process(delta: float) -> void:
 	stepped_seconds = 0.0
 	var stepped: bool = board and running and run and TestHooks.stepped
@@ -181,7 +222,7 @@ func _process(delta: float) -> void:
 		if _hit_stop > 0.0:
 			_hit_stop -= delta
 		else:
-			_accumulator = minf(_accumulator + delta, Board.STEP * MAX_STEPS_PER_FRAME)
+			_accumulator = minf(_accumulator + delta * game_speed(), Board.STEP * MAX_STEPS_PER_FRAME)
 			while _accumulator >= Board.STEP and _hit_stop <= 0.0:
 				board.step()
 				_accumulator -= Board.STEP
@@ -199,12 +240,14 @@ func _process(delta: float) -> void:
 	else:
 		position = Vector2.ZERO
 	_update_particles(effect_delta)
+	_ease_final_zoom()
 	if tip != _tip_shown:
 		_tip_shown = tip
 		_tip_since = _now
 	_place_tip(effect_delta)
 	_pan_with_keys(delta)
-	hover_cell = _cell_at(_mouse())
+	hover_cell = key_cell if _keys_aim() else _cell_at(_mouse())
+	_hud_layer.scale = Vector2.ONE * Settings.ui_scale()
 	queue_redraw()
 	var hud := _hud_key()
 	if hud != _hud_drawn:
@@ -235,6 +278,11 @@ func _emit(event: Dictionary) -> void:
 		var text := "+" + Run.thousands(run.score - score_before)
 		if event["regions"] >= 2:
 			text += "   Combo ×%d" % run.combo_multiplier(event["regions"])
+			var word: String = COMBO_WORDS[mini(event["regions"] - 2, COMBO_WORDS.size() - 1)]
+			_float(word, at + Vector2(0, -34), Palette.c("xp"), 28)
+			Audio.play("combo", pow(2.0, 2.0 * (mini(event["regions"], 5) - 2) / 12.0))
+		if run.has("streak") and run.streak >= 2:
+			text += "   Streak ×%d" % run.streak
 		_float(text, at, Palette.c("text"), 18)
 	if run.level > level_before:
 		Audio.play("level_up")
@@ -270,7 +318,7 @@ func _on_event(event: Dictionary) -> void:
 				_shake = SHAKE_BREAK
 				_hit_stop = HIT_STOP
 				Audio.play("break")
-				_float("-1 mitten", rect.get_center(), Palette.c("bad"), 20)
+				_float("Crack!" if board.infinite_lives else "-1 mitten", rect.get_center(), Palette.c("bad"), 20)
 				_shards(event["rect"])
 		"half_shielded":
 			var at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
@@ -278,25 +326,46 @@ func _on_event(event: Dictionary) -> void:
 			Audio.play("shield")
 			_float("Packed snow!", at, Palette.c("text"), 16)
 		"pen_locked":
+			_last_lock = Vector2(event["cell"]) + Vector2(0.5, 0.5)
 			_pulses.append({"cell": event["cell"], "t0": _now})
 			var step: int = LOCK_STEPS[mini(_locks_this_stage, LOCK_STEPS.size() - 1)]
 			_locks_this_stage += 1
 			Audio.play("lock", pow(2.0, step / 12.0))
 			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, 70.0, 0.7, Palette.c("good"))
+		"dove":
+			Audio.play("plop")
+			_floor_ring(event["from"], 4.0, 26.0, 0.3, Palette.c("hole_rim"))
+			_floor_ring(event["to"], 4.0, 30.0, 0.35, Palette.c("hole_rim"))
 		"ball_split":
 			Audio.play("split")
 			_floor_ring(event["position"], 4.0, 36.0, 0.35, Palette.c("ball"))
 		"active_used":
-			if event["id"] == "freeze":
-				Audio.play("freeze")
-				_floor_ring(event["at"], 10.0, 260.0, 0.7, Palette.c("frozen"), 4.0)
-			else:
-				Audio.play("repel")
-				_floor_ring(event["at"], 10.0, 320.0, 0.6, Palette.c("text"), 4.0)
+			match event["id"]:
+				"freeze":
+					Audio.play("freeze")
+					_floor_ring(event["at"], 10.0, 260.0, 0.7, Palette.c("frozen"), 4.0)
+				"whistle":
+					Audio.play("whistle")
+					# A ring closing in on the pointer: the penguins are called to it.
+					_floor_ring(event["at"], 320.0, 10.0, 0.6, Palette.c("xp"), 4.0)
+				"blizzard":
+					Audio.play("blizzard")
+					_float("Blizzard!", _to_screen(event["at"]) + Vector2(0, -20), Palette.c("text"), 20)
+					_floor_ring(event["at"], 10.0, 420.0, 0.8, Palette.c("text"), 3.0)
+				_:
+					Audio.play("repel")
+					_floor_ring(event["at"], 10.0, 320.0, 0.6, Palette.c("text"), 4.0)
+		"near_miss":
+			Audio.play("near_miss", _rng.randf_range(0.96, 1.06))
+			_float("Close!", _to_screen(event["at"]) + Vector2(0, -18), Palette.c("xp"), 17)
+			if not _reduced():
+				_hit_stop = maxf(_hit_stop, NEAR_MISS_STOP)
 		"cleared":
 			Audio.play("clear")
 			for pen in board.pens:
 				_burst(_to_screen(pen.centroid), Palette.c("good"), 16, 140.0)
+			if not _reduced() and run and _last_lock.x >= 0.0:
+				_final_zoom = {"at": _to_screen(_last_lock), "t0": _now, "done": 1.0}
 		"game_over":
 			Audio.play("game_over")
 
@@ -304,6 +373,11 @@ func _on_event(event: Dictionary) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouse:
 		_pointer = event.position
+		if event is InputEventMouseMotion:
+			_key_aiming = false
+	if input_enabled and board and _keyboard_cursor_input(event):
+		get_viewport().set_input_as_handled()
+		return
 	if input_enabled and board and _camera_input(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -324,7 +398,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			Settings.set_value("show_controls", not Settings.value("show_controls"))
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_Q:
-			var at := _cells_at(_mouse())
+			var at := Vector2(key_cell) + Vector2(0.5, 0.5) if _keys_aim() else _cells_at(_mouse())
 			if not board.use_active(at) and board.active != "":
 				Audio.play("blocked")
 			get_viewport().set_input_as_handled()
@@ -374,18 +448,77 @@ func _camera_input(event: InputEvent) -> bool:
 	return false
 
 
-## WASD and the arrow keys pan the view while held.
+## Whether the keyboard cursor is on and aiming now.
+func _keys_aim() -> bool:
+	return _key_aiming and Settings.value("keyboard_cursor")
+
+
+## The keyboard cursor (Settings' "Arrow keys aim"): the arrow keys move a cell cursor, each to
+## the grid direction that runs most nearly that way on screen; Enter digs there (Shift+Enter a
+## + wall). The view follows the cursor. Returns whether it used the event.
+func _keyboard_cursor_input(event: InputEvent) -> bool:
+	if not (event is InputEventKey and event.pressed) or not Settings.value("keyboard_cursor"):
+		return false
+	var screen_way := Vector2.ZERO
+	match event.keycode:
+		KEY_LEFT: screen_way = Vector2.LEFT
+		KEY_RIGHT: screen_way = Vector2.RIGHT
+		KEY_UP: screen_way = Vector2.UP
+		KEY_DOWN: screen_way = Vector2.DOWN
+		KEY_ENTER, KEY_KP_ENTER:
+			if event.echo:
+				return true
+			if not _key_aiming:
+				_start_key_cursor()
+			_try_wall(key_cell, event.shift_pressed)
+			return true
+		_:
+			return false
+	if not _key_aiming:
+		_start_key_cursor()
+	else:
+		var best := Vector2i.ZERO
+		var best_dot := -INF
+		for step in [Vector2i.RIGHT, Vector2i.LEFT, Vector2i.DOWN, Vector2i.UP]:
+			var on_screen := (_to_screen(Vector2(step)) - _to_screen(Vector2.ZERO)).normalized()
+			if on_screen.dot(screen_way) > best_dot:
+				best_dot = on_screen.dot(screen_way)
+				best = step
+		key_cell = (key_cell + best).clamp(Vector2i.ZERO, Vector2i(board.grid.width - 1, board.grid.height - 1))
+	_follow_key_cell()
+	return true
+
+
+## Puts the keyboard cursor where the pointer is (or the floe's centre) and gives it the aim.
+func _start_key_cursor() -> void:
+	_key_aiming = true
+	var under := _cell_at(_mouse())
+	key_cell = under if board.grid.in_bounds(under) else Vector2i(board.grid.width / 2, board.grid.height / 2)
+
+
+## Pans the view so the keyboard cursor stays CURSOR_MARGIN inside the window.
+func _follow_key_cell() -> void:
+	var at := _cell_center(key_cell)
+	var keep := _iso_window().grow(-CURSOR_MARGIN)
+	var inside := at.clamp(keep.position, keep.end)
+	if inside != at:
+		iso.pan(inside - at)
+		_camera_moved()
+
+
+## WASD (and the arrow keys, unless they aim) pan the view while held.
 func _pan_with_keys(delta: float) -> void:
 	if not (input_enabled and board):
 		return
+	var arrows: bool = not Settings.value("keyboard_cursor")
 	var push := Vector2.ZERO
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+	if Input.is_key_pressed(KEY_A) or (arrows and Input.is_key_pressed(KEY_LEFT)):
 		push.x += 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+	if Input.is_key_pressed(KEY_D) or (arrows and Input.is_key_pressed(KEY_RIGHT)):
 		push.x -= 1.0
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+	if Input.is_key_pressed(KEY_W) or (arrows and Input.is_key_pressed(KEY_UP)):
 		push.y += 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+	if Input.is_key_pressed(KEY_S) or (arrows and Input.is_key_pressed(KEY_DOWN)):
 		push.y -= 1.0
 	if push != Vector2.ZERO:
 		iso.pan(push.normalized() * PAN_SPEED * delta)
@@ -576,6 +709,7 @@ func _draw() -> void:
 	if board == null:
 		return
 	_draw_ripples()
+	_draw_holes()
 	if input_enabled:
 		_draw_preview()
 	_draw_halves()
@@ -612,6 +746,25 @@ func _draw_ripples() -> void:
 		_draw_strip(points, color, 1.5)
 
 
+## A snow lip round each open breathing hole, and a slow swell in it (still under reduced motion).
+func _draw_holes() -> void:
+	if not board.grid.has_holes():
+		return
+	var rim := Palette.c("hole_rim")
+	var swell := 0.0 if _reduced() else _now * 2.2
+	for pair in board.grid.hole_pairs():
+		for cell: Vector2i in pair:
+			if not board.grid.is_hole(cell):
+				continue
+			var centre := Vector2(cell) + Vector2(0.5, 0.5)
+			for ring in 2:
+				var radius := 0.46 if ring == 0 else 0.22 + 0.06 * sin(swell + cell.x + cell.y)
+				var points := PackedVector2Array()
+				for i in 13:
+					points.append(_to_screen(centre + Vector2.from_angle(i * TAU / 12.0) * radius))
+				_draw_strip(points, rim if ring == 0 else Color(rim, 0.35), 2.0 if ring == 0 else 1.0)
+
+
 ## A line through `points` as separate segments. Godot's web renderer turns a wide or
 ## antialiased polyline into a polygon with its own GPU buffer, made and freed on every redraw (at
 ## stage 12 that halved the frame rate); plain segments are batched with the rest of the frame.
@@ -627,6 +780,9 @@ func _draw_preview() -> void:
 	_preview_mode = "none"
 	if board.state != Board.State.PLAYING or not board.grid.in_bounds(hover_cell):
 		return
+	if _keys_aim():
+		# The keyboard cursor: a bright outline on its cell, wherever it is.
+		_draw_cells_rect(Rect2(key_cell, Vector2.ONE).grow(0.12), Palette.c("text"), 2.5)
 	var dim := Palette.c("text_dim")
 	var cell_rect := Rect2(hover_cell, Vector2.ONE)
 	var origin := _rect_to_screen(cell_rect)
@@ -933,10 +1089,11 @@ func _draw_xp_bar() -> void:
 func _hud_key() -> String:
 	if board == null or run == null:
 		return ""
-	return "%s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %s" % [get_viewport_rect().size, board.lives, run.max_lives(),
+	return "%s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %s %d %s %s %s %s" % [get_viewport_rect().size, board.lives, run.max_lives(),
 		board.shield_hits, board.close_calls, board.locked_count(), board.balls.size(), run.stage, run.score,
 		menu_open, Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
-		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage()]
+		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage(),
+		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor")]
 
 
 func _draw_hud_layer() -> void:
@@ -946,8 +1103,14 @@ func _draw_hud_layer() -> void:
 	_draw_hud(_hud_layer)
 
 
+## The HUD's canvas, in its own units: the window shrunk by the Text size setting (the HUD layer
+## is drawn scaled up by it, so its corners stay in the window's corners).
+func _hud_view() -> Vector2:
+	return get_viewport_rect().size / Settings.ui_scale()
+
+
 func _draw_hud(ci: CanvasItem) -> void:
-	var view := get_viewport_rect().size
+	var view := _hud_view()
 	var c_text := Palette.c("text")
 	var c_dim := Palette.c("text_dim")
 	var heading := UiStyle.heading()
@@ -959,10 +1122,15 @@ func _draw_hud(ci: CanvasItem) -> void:
 		UiStyle.draw_mitten(ci, Vector2(x, 16), i < board.lives, 26.0)
 		x += 27.0
 	x += 10.0
-	for guard in [[board.shield_hits, "Packed snow"], [board.close_calls, "Thin ice"]]:
+	var guards := [[board.shield_hits, "Packed snow"], [board.close_calls, "Thin ice"]]
+	if run.has("streak"):
+		guards.append([run.streak, "Streak"])
+	if board.infinite_lives:
+		guards.push_front([1, "Zen"])
+	for guard in guards:
 		if guard[0] <= 0:
 			continue
-		var text := "%s ×%d" % [guard[1], guard[0]]
+		var text: String = guard[1] if guard[1] == "Zen" else "%s ×%d" % [guard[1], guard[0]]
 		UiStyle.draw_caps(ci, Vector2(x, 34), text, c_dim)
 		x += UiStyle.caps().get_string_size(text.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 16.0
 
@@ -980,8 +1148,18 @@ func _draw_hud(ci: CanvasItem) -> void:
 	var right := view.x - HUD_MARGIN
 	var endless := run.is_endless_stage()
 	var stage := "Endless %d" % (run.stage - run.stage_count()) if endless else "Stage %d / %d" % [run.stage, run.stage_count()]
+	if run.mode == "daily":
+		stage = "Daily  ·  " + stage
 	UiStyle.draw_caps(ci, Vector2(right - 300.0, 20), stage, c_dim, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
 	UiStyle.draw_text(ci, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	# The stage's goal under the score: dim while open, green once met, red once out of reach,
+	# and each says so in words, so it never reads by colour alone.
+	var goal_state := run.goal_state()
+	if goal_state != "none" and not menu_open:
+		var goal_color: Color = {"met": Palette.c("good"), "failed": Palette.c("bad")}.get(goal_state, c_dim)
+		var mark: String = {"met": "Goal met  ·  ", "failed": "Goal missed  ·  "}.get(goal_state, "Goal  ·  ")
+		var goal_text: String = mark + run.goal["text"]
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 66), goal_text, goal_color, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	if not menu_open:
 		_draw_controls(ci)
@@ -991,7 +1169,7 @@ func _draw_hud(ci: CanvasItem) -> void:
 ## Bottom left: each control as its keys and a word, built up from the bottom. With the
 ## controls hidden (Settings, or H), only the mark showing which way the next wall grows stays.
 func _draw_controls(ci: CanvasItem) -> void:
-	var view := get_viewport_rect().size
+	var view := _hud_view()
 	var bottom := view.y - HUD_MARGIN
 	_direction_mark = Rect2()
 	if not Settings.value("show_controls"):
@@ -1000,9 +1178,12 @@ func _draw_controls(ci: CanvasItem) -> void:
 			_direction_mark = Rect2(centre - Vector2(14, 14), Vector2(28, 28))
 			_draw_direction_icon(centre, Palette.c("text"), ci)
 		return
+	var keys: bool = Settings.value("keyboard_cursor")
 	var lines := [[["Click"], "build"], [["Space"], "turn"]]
+	if keys:
+		lines = [[["Arrows"], "aim"], [["Enter"], "build"], [["Space"], "turn"]]
 	if board.crossbeam:
-		lines.append([["Shift", "+", "Click"], "cross"])
+		lines.append([["Shift", "+", "Enter" if keys else "Click"], "cross"])
 	lines.append([["Wheel", " ", "WASD", " ", "C"], "view"])
 	lines.append([["Esc"], "pause"])
 	lines.append([["H"], "hide"])
@@ -1024,7 +1205,7 @@ func _draw_controls(ci: CanvasItem) -> void:
 func _draw_active(ci: CanvasItem) -> void:
 	if board.active == "":
 		return
-	var view := get_viewport_rect().size
+	var view := _hud_view()
 	var ready := board.active_ready()
 	var accent := Palette.c("good") if ready else Palette.c("xp")
 	var right := view.x - HUD_MARGIN
@@ -1126,7 +1307,13 @@ func effects_state() -> Dictionary:
 		"flash": snappedf(_flash, 0.01), "particles": _particles.size() + _iso_board.shard_count(), "rings": _rings.size(),
 		"sweeping": _sweep.size(), "tip_box": _tip_rect_state(), "preview": _preview_mode,
 		"danger": _danger_count, "meters": _meter_state(),
-		"direction_mark": [roundi(_direction_mark.position.x), roundi(_direction_mark.position.y), roundi(_direction_mark.size.x), roundi(_direction_mark.size.y)]}
+		"direction_mark": _scaled_mark(), "key_cell": [key_cell.x, key_cell.y] if _keys_aim() else []}
+
+
+## The direction mark on the canvas (the HUD layer draws it scaled by Text size).
+func _scaled_mark() -> Array:
+	var mark := Rect2(_direction_mark.position * Settings.ui_scale(), _direction_mark.size * Settings.ui_scale())
+	return [roundi(mark.position.x), roundi(mark.position.y), roundi(mark.size.x), roundi(mark.size.y)]
 
 
 ## Each pen's meter as [x, y, width, height] in canvas pixels: its text, bar and padlock.

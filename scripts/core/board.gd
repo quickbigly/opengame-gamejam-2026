@@ -11,10 +11,15 @@ extends RefCounted
 ##   half_shielded  {wall_id, rect}         a ball hit a growing half, which a shield saved
 ##   half_completed {wall_id, cells}         a half turned solid
 ##   captured       {wall_id, cells, regions}  empty regions were filled
-##   wall_finished  {wall_id, cells, regions}  no half of the wall is still growing; totals for it
+##   wall_finished  {wall_id, cells, regions, solid}  no half of the wall is still growing; totals
+##                  for it (solid: halves that set; 0 if every half broke)
+##   near_miss      {wall_id, at}           a free ball came within NEAR_MISS of a growing half and
+##                  got away without touching it (once per ball per wall)
 ##   pen_locked     {region, area, limit, cell}  cell: one cell inside the pen
 ##   ball_split     {position}              a Splitter became two balls
 ##   active_used    {id, at}                the active ability fired (at: cell position)
+##   dove           {from, to}              a ball went down a breathing hole and came up another
+##   (Zen: infinite_lives) a hit still reports half_broken with costs_life, but no life goes
 ##   cleared        {}                       every ball is in a locked pen
 ##   game_over      {}
 
@@ -35,6 +40,13 @@ const CROSS_SPEED := 1.3
 ## For this long after a ball breaks or is shielded by a half, its touching the same wall's other
 ## halves costs nothing more (a ball passing through the origin touches every half).
 const REPEAT_HIT_TIME := 0.5
+## A ball whose edge passes within this many cells of a growing half, and gets away, is a near miss.
+const NEAR_MISS := 0.5
+## Blizzard (an active): every crew digs this much faster for this long.
+const BLIZZARD_SPEED := 3.0
+const BLIZZARD_TIME := 3.0
+## Whistle (an active): every penguin stops this long to listen, then heads for the pointer.
+const WHISTLE_LISTEN := 1.5
 
 
 ## A region with balls in it, measured against its limit.
@@ -79,7 +91,12 @@ var auto_lock := 0.0
 var shield_hits := 0
 ## Walls can be built as a + (four halves).
 var crossbeam := false
-## The active ability ("freeze", "repel" or ""), and how many walls it takes to recharge.
+## Each half starts this many cells grown (Long Handles), as far as no ball is in the way.
+var head_start := 0.0
+## Zen: hits break walls but never take a life.
+var infinite_lives := false
+## The active ability ("freeze", "repel", "whistle", "blizzard" or ""), and how many walls it
+## takes to recharge.
 var active := ""
 var active_cost := 0
 ## Walls completed since the active was last used; it's ready at active_cost.
@@ -92,6 +109,11 @@ var walls_started := 0
 var _next_wall_id := 0
 var _events: Array[Dictionary] = []
 var _freeze := 0.0
+var _blizzard := 0.0
+## Ball and wall pairs now within NEAR_MISS of each other: "wall_id:ball id" -> true; and the
+## pairs already reported or broken, so each pair counts once.
+var _near := {}
+var _near_done := {}
 ## Per wall still in progress: {cells, regions} captured so far.
 var _wall_stats := {}
 ## Per wall: the last ball that hit it, until when that counts as the same hit, and what it did.
@@ -116,7 +138,7 @@ func spawn_balls(count: int, rng: RandomNumberGenerator, speed := Ball.DEFAULT_S
 		for attempt in 40:
 			var cell := Vector2i(rng.randi_range(1, grid.width - 2), rng.randi_range(1, grid.height - 2))
 			var at := Vector2(cell) + Vector2(0.5, 0.5)
-			if grid.is_filled(cell) or Ball.new(at, Vector2.ZERO, kind_radius).overlaps_filled(grid, at):
+			if grid.is_filled(cell) or grid.is_hole(cell) or Ball.new(at, Vector2.ZERO, kind_radius).overlaps_filled(grid, at):
 				continue
 			var gap := INF
 			for other in balls:
@@ -192,6 +214,15 @@ func freeze_left() -> float:
 	return _freeze
 
 
+func blizzard_left() -> float:
+	return _blizzard
+
+
+## How fast a half grows now, in cells a second, before its own speed (a + wall's halves).
+func current_wall_speed() -> float:
+	return wall_speed * (BLIZZARD_SPEED if _blizzard > 0.0 else 1.0)
+
+
 func active_ready() -> bool:
 	return active != "" and state == State.PLAYING and active_charge >= active_cost
 
@@ -203,13 +234,18 @@ func use_active(at: Vector2) -> bool:
 	match active:
 		"freeze":
 			_freeze = maxf(_freeze, FREEZE_TIME)
-		"repel":
+		"repel", "whistle":
+			var sign := 1.0 if active == "repel" else -1.0  # the whistle calls them in
 			for ball in balls:
-				var away := ball.position - at
+				var away := (ball.position - at) * sign
 				if absf(away.x) > 0.01:
 					ball.velocity.x = absf(ball.velocity.x) * signf(away.x)
 				if absf(away.y) > 0.01:
 					ball.velocity.y = absf(ball.velocity.y) * signf(away.y)
+			if active == "whistle":
+				_freeze = maxf(_freeze, WHISTLE_LISTEN)  # they stop to listen first
+		"blizzard":
+			_blizzard = BLIZZARD_TIME
 	active_charge = 0
 	_events.append({"type": "active_used", "id": active, "at": at})
 	return true
@@ -270,10 +306,21 @@ func start_wall(cell: Vector2i, vertical: bool, cross := false) -> bool:
 		var half := WallHalf.new(id, cell, direction)
 		if cross:
 			half.speed = CROSS_SPEED
+		if head_start > 0.0:
+			_give_head_start(half)
 		halves.append(half)
 	_wall_stats[id] = {"cells": 0, "regions": 0, "solid": 0}
 	_events.append({"type": "wall_started", "wall_id": id, "cell": cell, "vertical": vertical, "cross": cross})
 	return true
+
+
+## Long Handles: grows a new half up to head_start cells at once, short of the first ball in
+## its way (it never starts on top of one) and of where it would set.
+func _give_head_start(half: WallHalf) -> void:
+	var most := minf(head_start, half.target_length(grid) - 0.01)
+	half.length = maxf(0.0, most)
+	while half.length > 0.0 and _touching_ball(half.rect()) != null:
+		half.length = maxf(0.0, half.length - 0.25)
 
 
 ## Advances the stage by dt seconds (normally STEP).
@@ -286,13 +333,19 @@ func step(dt := STEP) -> void:
 		_freeze = maxf(0.0, _freeze - dt)
 	else:
 		for ball in balls:
+			var dives := ball.dives
 			ball.step(grid, dt)
+			if ball.dives != dives:
+				_events.append({"type": "dove", "from": ball.dived_from, "to": ball.position})
 	if state != State.PLAYING:
 		return
 
+	var speed := current_wall_speed()
+	if _blizzard > 0.0:
+		_blizzard = maxf(0.0, _blizzard - dt)
 	var completed: Array[WallHalf] = []
 	for half in halves:
-		var done := half.grow(grid, wall_speed * half.speed * dt, last_stretch)
+		var done := half.grow(grid, speed * half.speed * dt, last_stretch)
 		var ball := _touching_ball(half.rect())
 		var touched := ball != null
 		if half.grace > 0.0:
@@ -310,14 +363,16 @@ func step(dt := STEP) -> void:
 			half.grace = SHIELD_GRACE
 			_wall_hits[half.wall_id] = {"ball": ball, "until": time + REPEAT_HIT_TIME, "kind": "shielded"}
 			_deflect_from(half.rect())
+			_near_done["%d:%d" % [half.wall_id, ball.get_instance_id()]] = true  # a bump, not a miss
 			_events.append({"type": "half_shielded", "wall_id": half.wall_id, "rect": half.rect()})
 		elif touched:
 			half.state = WallHalf.State.BROKEN
 			var spared := not repeat and close_calls > 0
 			if spared:
 				close_calls -= 1
-			elif not repeat:
+			elif not repeat and not infinite_lives:
 				lives -= 1
+			_forget_near(half.wall_id)
 			if not repeat:
 				_wall_hits[half.wall_id] = {"ball": ball, "until": time + REPEAT_HIT_TIME, "kind": "broken"}
 			_events.append({"type": "half_broken", "wall_id": half.wall_id, "rect": half.rect(), "spared": spared, "costs_life": not repeat and not spared})
@@ -338,7 +393,43 @@ func step(dt := STEP) -> void:
 		if half.is_growing():  # an earlier capture this step may have finished it already
 			_solidify(half)
 	halves = halves.filter(func(h: WallHalf) -> bool: return h.is_growing())
+	_watch_near_misses()
 	_finish_walls()
+
+
+## Tracks free balls passing close to growing halves; one that gets away is a near miss.
+func _watch_near_misses() -> void:
+	var now := {}
+	for half in halves:
+		if not half.is_growing():
+			continue
+		var rect := half.rect()
+		for ball in balls:
+			if ball.locked or ball.is_airborne():
+				continue
+			var key := "%d:%d" % [half.wall_id, ball.get_instance_id()]
+			if _near_done.has(key):
+				continue
+			var nearest := ball.position.clamp(rect.position, rect.end)
+			var gap := ball.position.distance_to(nearest) - ball.radius
+			if gap > 0.0 and gap < NEAR_MISS:
+				now[key] = ball.position
+	for key in _near:
+		if not now.has(key):
+			# Out of range (or its wall set) without a hit: it got away.
+			_near_done[key] = true
+			_events.append({"type": "near_miss", "wall_id": (key as String).get_slice(":", 0).to_int(), "at": _near[key]})
+	_near = now
+
+
+## A wall broke: its close passes don't count as near misses.
+func _forget_near(wall_id: int) -> void:
+	var prefix := "%d:" % wall_id
+	for key in _near.keys():
+		if (key as String).begins_with(prefix):
+			_near.erase(key)
+			_near_done[key] = true
+	# Later passes by other balls still count; only the ones in range at the break are dropped.
 
 
 ## The first ball touching the rect. A puffin in mid-hop is over it, not touching it.
@@ -469,7 +560,7 @@ func _finish_walls() -> void:
 		if stats["solid"] > 0 and stun_time > 0.0 and growing.is_empty() and state == State.PLAYING:
 			_freeze = maxf(_freeze, stun_time)
 
-		_events.append({"type": "wall_finished", "wall_id": id, "cells": stats["cells"], "regions": stats["regions"]})
+		_events.append({"type": "wall_finished", "wall_id": id, "cells": stats["cells"], "regions": stats["regions"], "solid": stats["solid"]})
 
 
 ## Re-measures the pens. `fresh`: find the regions again first (false when they're known current).

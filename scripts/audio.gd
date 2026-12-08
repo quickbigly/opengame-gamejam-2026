@@ -11,7 +11,7 @@ extends Node
 const SOUNDS := [
 	"ui_move", "ui_select", "ui_back", "wall_start", "turn", "blocked", "snap", "capture",
 	"break", "shield", "lock", "split", "freeze", "repel", "level_up", "clear", "game_over",
-	"victory", "pick",
+	"victory", "pick", "near_miss", "combo", "whistle", "blizzard", "banish", "goal", "plop",
 ]
 ## Playback level per effect, in dB. The files peak at -3 dBFS (interface at -6). Set by meter:
 ## after the softening pass (make_sounds.gd's _soften), each effect plays as loud (loudest 50 ms,
@@ -24,6 +24,12 @@ const LEVELS := {
 	"wall_start": -6.0, "snap": -3.7, "capture": -4.6, "break": -1.4, "shield": -1.0,
 	"lock": -3.2, "split": -2.0, "freeze": -3.8, "repel": -4.0, "level_up": -3.9, "clear": -1.9,
 	"game_over": -1.9, "victory": -1.4, "pick": -4.0,
+	# Added with the feature plan, set by meter (loud50 + level) against a neighbour: near_miss
+	# and plop at -19, under snap's -16.5; combo at -14.5, by lock; whistle by repel (-14.5);
+	# blizzard by freeze (-15.6); banish by ui_back (-18.8); goal by level_up (-14.7). Not yet
+	# heard by a person.
+	"near_miss": -7.1, "combo": -1.9, "whistle": -7.1, "blizzard": -2.7, "banish": -5.6,
+	"goal": -6.3, "plop": -7.0,
 }
 ## The effects bus glues overlapping effects with a gentle compressor (only peaks above
 ## SFX_GLUE_DB are touched), and the master has a limiter so a pile-up (a capture, a snap and a
@@ -87,7 +93,10 @@ func _ready() -> void:
 	Settings.changed.connect(_on_settings_changed)
 
 	for sound_name in SOUNDS:
-		_streams[sound_name] = load("res://audio/%s.wav" % sound_name)
+		# A sound not generated yet (`dev -Sounds` runs with this autoload loaded) is skipped.
+		var path := "res://audio/%s.wav" % sound_name
+		if ResourceLoader.exists(path):
+			_streams[sound_name] = load(path)
 	for i in VOICES:
 		var player := AudioStreamPlayer.new()
 		player.bus = "SFX"

@@ -45,6 +45,7 @@ The genre and its core verb (grow walls to trap bouncing balls) are classic arca
 - **If a ball touches a half while it's still growing, that half breaks and you lose a life.** The other half keeps growing.
 - One ball costs a wall at most one life (or one shield) per pass. Every half covers the wall's start cell, so a ball that runs through it, or breaks one half and carries on into the other within 0.5 s, breaks them all for a single life. (Found in the M5 bug bash: it used to cost a life per half.)
 - One wall can be building at a time (upgrades can change this).
+- **Near miss.** A free ball whose edge comes within 0.5 cells of a growing half and gets away without touching it is a near miss, once per ball per wall (a shielded bump isn't one). The field shows "Close!", plays a short sting and stops for 60 ms (no stop under reduced motion).
 
 ### Capturing
 
@@ -65,6 +66,26 @@ The genre and its core verb (grow walls to trap bouncing balls) are classic arca
 - Losing your last life ends the run.
 - There's no timer, so a level can't be failed except by running out of lives.
 
+### Difficulty and modes
+
+The title picks a **difficulty** (`Run.DIFFICULTIES`); everything above is Normal.
+
+| Difficulty | Pen limit | Ball speed | Starting lives | Life cap |
+| --- | --- | --- | --- | --- |
+| Relaxed | ×1.4 | ×0.85 | 5 | 7 |
+| Normal | ×1 | ×1 | 3 | 5 |
+| Expedition | ×0.9 | ×1.08 | 2 | 5 |
+
+Relaxed was tuned on the balance bot's newcomer profile to win at least 25% of runs and lose at most 10% on stage 1 (120 runs on seeds 1000–1119: 30% and 0%; Normal gives that profile 2% and 11%). The best score is kept per difficulty (`save.cfg` section `best` for Normal, `best_relaxed` and `best_expedition`).
+
+**Modes** (`Run.mode`):
+- **Standard**: the run as described.
+- **Daily floe**: the seed is a hash of today's UTC date, so everyone gets the same floes and offers that day. Always Normal. Today's best is kept and shown on the title.
+- **Zen**: a break still shows and sounds, but no life goes. Zen runs set no best score.
+- **Seeded**: a seed typed on the More modes page. The pause and end screens show every run's seed with a Copy button.
+
+A **Game speed** setting (60–100%) slows the whole board for players who need more time; the run log records it.
+
 ## 5. Scoring and XP
 
 | Source | Points |
@@ -78,6 +99,12 @@ The genre and its core verb (grow walls to trap bouncing balls) are classic arca
 - **XP equals points.** Level *n* needs 5000 × 1.35^(n−1) XP: about 5 upgrades in a novice's run, 8 in an average one and 10 in an expert's. (The first guess, 800 × 1.3^(n−1), gave about five level-ups on stage 1 alone.)
 - Level-ups during play are queued and shown with a small pip on the HUD. They're resolved on the level-clear screen, so play is never interrupted mid-wall.
 - Each level-up offers **3 upgrades; pick 1**. Several level-ups mean several picks in a row. Each pick comes with 1 reroll (more with the Reroll upgrade).
+- **Banish:** twice a run, a card can be banished (its button, or B on the focused card): that upgrade leaves the pool for the rest of the run and a new card takes its place.
+- Each card for an upgrade that stacks says what one more does ("Dig speed ×1.20 → ×1.44"), from `Upgrades.change_text`.
+
+**Stage goals.** From stage 2 each stage names one optional goal (`StageGoals`), rolled from the run's seed and the stage number: clear in balls + 2 walls or fewer (at least 3), lose no lives, capture two regions with one wall, or finish with a pen at half its limit or less. The intro and the HUD show it, the HUD marks it met or missed in words as well as colour, and meeting it pays a quarter of the current level's XP at the clear. (A whole bonus pick lifted the average bot's Normal wins from 33% to 43%, half a level to 41%; a quarter keeps it at 34%.)
+
+**Combos** show as a callout: "Double!", "Triple!" and "Avalanche!" for 4 or more, with a sound that rises with the count. On the clear, the camera eases in ×1.1 on the last pen (not under reduced motion).
 
 ## 6. Run Structure
 
@@ -108,6 +135,10 @@ To the rules, ridges, the rim and water are all just border: filled from the sta
 
 **Meltwater.** Some stages have meltwater pools: lumpy ovals of open ice, darker blue with ripple marks (so they never read by colour alone), where no wall can start. To every other rule they are open ice: balls cross them, they count in regions and pens, walls grow across them, and a captured pool packs into snow like the ice around it. Each pool keeps 2 cells of solid ice between it and anything filled or another pool, so there is always somewhere to start from. They are placed by the run's seed and the stage number (`Grid`), take no playable area away, and cover about 5–12% of the floe. Stages 4, 6, 8, 10, 11 and 12 have 2, 3, 3, 4, 3 and 4 pools; Endless has 3 to 5 on every other stage. The stage intro names them, with a "New" line the first time. `dev --pools=<n>` gives every stage n pools.
 
+**Igloos.** Stages 3, 7 and 9 have 2, 3 and 2 igloos: solid 2 × 2 blocks of snow with an igloo on them, placed by the seed with 3 cells of open ice around each. To the rules they are border: walls stop against them, balls bounce off them and they never count as captured. They take their cells out of the play area. Endless has 2 to 4 on the stages without meltwater. (Stage 12 had 2 as well; with 8 balls and 4 pools it cut the average bot's clears there from 87% to 56%, so the finale has none.)
+
+**Breathing holes.** Stages 5, 9 and 11 have 2, 2 and 1 pairs of breathing holes: single cells of dark open water with a snow lip, each 2 cells inside open ice and at least 12 cells from its twin. A ball whose centre comes onto a hole comes up out of its twin, heading the same way, if the twin is open ice in the same region and the ball fits there; it can't dive back in until it has left that hole, and a puffin in mid-hop passes over. A hole in another region leads nowhere, so a ball never leaves its pen. Walls grow across holes and fill them. `Ball` makes the jump, so the bot's prediction (`Ball.copy()`) follows it. Endless has 2 pairs every fourth stage. The intro flags both the first time they appear. `dev -Balance --no-terrain` (or `=igloos`, `=holes`) leaves them out.
+
 Tuned on the balance bot (plan, M3; report in [balance.md](balance.md)). Stages 1–2 are slower so a first-time player isn't knocked out on the one-ball stage. The extra balls on stages 9, 11 and 12 are what make the late game cost lives. These are provisional until real runs agree.
 
 ### Ball types
@@ -134,6 +165,7 @@ Upgrades come in three rarities: common, rare and epic. Most of them stack. Each
 - **Twin Crews** (E): two walls can build at once, and walls grow 50% faster. (Two walls alone did nothing: there's no clock to beat.)
 - **Crossbeam** (E): hold Shift to build a + wall (four halves), whose halves grow 30% faster.
 - **Last Stretch** (R): a half within 5 cells of finishing completes instantly.
+- **Long Handles** (C, stacks to 2): each half starts 2 cells dug per stack, as far as no ball is in the way.
 
 **Balls**
 - **Thick Air** (C, stacks): balls move 8% slower.
@@ -150,15 +182,22 @@ Upgrades come in three rarities: common, rare and epic. Most of them stack. Each
 - **Study** (C, stacks): +20% XP.
 - **Chain** (R): combo multiplier +1.
 - **Reroll** (C, stacks): +1 reroll per upgrade screen.
+- **Overflow** (C): the squeeze bonus counts as XP twice.
+- **Hot Streak** (R): each wall in a row that nothing knocks down scores +20% more capture points, up to double. A hit (even a shielded one) resets it; the HUD shows the streak.
 
 **Survival**
 - **Spare** (C, stacks): +1 life now, and stage clears top you up to 1 more (the 5-life cap rises by 1).
 - **Second Wind** (R): +1 more life per level clear.
 - **Close Call** (R): the first life you'd lose each level is spared.
+- **Mitten Insurance** (C): the first life you lose each stage pays a bonus pick at the clear, and every life lost adds a reroll to the next pick. (2,000 XP a life measured +0.3 stages; the pick about +1.9.)
 
 **Actives** (one active slot. Picking a second swaps it. Press **Q** to use. Charges refill as walls complete.)
 - **Freeze** (R): stop all balls for 3 s. 6 walls to recharge.
 - **Repel** (R): every ball turns to head away from the cursor. 3 walls to recharge.
+- **Whistle** (R): every ball stops for 1.5 s to listen, then heads toward the cursor. 3 walls to recharge. The bot aims it at the far side of the floe from where it wants to build.
+- **Blizzard** (R): every crew digs three times as fast for 3 s. 4 walls to recharge.
+
+The six added with the feature plan were measured like the rest, but by then the strength report no longer separated anything: on seeds 1000–1089 (90 runs a variant) the reference upgrades Fish Bucket, Foghorn and Fish Tax, at +2.6, +1.9 and +1.2 in [upgrade-strength.md](upgrade-strength.md), came out at −0.1, −0.2 and −0.3, because goals and the new picks raised the no-upgrade baseline from 8.7 to 10.2 stages. The new six landed in the same band (Long Handles +0.5, Insurance and Hot Streak about 0, Overflow −0.2, Whistle −0.6, Blizzard −0.8). Insurance (a pick in place of 2,000 XP), Whistle (the pause) and Blizzard (3 s, 4 walls, from 2 s and 5) were strengthened. Overflow ×3 and Hot Streak at +25% to ×2.5 were tried too, but with them the average bot's Normal wins rose from 34% to 42% (seeds 1000–1119), so they went back. Real runs should decide the rest.
 - Each stage starts with the active ready. The HUD shows its charge under the field.
 
 ## 8. Screens and Flow
@@ -167,7 +206,9 @@ Title → Run start → Stage intro (balls, pen limit, floe shape) → Play → 
 
 - **Pause** with Esc or P: resume, restart run, settings, quit to title.
 - **Pause** also happens by itself when the window or the game's frame loses focus. Restart run and Quit to title ask for a second press.
-- **Settings:** volume (master, music, sound effects), music track (rotate all, or one of the five), reduced motion, colour-blind-safe palette, show grid, tutorial tips. One schema in `scripts/settings.gd` drives the screen, the defaults and the sanitiser; each change is saved at once. Reduced motion starts on if the browser asks for it.
+- **Title:** Start run, a difficulty row (with that difficulty's best), Daily floe (today's best), More modes (Zen, a seed box, Run history) and Settings. **Run history** lists the last 20 runs a player played (`user://runs.jsonl`, leaving out staged and test runs): date, mode, difficulty, how far it got, score and upgrades.
+- **Pause** also lists the upgrades held, two columns with stacks and a line each, and the run's seed.
+- **Settings:** volume (master, music, sound effects), music track (rotate all, or one of the five), game speed, reduced motion, colour-blind-safe palette, show grid, tutorial tips, arrow keys aim, text size (100%, 125%, 150%). Two columns; one, scrolling, when larger text leaves no room. One schema in `scripts/settings.gd` drives the screen, the defaults and the sanitiser; each change is saved at once. Reduced motion starts on if the browser asks for it.
 - **Tutorial:** tips over the bottom of the field on stages 1 and 2, one at a time, each until the player has done what it teaches (build, turn) or for a few seconds (danger, two balls). Tab hides them for good; they turn themselves off after stage 2, and the stage-clear screen says so. Settings can turn them back on. No separate tutorial mode.
 - **Saving:** best score, best stage and settings are saved locally. Runs aren't saved mid-run (stretch goal).
 
@@ -180,7 +221,10 @@ Title → Run start → Stage intro (balls, pen limit, floe shape) → Play → 
 | Use active | Q |
 | Pause | Esc or P (or click outside the game) |
 | Hide tips | Tab |
+| Banish the focused card | B |
 | Menus | Mouse, or arrows/Enter |
+
+With **Arrow keys aim** on, the arrows move a cell cursor instead of panning (each arrow moves the way it points on screen, and the view follows the cursor); Enter builds there, Shift+Enter builds a + wall, Space turns and Q aims the active at the cursor. WASD still pans. **Text size** scales the HUD and every menu; menus scroll when they no longer fit.
 
 ## 10. Look and Sound
 

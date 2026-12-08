@@ -21,6 +21,8 @@ const ALL: Array[Dictionary] = [
 		"text": "Your walls shrug off the first 2 penguin bumps each stage."},
 	{"id": "crossbeam", "name": "Snow Cross", "rarity": Rarity.EPIC, "max": 1,
 		"text": "Hold Shift as you click to dig a + wall: four crews at once, 30% faster."},
+	{"id": "long_handles", "name": "Long Handles", "rarity": Rarity.COMMON, "max": 2,
+		"text": "Each crew starts 2 cells already dug, short of any penguin in the way."},
 	# Balls
 	{"id": "thick_air", "name": "Slush", "rarity": Rarity.COMMON, "max": 5,
 		"text": "Penguins slide 8% slower."},
@@ -33,6 +35,8 @@ const ALL: Array[Dictionary] = [
 		"text": "Huddle limit +8%."},
 	{"id": "snug_reward", "name": "Warm Huddle", "rarity": Rarity.RARE, "max": 3,
 		"text": "Huddle bonus ×2: tighter is warmer."},
+	{"id": "overflow", "name": "Overflow", "rarity": Rarity.COMMON, "max": 1,
+		"text": "Every stage's huddle bonus counts twice as experience."},
 	{"id": "auto_lock", "name": "Close Enough", "rarity": Rarity.EPIC, "max": 1,
 		"text": "A space up to 35% over its limit huddles anyway."},
 	# Score and XP
@@ -42,6 +46,8 @@ const ALL: Array[Dictionary] = [
 		"text": "+20% XP."},
 	{"id": "chain", "name": "Avalanche", "rarity": Rarity.RARE, "max": 1,
 		"text": "Combo multiplier +1."},
+	{"id": "streak", "name": "Hot Streak", "rarity": Rarity.RARE, "max": 1,
+		"text": "Each wall in a row that nothing knocks down scores +20% more, up to double. A knock resets it."},
 	{"id": "reroll", "name": "Second Look", "rarity": Rarity.COMMON, "max": 3,
 		"text": "+1 reroll on every upgrade pick."},
 	# Survival
@@ -51,11 +57,17 @@ const ALL: Array[Dictionary] = [
 		"text": "+1 more mitten each time you clear a stage."},
 	{"id": "close_call", "name": "Thin Ice", "rarity": Rarity.RARE, "max": 1,
 		"text": "The first mitten you'd lose each stage is spared."},
+	{"id": "insurance", "name": "Mitten Insurance", "rarity": Rarity.COMMON, "max": 1,
+		"text": "The first mitten you lose each stage pays out a bonus pick at the clear. Every one lost adds a reroll."},
 	# Actives
 	{"id": "freeze", "name": "Fish Bucket", "rarity": Rarity.RARE, "max": 1, "active": true, "cost": 6,
 		"text": "Active, Q: every penguin stops to eat for 3 s. Refills after 6 walls."},
 	{"id": "repel", "name": "Foghorn", "rarity": Rarity.RARE, "max": 1, "active": true, "cost": 3,
 		"text": "Active, Q: every penguin turns to slide away from the pointer. Refills after 3 walls."},
+	{"id": "whistle", "name": "Whistle", "rarity": Rarity.RARE, "max": 1, "active": true, "cost": 3,
+		"text": "Active, Q: every penguin stops for 1.5 s to listen, then slides toward the pointer. Refills after 3 walls."},
+	{"id": "blizzard", "name": "Blizzard", "rarity": Rarity.RARE, "max": 1, "active": true, "cost": 4,
+		"text": "Active, Q: every crew digs three times as fast for 3 s. Refills after 4 walls."},
 ]
 
 
@@ -78,19 +90,19 @@ static func held_active(owned: Dictionary) -> String:
 	return ""
 
 
-## Upgrades that can still be taken, given {id: stacks} already owned.
-
-static func available(owned: Dictionary) -> Array[Dictionary]:
+## Upgrades that can still be taken, given {id: stacks} already owned, leaving out `excluded`
+## ids (banished ones, or cards already on the table).
+static func available(owned: Dictionary, excluded: Array = []) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for upgrade in ALL:
-		if owned.get(upgrade["id"], 0) < upgrade["max"]:
+		if owned.get(upgrade["id"], 0) < upgrade["max"] and not excluded.has(upgrade["id"]):
 			result.append(upgrade)
 	return result
 
 
 ## Up to `count` distinct upgrade ids, weighted by rarity.
-static func roll(rng: RandomNumberGenerator, owned: Dictionary, count: int) -> Array[String]:
-	var pool := available(owned)
+static func roll(rng: RandomNumberGenerator, owned: Dictionary, count: int, excluded: Array = []) -> Array[String]:
+	var pool := available(owned, excluded)
 	var picked: Array[String] = []
 	while picked.size() < count and not pool.is_empty():
 		var total := 0
@@ -104,3 +116,32 @@ static func roll(rng: RandomNumberGenerator, owned: Dictionary, count: int) -> A
 				pool.remove_at(i)
 				break
 	return picked
+
+
+## What one more stack would change, as "before → after", for upgrades that stack; "" for the
+## rest (their text says it all). `run` gives the numbers that depend on the run.
+static func change_text(id: String, owned: int, run: Run = null) -> String:
+	var n := owned
+	match id:
+		"quick_build":
+			return "Dig speed ×%.2f → ×%.2f" % [pow(1.2, n), pow(1.2, n + 1)]
+		"thick_air":
+			return "Penguin speed %d%% → %d%%" % [roundi(100 * pow(0.92, n)), roundi(100 * pow(0.92, n + 1))]
+		"shrink":
+			return "Penguin size %d%% → %d%%" % [roundi(100 * pow(0.9, n)), roundi(100 * pow(0.9, n + 1))]
+		"loose_fit":
+			return "Huddle limit +%d%% → +%d%%" % [roundi(100 * (pow(1.08, n) - 1)), roundi(100 * (pow(1.08, n + 1) - 1))]
+		"snug_reward":
+			return "Huddle bonus ×%d → ×%d" % [roundi(pow(2, n)), roundi(pow(2, n + 1))]
+		"greed":
+			return "Points +%d%% → +%d%%" % [15 * n, 15 * (n + 1)]
+		"study":
+			return "Experience +%d%% → +%d%%" % [20 * n, 20 * (n + 1)]
+		"reroll":
+			return "Rerolls %d → %d" % [Run.BASE_REROLLS + n, Run.BASE_REROLLS + n + 1]
+		"long_handles":
+			return "Head start %d → %d cells" % [2 * n, 2 * (n + 1)]
+		"spare":
+			var cap := run.max_lives() if run else Run.MAX_LIVES + n
+			return "Mitten cap %d → %d" % [cap, cap + 1]
+	return ""

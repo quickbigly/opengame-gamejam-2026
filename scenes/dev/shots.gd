@@ -132,6 +132,55 @@ func _tour() -> void:
 	await _wait(0.3)
 	await _shot("11_victory")
 
+	# The pause screen with a build to show, and the modes and history pages.
+	run.upgrades = {"freeze": 1, "crossbeam": 1, "quick_build": 2, "streak": 1, "greed": 3, "close_call": 1}
+	_main.screen = _main.Screen.PLAYING
+	_main._pause()
+	await _wait(0.3)
+	await _shot("11b_pause_build")
+	_main._resume()
+	_main._screens.show_modes()
+	await _wait(0.3)
+	await _shot("11c_modes")
+	_main._screens.show_history()
+	await _wait(0.3)
+	await _shot("11d_history")
+	# A Zen run on Relaxed, stage 3: its intro (with a goal) and HUD.
+	Settings.set_value("difficulty", "relaxed")
+	_main._start_run("zen")
+	_main.run.stage = 3
+	_main._begin_stage()
+	await _wait(0.3)
+	await _shot("11e_intro_goal")
+	_main._begin_play()
+	await _wait(0.5)
+	await _shot("11f_zen_hud")
+	# Text at 150% with the keyboard cursor on: the HUD, the settings and the pick screen.
+	Settings.set_value("ui_scale", "1.5")
+	Settings.set_value("keyboard_cursor", true)
+	Input.parse_input_event(_key(KEY_RIGHT, true))
+	Input.parse_input_event(_key(KEY_RIGHT, false))
+	await _wait(0.3)
+	await _shot("11g_hud_150")
+	_main._pause()
+	_main._open_settings()
+	await _wait(0.3)
+	await _shot("11h_settings_150")
+	_main._close_settings()
+	await _wait(0.2)
+	await _shot("11i_pause_150")
+	_main._resume()
+	_main.screen = _main.Screen.PICK
+	_main.run.pending_levels = 1
+	_main.run.open_offer()
+	_main._screens.show_pick(_main.run)
+	await _wait(0.3)
+	await _shot("11j_pick_150")
+	Settings.set_value("ui_scale", "1.0")
+	Settings.set_value("keyboard_cursor", false)
+	Settings.set_value("difficulty", "normal")
+	_main.run = run
+
 	# Every floe shape, the first with its stage intro.
 	for shape in FloeShape.ALL:
 		run.shape_override = shape
@@ -152,6 +201,18 @@ func _tour() -> void:
 	_main._begin_play()
 	await _wait(0.8)
 	await _shot("15_meltwater")
+
+	# Igloos and breathing holes: their first stages' intros, and stage 9's board with both.
+	for stage_number in [3, 5]:
+		run.stage = stage_number
+		_main._begin_stage()
+		await _wait(0.3)
+		await _shot("16_terrain_intro_%d" % stage_number)
+	run.stage = 9
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(1.2)
+	await _shot("17_igloos_holes")
 
 	for key in saved:
 		Settings.set_value(key, saved[key])

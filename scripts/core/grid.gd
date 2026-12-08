@@ -9,6 +9,11 @@ extends RefCounted
 ## Meltwater pools are patches of open ice too slushy to stand on: balls cross them and they
 ## count in regions and pens like any open cell, and walls grow across them, but no wall can
 ## start on one. Captured, a pool fills with snow like the ice around it.
+## Igloos are solid 2 × 2 blocks on open ice: filled from the start, like the rim, so walls stop
+## against them and they never count as captured.
+## Breathing holes come in pairs on open ice. A ball whose centre comes onto one comes out of
+## its partner, heading the same way, if the partner is open ice in the same region (so a ball
+## never leaves its pen). Walls grow across a hole and fill it like any open cell.
 ## Regions are 4-connected groups of open cells, so two
 ## filled cells that touch only at a corner still separate the open cells beside them.
 
@@ -23,6 +28,12 @@ const POOL_RADIUS_X := Vector2(2.4, 4.2)
 const POOL_RADIUS_Y := Vector2(1.8, 3.0)
 ## ...with at least this much open ice between it and anything filled, or another pool.
 const POOL_CLEARANCE := 2.0
+## Open ice kept around an igloo, and around a breathing hole (no pool, igloo or snow).
+const IGLOO_CLEARANCE := 3
+const HOLE_CLEARANCE := 2
+## A hole's partner is at least this far away (cells), and holes keep this far apart.
+const HOLE_PAIR_MIN := 12.0
+const HOLE_SPACING := 6.0
 
 const _NEIGHBOURS: Array[Vector2i] = [Vector2i.RIGHT, Vector2i.LEFT, Vector2i.DOWN, Vector2i.UP]
 
@@ -40,12 +51,22 @@ var _fixed := PackedByteArray()
 var _water := PackedByteArray()
 ## 1 for meltwater: open ice where no wall can start.
 var _pool := PackedByteArray()
+## 1 for igloo cells (they are FILLED and fixed too).
+var _igloo := PackedByteArray()
+## The top-left cells of the igloos.
+var igloos: Array[Vector2i] = []
+## Breathing holes: cell index -> its partner's cell index.
+var _hole_partner := {}
+## Holes whose partner is open ice in the same region, as of open count _links_at.
+var _hole_linked := {}
+var _links_at := -1
 var _open_count: int
 
 
-## `pool_count` meltwater pools are placed on open ice, by `pool_seed` (the same seed and shape
-## give the same pools). Fewer fit on a crowded floe.
-func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shape := FloeShape.OPEN, pool_count := 0, pool_seed := 0) -> void:
+## `pool_count` meltwater pools, `igloo_count` igloos and `hole_pairs` pairs of breathing holes
+## are placed on open ice, by `pool_seed` (the same seed and shape give the same layout). Fewer
+## fit on a crowded floe.
+func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shape := FloeShape.OPEN, pool_count := 0, pool_seed := 0, igloo_count := 0, hole_pairs := 0) -> void:
 	assert(grid_width >= 3 and grid_height >= 3, "a grid needs room for a border and one open cell")
 	width = grid_width
 	height = grid_height
@@ -95,11 +116,76 @@ func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shap
 			if region != Grid.Regions.NONE and region != main:
 				_cells[index] = FILLED
 				_open_count -= 1
+	_igloo.resize(count)
+	if igloo_count > 0:
+		_place_igloos(igloo_count, pool_seed)
 	_fixed = _cells.duplicate()
 	playable_area = _open_count
 	_pool.resize(count)
 	if pool_count > 0:
 		_place_pools(pool_count, pool_seed)
+	if hole_pairs > 0:
+		_place_holes(hole_pairs, pool_seed)
+
+
+## Sets up to `count` igloos, each with IGLOO_CLEARANCE of open ice around it, so walls can
+## still be started between an igloo and anything else.
+func _place_igloos(count: int, igloo_seed: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([shape, width, height, igloo_seed, "igloo"])
+	for attempt in 60 * count:
+		if igloos.size() >= count:
+			break
+		var at := Vector2i(rng.randi_range(2, width - 4), rng.randi_range(2, height - 4))
+		if not _open_around(Rect2i(at, Vector2i(2, 2)), IGLOO_CLEARANCE, false):
+			continue
+		for dy in 2:
+			for dx in 2:
+				var index := index_of(at + Vector2i(dx, dy))
+				_cells[index] = FILLED
+				_igloo[index] = 1
+				_open_count -= 1
+		igloos.append(at)
+
+
+## Lays up to `pairs` pairs of breathing holes, each hole HOLE_CLEARANCE inside open ice (no
+## pool), HOLE_SPACING from other holes and HOLE_PAIR_MIN from its partner.
+func _place_holes(pairs: int, hole_seed: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([shape, width, height, hole_seed, "holes"])
+	var placed := 0
+	for attempt in 80 * pairs:
+		if placed >= pairs:
+			break
+		var a := Vector2i(rng.randi_range(2, width - 3), rng.randi_range(2, height - 3))
+		var b := Vector2i(rng.randi_range(2, width - 3), rng.randi_range(2, height - 3))
+		if Vector2(a).distance_to(Vector2(b)) < HOLE_PAIR_MIN:
+			continue
+		if not _hole_fits(a) or not _hole_fits(b):
+			continue
+		_hole_partner[index_of(a)] = index_of(b)
+		_hole_partner[index_of(b)] = index_of(a)
+		placed += 1
+	_links_at = -1
+
+
+func _hole_fits(cell: Vector2i) -> bool:
+	if not _open_around(Rect2i(cell, Vector2i.ONE), HOLE_CLEARANCE, true):
+		return false
+	for index in _hole_partner:
+		if Vector2(cell_of(index)).distance_to(Vector2(cell)) < HOLE_SPACING:
+			return false
+	return true
+
+
+## Whether every cell of `rect` grown by `margin` is open ice (and, with no_pools, not a pool).
+func _open_around(rect: Rect2i, margin: int, no_pools: bool) -> bool:
+	for y in range(rect.position.y - margin, rect.end.y + margin):
+		for x in range(rect.position.x - margin, rect.end.x + margin):
+			var cell := Vector2i(x, y)
+			if is_filled(cell) or (no_pools and _pool[index_of(cell)] == 1):
+				return false
+	return true
 
 
 ## Lays up to `count` lumpy oval pools on open ice, each clear of everything filled and of each
@@ -176,6 +262,51 @@ func is_pool(cell: Vector2i) -> bool:
 	return in_bounds(cell) and _pool[index_of(cell)] == 1 and _cells[index_of(cell)] == OPEN
 
 
+## An igloo cell: solid snow from the start, drawn with an igloo on it.
+func is_igloo(cell: Vector2i) -> bool:
+	return in_bounds(cell) and _igloo[index_of(cell)] == 1
+
+
+## An open breathing hole (a filled one is gone).
+func is_hole(cell: Vector2i) -> bool:
+	return in_bounds(cell) and _hole_partner.has(index_of(cell)) and _cells[index_of(cell)] == OPEN
+
+
+func has_holes() -> bool:
+	return not _hole_partner.is_empty()
+
+
+## Every breathing hole's cell, open or since filled, with its partner's: [[a, b], ...], each
+## pair once.
+func hole_pairs() -> Array[Array]:
+	var result: Array[Array] = []
+	for index: int in _hole_partner:
+		if index < _hole_partner[index]:
+			result.append([cell_of(index), cell_of(_hole_partner[index])])
+	return result
+
+
+## Where a ball on the hole at `index` comes out: its partner's index, or -1 if that cell isn't a
+## hole, or its partner is filled or in another region.
+func hole_exit(index: int) -> int:
+	if not _hole_partner.has(index):
+		return -1
+	if _links_at != _open_count:
+		_link_holes()
+	return _hole_partner[index] if _hole_linked.has(index) else -1
+
+
+## Which holes lead somewhere: both ends open and in one region. Redone when the grid changes.
+func _link_holes() -> void:
+	_links_at = _open_count
+	_hole_linked.clear()
+	var labels := find_regions().labels
+	for index: int in _hole_partner:
+		var other: int = _hole_partner[index]
+		if _cells[index] == OPEN and _cells[other] == OPEN and labels[index] == labels[other]:
+			_hole_linked[index] = true
+
+
 ## Every meltwater cell, open or since captured.
 func pool_cells() -> PackedVector2Array:
 	var result := PackedVector2Array()
@@ -208,10 +339,10 @@ func open_count() -> int:
 
 
 ## The raw layers by index_of(), for code that walks every cell often (the 3D board): cells
-## (OPEN or FILLED), fixed (FILLED where filled from the start), water and pool (1 where set).
-## Read only: they share storage with the grid until it changes.
+## (OPEN or FILLED), fixed (FILLED where filled from the start), water, pool and igloo (1 where
+## set). Read only: they share storage with the grid until it changes.
 func layers() -> Array[PackedByteArray]:
-	return [_cells, _fixed, _water, _pool]
+	return [_cells, _fixed, _water, _pool, _igloo]
 
 
 func filled_fraction() -> float:

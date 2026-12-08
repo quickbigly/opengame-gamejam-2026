@@ -171,9 +171,12 @@ func _advise(entry: Dictionary) -> void:
 		advice.pop_front()
 
 
-## Fires the active at a cell, or advises it.
+## Fires the active at a cell, or advises it. The Whistle calls penguins toward the pointer, so
+## it aims at the far side of the floe instead of at the wall it clears the way for.
 func _use_active(cell: Vector2i) -> void:
 	var at := Vector2(cell) + Vector2(0.5, 0.5)
+	if board.active == "whistle":
+		at = Vector2(board.grid.width, board.grid.height) - at
 	if advise_only:
 		if board.time - _active_advised_at < 1.0:
 			return  # still waiting for the last one to be fired
@@ -294,11 +297,11 @@ func _completion_time(segment: Segment, origin: int) -> float:
 	var longest := 0.0
 	for half in _halves(segment, origin):
 		longest = maxf(longest, half[1])
-	return maxf(0.0, longest - board.last_stretch) / _wall_speed(segment)
+	return maxf(0.0, longest - board.head_start - board.last_stretch) / _wall_speed(segment)
 
 
 func _wall_speed(segment: Segment) -> float:
-	return board.wall_speed * (Board.CROSS_SPEED if segment.cross else 1.0)
+	return board.current_wall_speed() * (Board.CROSS_SPEED if segment.cross else 1.0)
 
 
 ## What a wall on this run would win, in cells: the drop in space still to cut, plus a bonus
@@ -354,10 +357,10 @@ func _safe(segment: Segment, origin: int, lead: int, horizon_samples: int) -> bo
 		var direction: Vector2i = half[0]
 		var target: float = half[1]
 		var side := Vector2(absi(direction.y), absi(direction.x)) * 0.5
-		var finish := maxf(0.0, target - board.last_stretch) / _wall_speed(segment)
+		var finish := maxf(0.0, target - board.head_start - board.last_stretch) / _wall_speed(segment)
 		var samples := mini(ceili(finish / SAMPLE_DT), horizon_samples)
 		for k in samples + 1:
-			var length := minf(k * SAMPLE_DT * _wall_speed(segment), target)
+			var length := minf(board.head_start + k * SAMPLE_DT * _wall_speed(segment), target)
 			if target - length <= board.last_stretch:
 				length = target
 			var rect := origin_rect.expand(centre + Vector2(direction) * length + side).expand(centre + Vector2(direction) * length - side)

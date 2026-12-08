@@ -7,8 +7,10 @@ signal changed
 const SAVE_PATH := "user://save.cfg"
 const SECTION := "settings"
 
-## One entry per setting, in the order the settings screen shows them. Volumes are 0 to 1. A
-## choice lists its values in "options" and their names in "option_labels".
+## One entry per setting, in the order the settings screen shows them. Volumes are 0 to 1; a
+## number may set its own "min" and "step" (game speed). A choice lists its values in "options"
+## and their names in "option_labels". "hidden" settings are remembered but never shown (the
+## title's difficulty choice).
 const SCHEMA: Array[Dictionary] = [
 	{"key": "master_volume", "label": "Master", "default": 0.8},
 	{"key": "music_volume", "label": "Music", "default": 0.6},
@@ -17,11 +19,17 @@ const SCHEMA: Array[Dictionary] = [
 	{"key": "music_track", "label": "Music track", "default": "all",
 		"options": ["all", "waddle_parade", "aurora", "fishing_hole", "snowfall_waltz", "last_mitten"],
 		"option_labels": ["Rotate all", "Waddle Parade", "Aurora", "Fishing Hole", "Snowfall Waltz", "Last Mitten"]},
+	{"key": "game_speed", "label": "Game speed", "default": 1.0, "min": 0.6, "step": 0.1},
 	{"key": "show_controls", "label": "Show controls", "default": true},
+	{"key": "keyboard_cursor", "label": "Arrow keys aim", "default": false},
 	{"key": "tips", "label": "Tutorial tips", "default": true},
 	{"key": "show_grid", "label": "Grid", "default": true},
 	{"key": "reduced_motion", "label": "Reduced motion", "default": false},
 	{"key": "colorblind", "label": "Colour-blind palette", "default": false},
+	{"key": "ui_scale", "label": "Text size", "default": "1.0", "options": ["1.0", "1.25", "1.5"],
+		"option_labels": ["100%", "125%", "150%"]},
+	{"key": "difficulty", "label": "Difficulty", "default": "normal", "hidden": true,
+		"options": ["relaxed", "normal", "expedition"], "option_labels": ["Relaxed", "Normal", "Expedition"]},
 ]
 
 var _values := {}
@@ -63,6 +71,11 @@ func reduced_motion() -> bool:
 	return value("reduced_motion")
 
 
+## How much bigger the interface's text and HUD are drawn (Text size).
+func ui_scale() -> float:
+	return float(value("ui_scale"))
+
+
 static func default_of(key: String) -> Variant:
 	var entry := entry_of(key)
 	return null if entry.is_empty() else entry["default"]
@@ -87,7 +100,8 @@ static func sanitize(key: String, raw: Variant) -> Variant:
 	if default is float:
 		if raw is int or raw is float:
 			var number := float(raw)
-			return default if is_nan(number) else clampf(number, 0.0, 1.0)
+			var low: float = entry_of(key).get("min", 0.0)
+			return default if is_nan(number) else clampf(number, low, 1.0)
 		return default
 	if default is String:
 		return raw if raw is String and entry_of(key)["options"].has(raw) else default

@@ -1,11 +1,15 @@
 extends CanvasLayer
-## The menu screens, built in code: title, stage intro, stage clear, upgrade pick, end of run,
-## pause and settings. One screen shows at a time over the field, straight on a veil over the
+## The menu screens, built in code: title, modes, run history, stage intro, stage clear,
+## upgrade pick, end of run, pause and settings. One screen shows at a time over the field, straight on a veil over the
 ## sea (no panels; see UiStyle). Mouse, or arrows and Enter; Esc goes back where there's
 ## somewhere to go back to. Exactly one control has focus, and the pointer moves it. Focus
 ## changes and presses make a sound.
 
 signal start_pressed
+signal daily_pressed
+signal zen_pressed
+signal seed_pressed(value: int)
+signal banish_pressed(index: int)
 signal begin_pressed
 signal continue_pressed
 signal pick_pressed(index: int)
@@ -22,6 +26,9 @@ signal settings_closed
 const CONFIRM_TIME := 3.0
 ## Focus sounds are skipped this soon after a screen opens (its first focus is automatic).
 const QUIET_AFTER_OPEN := 0.15
+## Space kept clear at each side of a screen's content, and the room settings need for two columns.
+const ROOM_MARGIN := 24.0
+const SETTINGS_TWO_COLUMNS := 1000.0
 
 var _root: Control
 var _cards: Array[Button] = []
@@ -30,6 +37,8 @@ var _back_action := Callable()
 var _opened_at := 0.0
 ## Seconds of engine time (never the wall clock, so `--write-movie` films it true).
 var _clock := 0.0
+## What the title last showed (main.gd's bests), for coming back to it from Modes.
+var _title_bests := {}
 
 
 ## The game's name built from blocks of snow like the crews dig: each a square face over a
@@ -104,16 +113,29 @@ class KeyCap extends Control:
 
 func _ready() -> void:
 	_root = Control.new()
-	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(_root)
 	_apply_theme()
 	Settings.changed.connect(_apply_theme)
 	hide_all()
+	_fit_root()
 
 
 func _process(delta: float) -> void:
 	_clock += delta
+	_fit_root()
 
+
+## The screens are drawn scaled by the Text size setting: the root covers the window in its own
+## (smaller) units. A screen taller than that scrolls (see _open).
+func _fit_root() -> void:
+	var scale_by := Settings.ui_scale()
+	var size_in_units := get_viewport().get_visible_rect().size / scale_by
+	if _root.scale.x != scale_by or _root.size != size_in_units:
+		_root.scale = Vector2.ONE * scale_by
+		_root.size = size_in_units
+		for child in _root.get_children():
+			if child is ScrollContainer:
+				(child.get_child(0) as Control).custom_minimum_size = size_in_units
 
 func _apply_theme() -> void:
 	_root.theme = _make_theme()
@@ -132,25 +154,106 @@ func hide_all() -> void:
 	_root.visible = false
 
 
-func show_title(best_score: int, best_stage: int) -> void:
+## The title. `bests`: per difficulty id, {score, stage}; "daily": {date, score} for today.
+func show_title(bests: Dictionary) -> void:
+	_title_bests = bests
 	var box := _open(560, 0.5)
 	box.add_child(Wordmark.new())
-	if best_score > 0:
-		box.add_child(_caps("Best  %s   ·   %s" % [Run.thousands(best_score), _stage_name(best_stage)], Palette.c("xp")))
+	var best_label := _caps("", Palette.c("xp"))
+	box.add_child(best_label)
+	var show_best := func() -> void:
+		var best: Dictionary = bests.get(Settings.value("difficulty"), {})
+		var score: int = best.get("score", 0)
+		best_label.text = "Best  %s   ·   %s" % [Run.thousands(score), _stage_name(best.get("stage", 1))] if score > 0 else ""
+	show_best.call()
 	box.add_child(_spacer(10))
 	box.add_child(_button("Start run", start_pressed.emit, true))
+	var difficulty := HBoxContainer.new()
+	difficulty.alignment = BoxContainer.ALIGNMENT_CENTER
+	var choice := _choice_row(difficulty, Settings.entry_of("difficulty"), show_best)
+	choice.custom_minimum_size = Vector2(260, 48)
+	box.add_child(difficulty)
+	var daily: Dictionary = bests.get("daily", {})
+	var daily_text := "Daily floe"
+	if daily.get("score", 0) > 0:
+		daily_text += "  ·  %s" % Run.thousands(daily["score"])
+	box.add_child(_button(daily_text, daily_pressed.emit))
+	box.add_child(_button("More modes", show_modes))
 	box.add_child(_button("Settings", settings_pressed.emit))
+	_focus_first(box)
+
+
+## Zen, a seed of your own, and the run history.
+func show_modes() -> void:
+	var box := _open(520)
+	box.add_child(_label("Modes", 40, Palette.c("text")))
+	box.add_child(_spacer(4))
+	box.add_child(_button("Zen run", zen_pressed.emit))
+	box.add_child(_caps("No mittens lost, and no best score"))
+	box.add_child(_spacer(6))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	var field := LineEdit.new()
+	field.placeholder_text = "Seed"
+	field.custom_minimum_size = Vector2(180, 48)
+	field.max_length = 10
+	field.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	field.set_meta("setting", "seed")
+	row.add_child(field)
+	var play_seed := func() -> void:
+		var digits := field.text.strip_edges()
+		if digits.is_valid_int():
+			seed_pressed.emit(absi(digits.to_int()))
+		else:
+			Audio.play("blocked")
+			field.grab_focus()
+	field.text_submitted.connect(func(_text: String) -> void: play_seed.call())
+	row.add_child(_button("Play seed", play_seed, false, 160))
+	box.add_child(row)
+	box.add_child(_spacer(6))
+	box.add_child(_button("Run history", show_history))
+	box.add_child(_button("Back", _back_to_title))
+	_back_action = _back_to_title
+	_focus_first(box)
+
+
+func _back_to_title() -> void:
+	Audio.play("ui_back")
+	show_title(_title_bests)
+
+
+## The latest runs played (RunLog), newest first.
+func show_history() -> void:
+	var box := _open(760)
+	box.add_child(_label("Run history", 40, Palette.c("text")))
+	var entries := RunLog.recent(20)
+	if entries.is_empty():
+		box.add_child(_label("No runs yet.", 18, Palette.c("text_dim")))
+	for entry in entries:
+		var won: bool = entry.get("victory", false)
+		box.add_child(_label(RunLog.describe(entry), 16, Palette.c("good") if won else Palette.c("text")))
+	box.add_child(_spacer(6))
+	var back := func() -> void:
+		Audio.play("ui_back")
+		show_modes()
+	box.add_child(_button("Back", back))
+	_back_action = back
 	_focus_first(box)
 
 
 func show_intro(run: Run) -> void:
 	var box := _open(560)
-	box.add_child(_caps(_stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]))
+	var heading := _stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]
+	box.add_child(_caps("   ·   ".join(PackedStringArray([heading] + _run_tags(run)))))
 	var floe: Array[String] = []
 	if run.floe_shape() != FloeShape.OPEN:
 		floe.append(FloeShape.label(run.floe_shape()))
-	if run.pool_count() > 0:
-		floe.append("meltwater" if not floe.is_empty() else "Meltwater")
+	for feature in [["pools", "meltwater"], ["igloos", "igloos"], ["holes", "breathing holes"]]:
+		var amount: int = run.pool_count() if feature[0] == "pools" else StageTable.stage(run.stage).get(feature[0], 0)
+		if amount > 0:
+			var words: String = feature[1]
+			floe.append(words if not floe.is_empty() else words[0].to_upper() + words.substr(1))
 	if not floe.is_empty():
 		box.add_child(_label("  ·  ".join(floe), 17, Palette.c("text_dim")))
 	box.add_child(_creatures(run))
@@ -158,17 +261,40 @@ func show_intro(run: Run) -> void:
 		box.add_child(_new_line(Ball.KIND_TEXT[kind]))
 	if StageTable.first_pools(run.stage):
 		box.add_child(_new_line("Meltwater pools: too slushy to start a wall on, but walls dig straight across them."))
+	if StageTable.first_with(run.stage, "igloos"):
+		box.add_child(_new_line("Igloos: solid snow. Walls stop against them, like the floe's edge."))
+	if StageTable.first_with(run.stage, "holes"):
+		box.add_child(_new_line("Breathing holes: a penguin that slides onto one pops up out of its twin, if the twin is in the same space."))
+	if not run.goal.is_empty():
+		box.add_child(_tag_line("Goal", run.goal["text"] + ": bonus experience.", Palette.c("good")))
 	box.add_child(_spacer(6))
 	box.add_child(_button("Start stage", begin_pressed.emit, true))
 	_focus_first(box)
 
 
+## How the run differs from a plain one, for headings: its mode and difficulty.
+static func _run_tags(run: Run) -> Array[String]:
+	var tags: Array[String] = []
+	match run.mode:
+		"daily": tags.append("Daily floe")
+		"zen": tags.append("Zen")
+		"seeded": tags.append("Seed %d" % run.run_seed)
+	if run.difficulty != "normal":
+		tags.append(run.tuning()["label"])
+	return tags
+
+
 ## A "New" tag and what's new beside it, for the stage intro.
 func _new_line(what: String) -> Control:
+	return _tag_line("New", what, Palette.c("xp"))
+
+
+## A small tag and a line of text beside it.
+func _tag_line(tag_text: String, what: String, tag_color: Color) -> Control:
 	var line := HBoxContainer.new()
 	line.alignment = BoxContainer.ALIGNMENT_CENTER
 	line.add_theme_constant_override("separation", 10)
-	var tag := _caps("New", Palette.c("xp"))
+	var tag := _caps(tag_text, tag_color)
 	tag.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	line.add_child(tag)
 	var text := _label(what, 17, Palette.c("text"))
@@ -224,6 +350,12 @@ func show_clear(run: Run, breakdown: Dictionary, _tips_finished := false) -> voi
 	under.add_child(_caps("Score  %s" % Run.thousands(run.score)))
 	under.add_child(_mittens(run.lives, run.max_lives()))
 	box.add_child(under)
+	if breakdown.get("goal", "") != "":
+		if breakdown["goal_met"]:
+			box.add_child(_caps("Goal met  ·  %s  ·  bonus experience" % breakdown["goal"], Palette.c("good")))
+			Audio.play("goal")
+		else:
+			box.add_child(_caps("Goal missed  ·  %s" % breakdown["goal"]))
 	box.add_child(_spacer(8))
 	if run.pending_levels > 0:
 		box.add_child(_button("Pick upgrade", continue_pressed.emit, true))
@@ -244,10 +376,21 @@ func show_pick(run: Run) -> void:
 		var replaces := ""
 		if Upgrades.is_active(run.offer[i]) and held != "" and held != run.offer[i]:
 			replaces = Upgrades.find(held)["name"]
-		var card := _card(Upgrades.find(run.offer[i]), run.stacks(run.offer[i]), i, replaces)
-		row.add_child(card)
+		var column := VBoxContainer.new()
+		column.add_theme_constant_override("separation", 8)
+		var change := Upgrades.change_text(run.offer[i], run.stacks(run.offer[i]), run)
+		var card := _card(Upgrades.find(run.offer[i]), run.stacks(run.offer[i]), i, replaces, change)
+		column.add_child(card)
 		_cards.append(card)
+		if run.banishes_left > 0:
+			var banish := _button("Banish", banish_pressed.emit.bind(i), false, 250)
+			banish.custom_minimum_size.y = 36
+			banish.set_meta("banish", run.offer[i])
+			column.add_child(banish)
+		row.add_child(column)
 	box.add_child(row)
+	if run.banishes_left > 0:
+		box.add_child(_caps("Banish takes a card out of this run for good  ·  %d left  ·  B" % run.banishes_left))
 	box.add_child(_spacer(4))
 	var reroll := _button("Reroll  %d" % run.rerolls_left, reroll_pressed.emit)
 	reroll.disabled = run.rerolls_left <= 0
@@ -260,7 +403,7 @@ func show_pick(run: Run) -> void:
 
 func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
 	var box := _open(560)
-	box.add_child(_caps(_stage_name(run.stage)))
+	box.add_child(_caps("   ·   ".join(PackedStringArray([_stage_name(run.stage)] + _run_tags(run)))))
 	if victory:
 		box.add_child(_label("Iced in", 60, Palette.c("good")))
 	else:
@@ -268,8 +411,9 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
 	box.add_child(_label(Run.thousands(run.score), 40, Palette.c("text")))
 	if new_best:
 		box.add_child(_caps("New best", Palette.c("xp")))
-	else:
+	elif best_score > 0:
 		box.add_child(_caps("Best  %s" % Run.thousands(best_score)))
+	box.add_child(_seed_row(run))
 	box.add_child(_spacer(8))
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -292,20 +436,72 @@ func show_pause(run: Run) -> void:
 	box.add_child(_button("Settings", settings_pressed.emit))
 	box.add_child(_confirm_button("Restart run", "Restart?", restart_pressed.emit))
 	box.add_child(_confirm_button("Quit to title", "Quit?", title_pressed.emit))
+	box.add_child(_build_view(run))
+	box.add_child(_seed_row(run))
 	_back_action = resume_pressed.emit
 	_focus_first(box)
 
 
+## The upgrades held, two to a row, with their stacks; empty before the first pick.
+func _build_view(run: Run) -> Control:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 28)
+	grid.add_theme_constant_override("v_separation", 4)
+	for upgrade in Upgrades.ALL:
+		var owned := run.stacks(upgrade["id"])
+		if owned <= 0:
+			continue
+		var text: String = upgrade["name"] + ("  ×%d" % owned if owned > 1 else "")
+		grid.add_child(_caps(text, Palette.c(["common", "rare", "epic"][upgrade["rarity"]])))
+	var center := CenterContainer.new()
+	center.add_child(grid)
+	return center
+
+
+## The run's seed, and a button that copies it to share.
+func _seed_row(run: Run) -> Control:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 14)
+	var label := _caps("Seed  %d" % run.run_seed)
+	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(label)
+	var copy := _button("Copy", func() -> void: pass, false, 90)
+	copy.custom_minimum_size.y = 34
+	copy.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(str(run.run_seed))
+		copy.text = "Copied")
+	row.add_child(copy)
+	return row
+
+
+## Two columns of settings (sound and pace on the left, how it looks and reads on the right), so
+## the screen fits at 720 px tall; one column, scrolling, when larger text leaves no room for two.
 func show_settings() -> void:
-	var box := _open(520, 0.9)
+	var box := _open(1000, 0.9)
 	box.add_theme_constant_override("separation", 10)
 	box.add_child(_label("Settings", 36, Palette.c("text")))
 	box.add_child(_spacer(4))
-	var first: Control = null
+	var columns := HBoxContainer.new()
+	columns.add_theme_constant_override("separation", 56)
+	box.add_child(columns)
+	var shown: Array[Dictionary] = []
 	for entry in Settings.SCHEMA:
-		var control := _setting_row(box, entry)
-		if first == null:
-			first = control
+		if not entry.get("hidden", false):
+			shown.append(entry)
+	var first: Control = null
+	var column_count := 2 if _room() >= SETTINGS_TWO_COLUMNS else 1
+	var half := ceili(shown.size() / float(column_count))
+	for c in column_count:
+		var column := VBoxContainer.new()
+		column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		column.add_theme_constant_override("separation", 10)
+		columns.add_child(column)
+		for i in range(c * half, mini(shown.size(), (c + 1) * half)):
+			var control := _setting_row(column, shown[i])
+			if first == null:
+				first = control
 	if not Settings.storage_ok:
 		box.add_child(_label("This browser won't save settings.", 15, Palette.c("bad")))
 	box.add_child(_spacer(6))
@@ -336,9 +532,9 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 		name_label.custom_minimum_size = Vector2(120, 0)
 		var slider := HSlider.new()
 		slider.set_meta("setting", key)
-		slider.min_value = 0
+		slider.min_value = roundf(entry.get("min", 0.0) * 100.0)
 		slider.max_value = 100
-		slider.step = 5
+		slider.step = roundf(entry.get("step", 0.05) * 100.0)
 		slider.value = roundf(current * 100.0)
 		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -383,8 +579,8 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 
 
 ## A choice: a button showing "‹ name ›". Clicking it or pressing Enter steps to the next value;
-## Left and Right (or a right-click) step back and forward.
-func _choice_row(row: HBoxContainer, entry: Dictionary) -> Button:
+## Left and Right (or a right-click) step back and forward. `on_change` runs after each step.
+func _choice_row(row: HBoxContainer, entry: Dictionary, on_change := Callable()) -> Button:
 	var key: String = entry["key"]
 	var options: Array = entry["options"]
 	var labels: Array = entry["option_labels"]
@@ -398,6 +594,8 @@ func _choice_row(row: HBoxContainer, entry: Dictionary) -> Button:
 		var index := options.find(Settings.value(key))
 		Settings.set_value(key, options[posmod(index + by, options.size())])
 		show_value.call()
+		if on_change.is_valid():
+			on_change.call()
 		Audio.play("ui_select")
 	show_value.call()
 	button.pressed.connect(step.bind(1))
@@ -443,6 +641,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			Audio.play("ui_select")
 			reroll_pressed.emit()
 			return
+		KEY_B:
+			# Banishes the card with focus (or under its Banish button).
+			get_viewport().set_input_as_handled()
+			var focused := get_viewport().gui_get_focus_owner()
+			for i in _cards.size():
+				if focused and (focused == _cards[i] or _cards[i].get_parent().is_ancestor_of(focused)):
+					banish_pressed.emit(i)
+					return
+			Audio.play("blocked")
+			return
 	if index >= 0 and index < _cards.size():
 		get_viewport().set_input_as_handled()
 		pick_pressed.emit(index)
@@ -457,14 +665,25 @@ func _open(width: float, dim := 0.85) -> VBoxContainer:
 	shade.color = Color(Palette.c("veil"), dim)
 	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(shade)
+	# Centred in the window, scrolling if it's taller (large text on a small window).
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	_root.add_child(scroll)
 	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_root.add_child(center)
+	center.custom_minimum_size = _root.size
+	scroll.add_child(center)
 	var box := VBoxContainer.new()
-	box.custom_minimum_size = Vector2(width, 0)
+	box.custom_minimum_size = Vector2(minf(width, _room()), 0)
 	box.add_theme_constant_override("separation", 14)
 	center.add_child(box)
 	return box
+
+
+## The width a screen's content can take: the window in the root's units, less a margin.
+func _room() -> float:
+	return _root.size.x - 2.0 * ROOM_MARGIN
 
 
 ## Text; from 26 px up it's a heading, in capitals.
@@ -566,9 +785,9 @@ func _wire_sounds(control: Control, press_sound: bool) -> void:
 
 ## An upgrade as a leaning slab of ice: its key, name and what it does, how many are owned as
 ## pips, and what it replaces. Rarity shows as the colour and thickness of the top edge.
-func _card(upgrade: Dictionary, owned: int, index: int, replaces := "") -> Button:
+func _card(upgrade: Dictionary, owned: int, index: int, replaces := "", change := "") -> Button:
 	var card := Button.new()
-	card.custom_minimum_size = Vector2(250, 210)
+	card.custom_minimum_size = Vector2(250, 230)
 	card.set_meta("upgrade", upgrade["id"])
 	card.pressed.connect(func() -> void: pick_pressed.emit(index))
 	_wire_sounds(card, false)
@@ -599,6 +818,8 @@ func _card(upgrade: Dictionary, owned: int, index: int, replaces := "") -> Butto
 	name_label.add_theme_font_size_override("font_size", 20)
 	box.add_child(name_label)
 	box.add_child(_label(upgrade["text"], 16, Palette.c("text")))
+	if change != "":
+		box.add_child(_label(change, 14, Palette.c("xp")))
 	if upgrade["max"] > 1 and upgrade["max"] < 99:
 		var pips := Control.new()
 		var count: int = upgrade["max"]
@@ -677,6 +898,14 @@ func _make_theme() -> Theme:
 	var grabber := _grabber_texture()
 	theme.set_icon("grabber", "HSlider", grabber)
 	theme.set_icon("grabber_highlight", "HSlider", grabber)
+	# Text fields (the seed): a dark slab, snow-edged while focused.
+	theme.set_stylebox("normal", "LineEdit", _button_box(Color(ink, 0.7), side))
+	theme.set_stylebox("focus", "LineEdit", _button_box(Color(0, 0, 0, 0), Palette.c("focus")))
+	theme.set_font("font", "LineEdit", UiStyle.heading())
+	theme.set_font_size("font_size", "LineEdit", 19)
+	theme.set_color("font_color", "LineEdit", Palette.c("text"))
+	theme.set_color("font_placeholder_color", "LineEdit", Color(Palette.c("text_dim"), 0.7))
+	theme.set_color("caret_color", "LineEdit", Palette.c("xp"))
 	return theme
 
 
@@ -710,7 +939,7 @@ func _collect_controls(node: Node, found: Array) -> void:
 	for child in node.get_children():
 		if child is Control and not (child as Control).is_visible_in_tree():
 			continue
-		if child is BaseButton or child is Range:
+		if child is BaseButton or child is Range or child is LineEdit:
 			var control := child as Control
 			var rect := control.get_global_rect()
 			var entry := {"kind": control.get_class(), "rect": [roundi(rect.position.x), roundi(rect.position.y),
@@ -721,6 +950,10 @@ func _collect_controls(node: Node, found: Array) -> void:
 				entry["upgrade"] = control.get_meta("upgrade")
 			if control.has_meta("setting"):
 				entry["setting"] = control.get_meta("setting")
+			if control.has_meta("banish"):
+				entry["banish"] = control.get_meta("banish")
+			if child is LineEdit:
+				entry["text"] = (child as LineEdit).text
 			if child is BaseButton:
 				entry["disabled"] = (child as BaseButton).disabled
 			if child is BaseButton and (child as BaseButton).toggle_mode:

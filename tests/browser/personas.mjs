@@ -295,8 +295,8 @@ export async function P4(ctx) {
     await h.clickAt(p, 640, 700); // a person clicks into the game frame once to give it the keys
     let s = await h.state(p);
     ctx.check("title has a visibly focused button", s.controls.some(c => c.focused), s.controls.map(c => `${c.text}${c.focused ? "*" : ""}`).join(" "));
-    await h.press(p, "ArrowDown"); await h.sleep(p, 100); s = await h.state(p);
-    const onSettings = s.controls.find(c => c.focused)?.text === "Settings";
+    // Down through the title (Start run, the difficulty row, Daily floe, More modes) to Settings.
+    const onSettings = await focusByKeys(p, "Settings", "ArrowDown");
     await h.press(p, "Enter"); await h.sleep(p, 150); s = await h.state(p);
     const opened = s.settings && s.controls.some(c => c.focused);
     await h.shot(p, ctx.out, "P4-settings");
@@ -304,7 +304,7 @@ export async function P4(ctx) {
     ctx.check("settings open and close by keys (Down, Enter, Esc)", onSettings && opened && !s.settings && s.screen === "TITLE",
       `focus on Settings ${onSettings}, opened with focus ${opened}, back on ${s.screen}`);
 
-    await h.press(p, "ArrowUp"); await h.sleep(p, 100);
+    await focusByKeys(p, "Start run", "ArrowUp");
     await startRun(p, { keys: true });
     s = await beginStage(p, { keys: true });
     ctx.check("a run starts by keys alone", s.screen === "PLAYING", s.screen);
@@ -349,6 +349,13 @@ export async function P4(ctx) {
       await h.press(p, "r"); await h.sleep(p, 150); s = await h.state(p);
       ctx.check("R rerolls the offer", s.run.offer.join(",") !== offer || s.run.offer.length < 3, `${offer} -> ${s.run.offer.join(",")}`);
     }
+    if (s.run.banishes_left > 0) {
+      const first = s.controls.find(c => c.focused)?.upgrade;
+      const left = s.run.banishes_left;
+      await h.press(p, "b"); await h.sleep(p, 150); s = await h.state(p);
+      ctx.check("B banishes the focused card", s.run.banishes_left === left - 1 && s.run.banished.includes(first) && !s.run.offer.includes(first),
+        `${first}: banishes ${left} -> ${s.run.banishes_left}, banished [${s.run.banished}], offer [${s.run.offer}]`);
+    }
     const stacks = Object.values(s.run.upgrades).reduce((a, n) => a + n, 0);
     const pending = s.run.pending_levels;
     await h.press(p, "1"); await h.sleep(p, 200); s = await h.state(p);
@@ -358,6 +365,44 @@ export async function P4(ctx) {
     const errors = noErrors(b);
     ctx.check("no errors", errors.length === 0, errors.slice(0, 3).join(" | ") || "none");
   } finally { await b.close(); }
+
+  // With "Arrow keys aim" on, a wall is built with no mouse at all: arrows move the cell cursor
+  // and Enter digs there.
+  const k = await h.launch(ctx.launch);
+  try {
+    await h.boot(k.page, ctx.url + query(ctx, {}));
+    let s = await h.state(k.page);
+    await h.clickControl(k.page, s, "Settings");
+    s = await h.until(k.page, n => n.settings, { what: "settings" });
+    await h.clickControl(k.page, s, { setting: "keyboard_cursor" });
+    await h.sleep(k.page, 150); s = await h.state(k.page);
+    const on = s.settings_values.keyboard_cursor === true;
+    await h.clickControl(k.page, s, "Back");
+    await toScreen(k.page, "TITLE");
+    await h.clickAt(k.page, 640, 700);
+    await focusByKeys(k.page, "Start run", "ArrowUp");
+    await startRun(k.page, { keys: true });
+    s = await beginStage(k.page, { keys: true });
+    let built = false;
+    for (let attempt = 0; attempt < 4 && !built; attempt++) {
+      for (const key of ["ArrowRight", "ArrowRight", "ArrowDown", "ArrowDown"]) { await h.press(k.page, key); await h.sleep(k.page, 40); }
+      const before = (await h.state(k.page)).board.walls_started;
+      await h.press(k.page, "Enter"); await h.sleep(k.page, 150);
+      built = (await h.state(k.page)).board.walls_started > before;
+    }
+    await h.shot(k.page, ctx.out, "P4-keyboard-cursor");
+    ctx.check("arrow keys aim: arrows and Enter build a wall", on && built, `setting on ${on}, wall built ${built}`);
+  } finally { await k.close(); }
+}
+
+/** Presses `key` until the focused control reads `text` (at most 8 presses). */
+async function focusByKeys(p, text, key) {
+  for (let i = 0; i < 8; i++) {
+    const s = await h.state(p);
+    if (s.controls.find(c => c.focused)?.text === text) return true;
+    await h.press(p, key); await h.sleep(p, 80);
+  }
+  return (await h.state(p)).controls.find(c => c.focused)?.text === text;
 }
 
 // --- P5: colour-blind ---------------------------------------------------------------------------

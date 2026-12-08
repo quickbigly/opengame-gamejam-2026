@@ -18,6 +18,9 @@ const DEFAULT := {
 	## Meltwater pools on the floe (open, but no wall starts there), and their ripples.
 	"pool": Color("3d8fbf"),
 	"pool_ripple": Color("e6f8ff", 0.55),
+	## Breathing holes: open water through the ice, and the snow lip around each.
+	"hole": Color("0d3a52"),
+	"hole_rim": Color("f4fbff", 0.85),
 	"filled": Color("eef5fa"),
 	"filled_rim": Color("6f97b5"),
 	"pen_locked": Color("5fc48e"),

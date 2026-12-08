@@ -6,6 +6,11 @@ extends SceneTree
 ##   dev -Balance --real                adds your own unstaged runs from the game's run log
 ##   dev -Balance --no-upgrades         never picks an upgrade
 ##   dev -Balance --pools=0             every stage has this many meltwater pools (0: none)
+##   dev -Balance --difficulty=relaxed  plays at another difficulty (Run.DIFFICULTIES)
+##   dev -Balance --no-terrain          stages without their igloos and breathing holes
+##                                      (--no-terrain=igloos or =holes: just those)
+##   dev -Balance --tune=limit:1.4,lives:5  replaces some of the difficulty's numbers (limit,
+##                                      speed, lives, cap), to try a tuning before setting it
 ##   dev -Balance --strength            upgrade strength: the same seeds played as normal runs,
 ##                                      then holding each upgrade (3 stacks if it stacks) from
 ##                                      the start; average tier unless --tiers names one;
@@ -35,6 +40,7 @@ var _strength := false
 var _only: PackedStringArray = []
 ## Meltwater pools on every stage, or -1 for each stage's own.
 var _pools := -1
+var _difficulty := "normal"
 
 ## Per tier: list of run summaries (Run.summary() plus "stalled", "minutes", "bot").
 var _results := {}
@@ -55,6 +61,12 @@ func _initialize() -> void:
 			"strength": _strength = true
 			"only": _only = parts[1].split(",")
 			"pools": _pools = parts[1].to_int()
+			"difficulty": _difficulty = parts[1]
+			"no-terrain": Run.no_terrain = parts[1] if parts.size() > 1 else "all"
+			"tune":
+				for pair in parts[1].split(","):
+					var kv := pair.split(":")
+					Run.tuning_override[kv[0]] = kv[1].to_int() if kv[0] in ["lives", "cap"] else kv[1].to_float()
 	var started := Time.get_ticks_msec()
 	if _strength:
 		_write(_strength_report(_tiers[0] if _tiers.size() == 1 else "average", started))
@@ -127,7 +139,7 @@ func _strength_report(tier: String, started: int) -> String:
 
 
 func _play(tier: String, seed_value: int, start_upgrades := {}) -> Dictionary:
-	var run := Run.new(seed_value)
+	var run := Run.new(seed_value, _difficulty)
 	run.pools_override = _pools
 	run.upgrades = start_upgrades.duplicate()
 	run.lives += run.stacks("spare")
