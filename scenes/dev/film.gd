@@ -7,7 +7,9 @@ extends Node
 ##   godot --path . --write-movie <out>/frame.png --fixed-fps 60 res://scenes/dev/film.tscn \
 ##     -- --autoplay=average --persona=film --quiet --seed=N [--until=STAGE]
 ##
-## --until=N ends the film after stage N's clear screen (default: the whole run). It restores the
+## --until=N ends the film after stage N's clear screen (default: the whole run).
+## --sound-log=PATH writes each effect played as "frame<TAB>name" lines; --sfx-only mutes the
+## Music bus (for the sound showcase, build/video/iced-in-sounds.mp4). It restores the
 ## player's settings, best score and run log as it found them.
 
 const Main := preload("res://scripts/main.gd")
@@ -42,6 +44,7 @@ var _last_advice := 0
 var _busy := false
 var _done := false
 var _looked_over := false
+var _sound_log: FileAccess
 
 
 class Cursor extends Node2D:
@@ -71,6 +74,12 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--until="):
 			_until = arg.trim_prefix("--until=").to_int()
+		elif arg.begins_with("--sound-log="):
+			_sound_log = FileAccess.open(arg.trim_prefix("--sound-log="), FileAccess.WRITE)
+			Audio.played.connect(func(sound_name: String) -> void:
+				_sound_log.store_line("%d\t%s" % [_frame, sound_name]))
+		elif arg == "--sfx-only":
+			AudioServer.set_bus_mute(AudioServer.get_bus_index("Music"), true)
 	for entry in Settings.SCHEMA:
 		_saved_settings[entry["key"]] = Settings.value(entry["key"])
 	for path in BEST_FILES:
@@ -271,6 +280,8 @@ func _finish(code: int, error: String) -> void:
 	_done = true
 	if error != "":
 		push_error("film: " + error)
+	if _sound_log:
+		_sound_log.close()
 	print("film done: frames %d, stage %d, score %d, pauses %d" % [_frame, _main.run.stage, _main.run.score, _pauses])
 	for key in _saved_settings:
 		Settings.set_value(key, _saved_settings[key])

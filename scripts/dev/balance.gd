@@ -79,7 +79,9 @@ func _write(report: String) -> void:
 	print("\n" + report)
 	if _out == "":
 		return
-	var file := FileAccess.open(_out if _out.contains("://") else "res://" + _out, FileAccess.WRITE)
+	# A path from the project folder (docs/balance.md), or a full one (C:/temp/balance.md, user://).
+	var path := _out if _out.contains("://") or _out.is_absolute_path() else "res://" + _out
+	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file:
 		file.store_string(report)
 		print("Wrote " + _out)

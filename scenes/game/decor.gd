@@ -89,40 +89,6 @@ const BOULDERS := [
 ## How long a new one takes to rise out of the snow, in seconds.
 const POP_TIME := 0.5
 
-const CLOTH_SHADER := """
-shader_type spatial;
-render_mode cull_disabled;
-uniform float time;
-uniform float cloth_length = 0.78;
-
-float wave(float u, float t) {
-	float p = t * 6.0 - u * 7.0;
-	return u * (0.065 * sin(p) + 0.018 * sin(p * 2.3 + 1.0));
-}
-
-void vertex() {
-	COLOR.rgb = mix(pow((COLOR.rgb + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), COLOR.rgb * (1.0 / 12.92), lessThan(COLOR.rgb, vec3(0.04045)));
-	// Each flag waves in its own time, from where it stands.
-	float t = time + MODEL_MATRIX[3].x * 0.37 + MODEL_MATRIX[3].z * 0.61;
-	float u = clamp((VERTEX.x - 0.03) / cloth_length, 0.0, 1.0);
-	float z = wave(u, t);
-	float slope = (wave(u + 0.01, t) - wave(u - 0.01, t)) / (0.02 * cloth_length);
-	VERTEX.z += z;
-	// A rippling cloth reaches a little less far, and sags at the tip.
-	VERTEX.x -= abs(z) * 0.4;
-	VERTEX.y -= u * u * 0.025;
-	NORMAL = normalize(NORMAL + vec3(-slope * NORMAL.z, 0.0, 0.0));
-}
-
-void fragment() {
-	ALBEDO = COLOR.rgb;
-	ROUGHNESS = 0.85;
-	// The camera mostly sees the cloth's shaded side: a little light through the cloth keeps
-	// its colour reading.
-	EMISSION = COLOR.rgb * 0.3;
-}
-"""
-
 enum Kind { IGLOO, FLAG, PINES, BEAR, ROCKS }
 
 ## How many variants each kind has.
@@ -139,8 +105,8 @@ var _born := -1.0
 var _heads := []
 
 static var _mesh_cache := {}
-static var _lit: StandardMaterial3D
-static var _glow: StandardMaterial3D
+static var _lit: ShaderMaterial
+static var _glow: ShaderMaterial
 static var _cloth: ShaderMaterial
 
 
@@ -189,6 +155,26 @@ static func make(of_kind: Kind, variant: int, h := 0) -> Decor:
 			decor.rotation.y = ((h >> 5) % 8) * TAU / 8.0
 	decor.scale = Vector3.ONE * decor.size
 	return decor
+
+
+static var _warmed := 0
+
+
+## Builds the meshes of one more variant ahead of need; call once a frame. A variant takes up to
+## 15 ms to build natively and several times that on the web, so building them only when a
+## capture first shows them made that frame hitch. Returns false once every variant is built.
+static func warm_next() -> bool:
+	var i := 0
+	for k: Kind in VARIANTS:
+		for v in int(VARIANTS[k]):
+			# Bears facing right (h 0) and left (h 32): a cub's shadow differs by side.
+			for h in ([0, 32] if k == Kind.BEAR else [0]):
+				if i == _warmed:
+					_warmed += 1
+					make(k, v, h).free()
+					return true
+				i += 1
+	return false
 
 
 ## Sets the wind's time for every flag: the game clock, or a still 0 for reduced motion.
@@ -285,33 +271,22 @@ static func _cached(key: String, make: Callable) -> ArrayMesh:
 
 
 ## Lit like the snow blocks (the board's cells), so drifts and blocks match.
-static func _lit_material() -> StandardMaterial3D:
+static func _lit_material() -> ShaderMaterial:
 	if _lit == null:
-		_lit = StandardMaterial3D.new()
-		_lit.vertex_color_use_as_albedo = true
-		_lit.vertex_color_is_srgb = true
-		_lit.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_lit = Materials.lit()
 	return _lit
 
 
 ## Light from inside: not shaded, so it glows the same whichever way the igloo is turned.
-static func _glow_material() -> StandardMaterial3D:
+static func _glow_material() -> ShaderMaterial:
 	if _glow == null:
-		_glow = StandardMaterial3D.new()
-		_glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_glow.vertex_color_use_as_albedo = true
-		_glow.vertex_color_is_srgb = true
-		_glow.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_glow = Materials.glow()
 	return _glow
 
 
 static func _cloth_material() -> ShaderMaterial:
 	if _cloth == null:
-		var shader := Shader.new()
-		shader.code = CLOTH_SHADER
-		_cloth = ShaderMaterial.new()
-		_cloth.shader = shader
-		_cloth.set_shader_parameter("cloth_length", CLOTH_LENGTH)
+		_cloth = Materials.cloth(CLOTH_LENGTH)
 	return _cloth
 
 

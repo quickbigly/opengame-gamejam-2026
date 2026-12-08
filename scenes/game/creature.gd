@@ -62,7 +62,9 @@ static func of_kind(ball_kind: Ball.Kind, phase := 0.0) -> Creature:
 ## Turns toward the ball's heading (or spins, for a Drifter). `snap` turns at once.
 func face(heading: Vector2, dt: float, snap: bool) -> void:
 	if kind == Ball.Kind.DRIFTER:
-		yaw = wrapf(yaw + dt * SPIN_RATE * (signf(ball.turn_rate) if ball and ball.turn_rate != 0.0 else 1.0), -PI, PI)
+		# The tube spins the way its path curves, faster just after a bounce kicks it.
+		var spin := ball.turn_rate / Ball.DRIFT_RATE if ball and ball.turn_rate != 0.0 else 1.0
+		yaw = wrapf(yaw + dt * SPIN_RATE * spin, -PI, PI)
 	elif heading != Vector2.ZERO:
 		# Board (x, y) is world (x, z); a turn of `a` about +Y takes +X to (cos a, 0, -sin a).
 		var target := atan2(-heading.y, heading.x)
@@ -81,17 +83,23 @@ func set_tint(tint: Color) -> void:
 
 
 ## Moves the parts: a waddle, a galumph, a roll or a bob. `speed` is in model units per second;
-## `still` holds the rest pose (frozen, or reduced motion).
+## `still` holds the rest pose (frozen, or reduced motion). Each kind also shows its habit (from
+## `ball`, when it has one): a penguin flattens onto its belly as it speeds up, a puffin crouches
+## and hops, a walrus slumps nose down to rest. Reduced motion keeps the poses but not the bob.
 func animate(now: float, dt: float, speed: float, still: bool) -> void:
 	var t := now + _phase
+	var pace := ball.pace if ball else 1.0
 	match kind:
 		Ball.Kind.BIG:
+			# The galumph fades out as it slows to rest; resting, it lies nose down.
 			var w := t * 5.0
-			_body.rotation = Vector3.ZERO if still else Vector3(0.0, 0.0, sin(w) * 0.07)
-			_body.position.y = 0.0 if still else absf(sin(w)) * 0.1
+			var move := 0.0 if still else pace
+			var slump := (1.0 - pace) * -0.16
+			_body.rotation = Vector3(0.0, 0.0, sin(w) * 0.07 * move + slump)
+			_body.position.y = absf(sin(w)) * 0.1 * move
 			for i in _flippers.size():
 				var side := 1.0 if i == 0 else -1.0
-				_flippers[i].rotation = Vector3(0.0, 0.0 if still else sin(w + i * PI) * 0.45 * side, 0.0)
+				_flippers[i].rotation = Vector3(0.0, sin(w + i * PI) * 0.45 * side * move, 0.0)
 		Ball.Kind.SPLITTER:
 			if not still:
 				_roll_angle = wrapf(_roll_angle + speed * dt / SNOW_RADIUS, 0.0, TAU)
@@ -105,11 +113,24 @@ func animate(now: float, dt: float, speed: float, still: bool) -> void:
 			var swift := kind == Ball.Kind.SWIFT
 			var w := t * (17.0 if swift else 12.0)
 			var flap := 0.0 if still else (absf(sin(w * 1.5)) * 0.7 if swift else sin(w) * 0.12)
-			# Waddle: rock side to side, leaning into the slide, stepping with each rock.
-			_body.rotation = Vector3.ZERO if still else Vector3(sin(w) * 0.13, 0.0, -0.14 if swift else -0.08)
+			# Waddle: rock side to side, leaning into the slide, stepping with each rock. A penguin
+			# leans further forward the faster it's sliding (pace 0.9 to 1.1).
+			var lean := -0.14 if swift else -0.08 - maxf(0.0, pace - Ball.SLIDE_MIN) * 1.0
+			_body.rotation = Vector3(0.0 if still else sin(w) * 0.13, 0.0, lean)
+			_body.position.y = 0.0
+			var hop := ball.hop_progress() if ball else -1.0
+			var crouch := ball.crouch_progress() if ball else -1.0
+			if hop >= 0.0:
+				# In the air: up and down in an arc, wings beating, feet tucked.
+				_body.position.y = sin(PI * hop) * 1.1
+				flap = absf(sin(t * 40.0)) * 1.1 if not still else 0.9
+			elif crouch >= 0.0:
+				# Crouching to jump: sink and tip forward.
+				_body.position.y = -sin(PI * 0.5 * crouch) * 0.22
+				_body.rotation.z = lean - sin(PI * 0.5 * crouch) * 0.25
 			for i in _feet.size():
-				var lift := 0.0 if still else maxf(0.0, sin(w + i * PI)) * 0.16
-				_feet[i].position.y = lift
+				var lift := 0.0 if still or hop >= 0.0 or crouch >= 0.0 else maxf(0.0, sin(w + i * PI)) * 0.16
+				_feet[i].position.y = lift + (_body.position.y if hop >= 0.0 else 0.0)
 			for i in _flippers.size():
 				var side := 1.0 if i == 0 else -1.0
 				_flippers[i].rotation = Vector3(-side * (0.22 + flap), 0.0, 0.0)
@@ -200,18 +221,10 @@ static func _cached(key: String, make: Callable) -> ArrayMesh:
 	return _mesh_cache[key]
 
 
-static func _material(tint: Color) -> StandardMaterial3D:
+static func _material(tint: Color) -> ShaderMaterial:
 	var key := tint.to_html()
 	if not _material_cache.has(key):
-		var material := StandardMaterial3D.new()
-		material.vertex_color_use_as_albedo = true
-		material.vertex_color_is_srgb = true
-		material.albedo_color = tint
-		material.roughness = 0.75
-		material.metallic_specular = 0.3
-		# Closed shapes, so culling only saves a little; off, a flipped part can never vanish.
-		material.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_material_cache[key] = material
+		_material_cache[key] = Materials.lit(tint, 0.75, 0.3)
 	return _material_cache[key]
 
 

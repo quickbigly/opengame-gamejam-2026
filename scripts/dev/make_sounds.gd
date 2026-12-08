@@ -13,14 +13,41 @@ const OUT_DIR := "res://audio"
 const SFX_PEAK_DB := -3.0
 const UI_PEAK_DB := -6.0
 const MUSIC_PEAK_DB := -4.0
+## The softening every effect gets before it's normalised (_soften): a dip where ears are most
+## sensitive, a gentle shelf and roll-off over the top, and a slow-release compressor that looks a
+## little ahead, so a transient is rounded rather than spiking. Picked by meter (SoundMeter); see
+## the report `dev -Sounds` prints.
+const PRESENCE_HZ := 3200.0
+const PRESENCE_DB := -4.5
+const SHELF_HZ := 6000.0
+const SHELF_DB := -6.0
+const ROLL_OFF_HZ := 8500.0
+## Compressor: threshold below the peak, ratio, soft knee width, attack, release and look-ahead.
+const COMP_THRESHOLD_DB := -20.0
+const COMP_RATIO := 3.0
+const COMP_KNEE_DB := 10.0
+const COMP_ATTACK := 0.002
+const COMP_RELEASE := 0.09
+const COMP_LOOKAHEAD := 0.003
+## No envelope in an effect starts faster than this, in seconds (the old 0.5-1 ms attacks clicked).
+## Music (here and in make_music.gd) keeps its own attacks.
+const MIN_ATTACK := 0.004
+
+const SoundMeter := preload("res://scripts/dev/sound_meter.gd")
+## The random state after each effect remade since the rest were settled, as the old version left
+## it, so the effects after it keep their exact noise (and stay byte-identical).
+const RNG_AFTER := {"wall_start": 6381666717926022725, "capture": 6612171674907608655}
 
 var rng := RandomNumberGenerator.new()
+## The shortest attack the builders allow right now: MIN_ATTACK while making effects, else 0.
+var _attack_floor := 0.0
 
 
 func _initialize() -> void:
 	rng.seed = 20261119
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUT_DIR))
 	var rows: Array[String] = []
+	var meters: Array[String] = []
 	var sounds := {
 		"ui_move": _ui_move, "ui_select": _ui_select, "ui_back": _ui_back,
 		"wall_start": _wall_start, "turn": _turn, "blocked": _blocked, "snap": _snap,
@@ -28,12 +55,18 @@ func _initialize() -> void:
 		"freeze": _freeze, "repel": _repel, "level_up": _level_up, "clear": _clear,
 		"game_over": _game_over, "victory": _victory, "pick": _pick,
 	}
+	_attack_floor = MIN_ATTACK
 	for sound_name in sounds:
 		var samples: PackedFloat32Array = sounds[sound_name].call()
 		var peak_db := UI_PEAK_DB if sound_name.begins_with("ui_") else SFX_PEAK_DB
+		_soften(samples)
 		_normalize(samples, peak_db)
 		_fade_edges(samples)
 		rows.append(_write(sound_name, samples, false))
+		if RNG_AFTER.has(sound_name):
+			rng.state = RNG_AFTER[sound_name]
+		meters.append(SoundMeter.row(sound_name, samples, RATE))
+	_attack_floor = 0.0
 	# The gameplay tracks are made by make_music.gd, which `dev -Sounds` runs next. The menu loop
 	# starts from the random state the first set of effects left behind, so it keeps its notes.
 	rng.state = -8556388782026763663
@@ -43,6 +76,11 @@ func _initialize() -> void:
 	rows.append(_write("music_menu", samples, true) + "   (%.1f s to render)" % ((Time.get_ticks_msec() - started) / 1000.0))
 	print("file                 length    peak dBFS   RMS dBFS")
 	for row in rows:
+		print(row)
+	print("
+Effects, metered as written (loud50: loudest 50 ms above 120 Hz, what Audio.LEVELS match):")
+	print(SoundMeter.header())
+	for row in meters:
 		print(row)
 	quit()
 
@@ -65,6 +103,7 @@ static func _midi(note: float) -> float:
 ## `release` seconds. With `wrap`, samples past the buffer's end land at its start (for loops).
 ## Waves: "sine", "tri", "warm" (sine with soft odd harmonics), "pad" (three detuned sines).
 func _tone(b: PackedFloat32Array, start: float, length: float, f0: float, f1: float, amp: float, wave := "sine", attack := 0.004, decay := 0.0, release := 0.01, wrap := false) -> void:
+	attack = maxf(attack, _attack_floor)
 	var i0 := int(start * RATE)
 	var n := int(length * RATE)
 	var size := b.size()
@@ -108,6 +147,7 @@ func _tone(b: PackedFloat32Array, start: float, length: float, f0: float, f1: fl
 ## Adds filtered noise. The low-pass cutoff glides from lp0 to lp1 Hz; hp (Hz, 0 for none) takes
 ## out the lows. Same envelope as _tone.
 func _noise(b: PackedFloat32Array, start: float, length: float, amp: float, lp0: float, lp1: float, hp := 0.0, attack := 0.002, decay := 0.0, release := 0.01, wrap := false) -> void:
+	attack = maxf(attack, _attack_floor)
 	var i0 := int(start * RATE)
 	var n := int(length * RATE)
 	var size := b.size()
@@ -324,6 +364,7 @@ static func _chunk(id: String, body: PackedByteArray) -> PackedByteArray:
 ## above 1 it holds f0 longer, below 1 it moves early), with optional vibrato in semitones.
 ## Waves as _voice: "sine", "tri", "reed", "string".
 func _sweep(b: PackedFloat32Array, start: float, length: float, f0: float, f1: float, amp: float, wave := "sine", attack := 0.005, decay := 0.0, release := 0.02, bend := 1.0, vib_hz := 0.0, vib_st := 0.0) -> void:
+	attack = maxf(attack, _attack_floor)
 	var i0 := int(start * RATE)
 	var n := int(length * RATE)
 	var size := b.size()
@@ -364,6 +405,7 @@ func _sweep(b: PackedFloat32Array, start: float, length: float, f0: float, f1: f
 ## Snow crunch: a crackle of tiny noise grains, about `density` a second, in the band hp to lp Hz.
 ## The crackle as a whole follows the usual envelope.
 func _crunch(b: PackedFloat32Array, start: float, length: float, amp: float, density: float, lp: float, hp: float, attack := 0.002, decay := 0.0, release := 0.02) -> void:
+	attack = maxf(attack, _attack_floor)
 	var i0 := int(start * RATE)
 	var n := int(length * RATE)
 	var size := b.size()
@@ -398,14 +440,16 @@ func _crunch(b: PackedFloat32Array, start: float, length: float, amp: float, den
 ## A kalimba note: a round sine with a quick high overtone and a thumb click.
 func _kalimba(b: PackedFloat32Array, start: float, freq: float, amp: float, length := 0.9) -> void:
 	_tone(b, start, length, freq, freq, amp, "sine", 0.002, 4.5, 0.05)
-	if freq * 5.95 < 10000.0:
-		_tone(b, start, 0.25, freq * 5.95, freq * 5.95, amp * 0.12, "sine", 0.001, 25.0, 0.03)
-	_noise(b, start, 0.012, amp * 0.25, 3000.0, 1500.0, 300.0, 0.0005, 150.0)
+	if freq * 5.95 < 6000.0:
+		_tone(b, start, 0.25, freq * 5.95, freq * 5.95, amp * 0.06, "sine", 0.001, 25.0, 0.03)
+	_noise(b, start, 0.012, amp * 0.18, 1800.0, 1000.0, 300.0, 0.0005, 150.0)
 
 
-## A penguin chick's peep: a short sine chirp that rises.
+## A penguin chick's peep: a short sine chirp that rises. Pitched down a quarter from what callers
+## ask (they were written for 1.5-2.8 kHz, right where ears are sharpest), with a softer start.
 func _peep(b: PackedFloat32Array, start: float, freq: float, amp: float, length := 0.07) -> void:
-	_sweep(b, start, length, freq, freq * 1.3, amp, "sine", 0.004, 12.0, 0.02, 0.6)
+	freq *= 0.75
+	_sweep(b, start, length, freq, freq * 1.3, amp, "sine", 0.008, 12.0, 0.02, 0.6)
 
 
 ## A grown penguin's honk: a reedy call with a fast throaty flutter.
@@ -416,8 +460,8 @@ func _honk(b: PackedFloat32Array, start: float, length: float, f0: float, f1: fl
 
 ## A mitten patting snow: soft, low and short.
 func _pat(b: PackedFloat32Array, start: float, amp: float) -> void:
-	_noise(b, start, 0.05, amp, 2200.0, 900.0, 250.0, 0.002, 60.0)
-	_tone(b, start, 0.05, 420.0, 300.0, amp * 0.4, "sine", 0.002, 55.0)
+	_noise(b, start, 0.05, amp, 1600.0, 700.0, 200.0, 0.004, 60.0)
+	_tone(b, start, 0.05, 420.0, 300.0, amp * 0.5, "sine", 0.004, 55.0)
 
 
 ## Squashes the loudest moments (peak scaled to 1, then a tanh curve with `drive`), so a sound
@@ -426,6 +470,94 @@ func _saturate(b: PackedFloat32Array, drive: float) -> void:
 	_normalize(b, 0.0)
 	for i in b.size():
 		b[i] = tanh(b[i] * drive)
+
+
+## The finishing chain every effect goes through: EQ, then the compressor (see the constants).
+func _soften(b: PackedFloat32Array) -> void:
+	_eq(b, "peak", PRESENCE_HZ, 0.8, PRESENCE_DB)
+	_eq(b, "shelf", SHELF_HZ, 0.7071, SHELF_DB)
+	_eq(b, "low", ROLL_OFF_HZ, 0.7071, 0.0)
+	_compress(b)
+
+
+## An RBJ biquad in place: "peak" (gain_db at f, width q), "shelf" (high shelf of gain_db above f)
+## or "low" (two-pole low-pass at f).
+func _eq(b: PackedFloat32Array, type: String, f: float, q: float, gain_db: float) -> void:
+	var w := TAU * f / RATE
+	var c := cos(w)
+	var alpha := sin(w) / (2.0 * q)
+	var a := pow(10.0, gain_db / 40.0)
+	var b0: float
+	var b1: float
+	var b2: float
+	var a0: float
+	var a1: float
+	var a2: float
+	match type:
+		"peak":
+			b0 = 1.0 + alpha * a
+			b1 = -2.0 * c
+			b2 = 1.0 - alpha * a
+			a0 = 1.0 + alpha / a
+			a1 = -2.0 * c
+			a2 = 1.0 - alpha / a
+		"shelf":
+			var k := 2.0 * sqrt(a) * alpha
+			b0 = a * ((a + 1.0) + (a - 1.0) * c + k)
+			b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * c)
+			b2 = a * ((a + 1.0) + (a - 1.0) * c - k)
+			a0 = (a + 1.0) - (a - 1.0) * c + k
+			a1 = 2.0 * ((a - 1.0) - (a + 1.0) * c)
+			a2 = (a + 1.0) - (a - 1.0) * c - k
+		_:
+			b0 = (1.0 - c) / 2.0
+			b1 = 1.0 - c
+			b2 = b0
+			a0 = 1.0 + alpha
+			a1 = -2.0 * c
+			a2 = 1.0 - alpha
+	var x1 := 0.0
+	var x2 := 0.0
+	var y1 := 0.0
+	var y2 := 0.0
+	for i in b.size():
+		var x := b[i]
+		var y := (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0
+		x2 = x1
+		x1 = x
+		y2 = y1
+		y1 = y
+		b[i] = y
+
+
+## A soft-knee compressor on the peak envelope, threshold relative to the file's own peak. It
+## reads COMP_LOOKAHEAD ahead, so the gain is already coming down when a transient arrives.
+func _compress(b: PackedFloat32Array) -> void:
+	var peak := 0.0
+	for s in b:
+		peak = maxf(peak, absf(s))
+	if peak <= 0.0:
+		return
+	var threshold := linear_to_db(peak) + COMP_THRESHOLD_DB
+	var ahead := int(COMP_LOOKAHEAD * RATE)
+	var attack := exp(-1.0 / (COMP_ATTACK * RATE))
+	var release := exp(-1.0 / (COMP_RELEASE * RATE))
+	var env := 0.0
+	var gains := PackedFloat32Array()
+	gains.resize(b.size())
+	for i in b.size():
+		var level := absf(b[mini(i + ahead, b.size() - 1)])
+		env = attack * env + (1.0 - attack) * level if level > env else release * env + (1.0 - release) * level
+		var over := linear_to_db(maxf(env, 1e-9)) - threshold
+		var cut := 0.0
+		if over > COMP_KNEE_DB * 0.5:
+			cut = over * (1.0 - 1.0 / COMP_RATIO)
+		elif over > -COMP_KNEE_DB * 0.5:
+			var into := over + COMP_KNEE_DB * 0.5
+			cut = (1.0 - 1.0 / COMP_RATIO) * into * into / (2.0 * COMP_KNEE_DB)
+		gains[i] = db_to_linear(-cut)
+	for i in b.size():
+		b[i] *= gains[i]
 
 
 # --- Interface --------------------------------------------------------------------------------
@@ -442,8 +574,8 @@ func _ui_move() -> PackedFloat32Array:
 func _ui_select() -> PackedFloat32Array:
 	var b := _buffer(0.2)
 	_pat(b, 0.0, 0.4)
-	_sweep(b, 0.0, 0.09, 1050.0, 1650.0, 0.5, "tri", 0.004, 10.0, 0.03, 0.6)
-	_tone(b, 0.06, 0.13, 2637.0, 2637.0, 0.15, "sine", 0.001, 30.0)  # E7
+	_sweep(b, 0.0, 0.09, 880.0, 1320.0, 0.5, "sine", 0.006, 10.0, 0.03, 0.6)
+	_tone(b, 0.06, 0.13, 1319.0, 1319.0, 0.12, "sine", 0.003, 30.0)  # E6
 	return b
 
 
@@ -451,15 +583,15 @@ func _ui_select() -> PackedFloat32Array:
 func _ui_back() -> PackedFloat32Array:
 	var b := _buffer(0.15)
 	_pat(b, 0.0, 0.4)
-	_sweep(b, 0.0, 0.11, 1400.0, 800.0, 0.5, "tri", 0.004, 8.0, 0.03, 1.4)
+	_sweep(b, 0.0, 0.11, 1150.0, 700.0, 0.5, "sine", 0.006, 8.0, 0.03, 1.4)
 	return b
 
 
-## An upgrade picked: a scoop of snow and three kalimba notes climbing (G5 C6 E6).
+## An upgrade picked: a scoop of snow and three kalimba notes climbing (G4 C5 E5).
 func _pick() -> PackedFloat32Array:
 	var b := _buffer(0.8)
-	_crunch(b, 0.0, 0.12, 1.0, 900.0, 4000.0, 600.0, 0.003, 18.0)
-	var notes := [79.0, 84.0, 88.0]
+	_crunch(b, 0.0, 0.12, 0.9, 900.0, 2800.0, 450.0, 0.004, 18.0)
+	var notes := [67.0, 72.0, 76.0]
 	for i in notes.size():
 		_kalimba(b, 0.04 + i * 0.06, _midi(notes[i]), 0.4 - i * 0.03, 0.7)
 	return b
@@ -468,19 +600,20 @@ func _pick() -> PackedFloat32Array:
 # --- Walls ------------------------------------------------------------------------------------
 
 
-## A crew starts digging: a shovel biting into snow.
+## A crew starts digging: a shovel scooping soft snow. Plays on every wall, so it's kept round and
+## low: a breathy puff of filtered noise (no crackle grains), a soft thud and a faint wooden tock.
 func _wall_start() -> PackedFloat32Array:
-	var b := _buffer(0.25)
-	_crunch(b, 0.0, 0.16, 1.3, 1400.0, 3500.0, 500.0, 0.002, 14.0)
-	_tone(b, 0.0, 0.12, 180.0, 100.0, 0.35, "sine", 0.002, 25.0)
-	_noise(b, 0.0, 0.1, 0.35, 1200.0, 500.0, 200.0, 0.004, 25.0)
+	var b := _buffer(0.22)
+	_noise(b, 0.0, 0.17, 0.55, 700.0, 280.0, 120.0, 0.008, 16.0)
+	_tone(b, 0.0, 0.17, 160.0, 105.0, 0.6, "sine", 0.006, 20.0)
+	_tone(b, 0.0, 0.08, 620.0, 560.0, 0.1, "sine", 0.005, 40.0)
 	return b
 
 
 ## Turn: the swish of a shovel swung round.
 func _turn() -> PackedFloat32Array:
 	var b := _buffer(0.09)
-	_noise(b, 0.0, 0.085, 0.7, 1500.0, 5000.0, 700.0, 0.03, 0.0, 0.045)
+	_noise(b, 0.0, 0.085, 0.7, 900.0, 2600.0, 350.0, 0.03, 0.0, 0.045)
 	return b
 
 
@@ -497,18 +630,19 @@ func _blocked() -> PackedFloat32Array:
 func _snap() -> PackedFloat32Array:
 	var b := _buffer(0.3)
 	_tone(b, 0.0, 0.18, 170.0, 70.0, 0.8, "sine", 0.001, 22.0)
-	_crunch(b, 0.0, 0.05, 1.0, 3000.0, 5000.0, 900.0, 0.001, 50.0)
-	_tone(b, 0.005, 0.25, 2093.0, 2093.0, 0.12, "sine", 0.001, 18.0)
-	_tone(b, 0.005, 0.2, 3136.0, 3136.0, 0.06, "sine", 0.001, 25.0)
+	_crunch(b, 0.0, 0.05, 0.8, 3000.0, 3000.0, 700.0, 0.003, 50.0)
+	_tone(b, 0.005, 0.25, 1047.0, 1047.0, 0.12, "sine", 0.003, 18.0)
+	_tone(b, 0.005, 0.2, 1568.0, 1568.0, 0.05, "sine", 0.003, 25.0)
 	return b
 
 
-## Space fills in: snow pours in, packs down with a flump, and two kalimba notes sparkle (E5 B5).
+## Space fills in: snow pours in as a smooth rising hush (no crackle grains), settles with a soft
+## flump, and two kalimba notes sparkle (E5 B5).
 func _capture() -> PackedFloat32Array:
 	var b := _buffer(0.8)
-	_crunch(b, 0.0, 0.55, 1.0, 2500.0, 6000.0, 700.0, 0.12, 0.0, 0.25)
-	_noise(b, 0.0, 0.5, 0.3, 400.0, 1800.0, 150.0, 0.15, 0.0, 0.3)
-	_tone(b, 0.38, 0.3, 110.0, 70.0, 0.5, "sine", 0.003, 12.0)
+	_noise(b, 0.0, 0.5, 0.5, 500.0, 1400.0, 150.0, 0.14, 0.0, 0.28)
+	_tone(b, 0.36, 0.3, 115.0, 70.0, 0.5, "sine", 0.006, 12.0)
+	_noise(b, 0.36, 0.14, 0.3, 450.0, 220.0, 90.0, 0.006, 22.0)
 	_kalimba(b, 0.42, _midi(76.0), 0.25, 0.35)
 	_kalimba(b, 0.47, _midi(83.0), 0.2, 0.3)
 	return b
@@ -518,12 +652,12 @@ func _capture() -> PackedFloat32Array:
 func _break() -> PackedFloat32Array:
 	var b := _buffer(0.7)
 	for i in 6:
-		_noise(b, i * 0.012 + rng.randf() * 0.008, 0.006, 0.4, 9000.0, 7000.0, 2000.0, 0.0003, 300.0)
-	_crunch(b, 0.01, 0.35, 1.8, 4000.0, 3000.0, 250.0, 0.001, 9.0)
+		_noise(b, i * 0.012 + rng.randf() * 0.008, 0.006, 0.3, 4500.0, 3500.0, 1200.0, 0.0003, 300.0)
+	_crunch(b, 0.01, 0.35, 1.5, 4000.0, 2400.0, 250.0, 0.003, 9.0)
 	_noise(b, 0.0, 0.3, 0.9, 1500.0, 500.0, 250.0, 0.002, 10.0, 0.05)
 	_tone(b, 0.0, 0.3, 140.0, 60.0, 0.3, "sine", 0.002, 10.0)
 	_honk(b, 0.12, 0.22, 520.0, 360.0, 0.45)
-	_saturate(b, 3.0)
+	_saturate(b, 1.5)
 	return b
 
 
@@ -543,7 +677,7 @@ func _lock() -> PackedFloat32Array:
 	_kalimba(b, 0.0, _midi(72.0), 0.55, 1.0)
 	_kalimba(b, 0.06, _midi(79.0), 0.4, 0.9)
 	_sweep(b, 0.02, 0.35, _midi(67.0), _midi(69.0), 0.12, "sine", 0.05, 3.0, 0.1, 1.0, 6.0, 0.3)
-	_tone(b, 0.05, 0.5, _midi(96.0), _midi(96.0), 0.04, "sine", 0.002, 8.0, 0.1)
+	_tone(b, 0.05, 0.5, _midi(84.0), _midi(84.0), 0.04, "sine", 0.004, 8.0, 0.1)
 	_reverb(b, 0.2, 0.7, 0.75, 0.4, false)
 	return b
 
@@ -551,8 +685,8 @@ func _lock() -> PackedFloat32Array:
 ## A snowball splits: a pop and two chicks peeping.
 func _split() -> PackedFloat32Array:
 	var b := _buffer(0.3)
-	_tone(b, 0.0, 0.04, 600.0, 200.0, 0.7, "sine", 0.001, 60.0)
-	_noise(b, 0.0, 0.015, 0.4, 3000.0, 1500.0, 300.0, 0.0005, 200.0)
+	_tone(b, 0.0, 0.04, 600.0, 200.0, 0.7, "sine", 0.003, 60.0)
+	_noise(b, 0.0, 0.015, 0.3, 2000.0, 1000.0, 300.0, 0.002, 200.0)
 	_peep(b, 0.05, 1500.0, 0.3)
 	_peep(b, 0.13, 1700.0, 0.26)
 	return b
@@ -564,12 +698,12 @@ func _split() -> PackedFloat32Array:
 ## Fish Bucket: a tin bucket clanks down, water splashes, and frost crackles over everything.
 func _freeze() -> PackedFloat32Array:
 	var b := _buffer(1.0)
-	var partials := [[410.0, 0.5, 9.0], [1130.0, 0.3, 12.0], [1870.0, 0.18, 16.0], [2650.0, 0.1, 20.0]]
+	var partials := [[410.0, 0.5, 9.0], [1130.0, 0.22, 12.0], [1870.0, 0.07, 18.0], [2650.0, 0.03, 26.0]]
 	for p in partials:
 		_tone(b, 0.0, 0.5, p[0], p[0] * 0.99, p[1], "sine", 0.001, p[2], 0.05)
 	_noise(b, 0.03, 0.3, 0.5, 4000.0, 1200.0, 500.0, 0.005, 9.0)
-	_crunch(b, 0.15, 0.8, 0.7, 600.0, 9000.0, 4000.0, 0.2, 0.0, 0.3)
-	_sweep(b, 0.15, 0.6, 3520.0, 2637.0, 0.08, "sine", 0.1, 2.0, 0.2)
+	_crunch(b, 0.15, 0.8, 0.35, 600.0, 3500.0, 1400.0, 0.2, 0.0, 0.3)
+	_sweep(b, 0.15, 0.6, 1760.0, 1319.0, 0.06, "sine", 0.1, 2.0, 0.2)
 	return b
 
 

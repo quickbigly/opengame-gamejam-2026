@@ -180,14 +180,18 @@ export async function P2(ctx) {
     // dev -Balance --tiers=newcomer gives the spread over many seeds. On the way, with tips on
     // (stages 1 and 2), measure the longest a ball sits under the tip box.
     let covered = 0, worstCover = 0, coverAt = "", near = 0, meterLooks = 0, meterHits = 0, meterAt = "";
+    // A ball lingering at the tip box (within 20 px, where the game itself looks) while the box
+    // stays put and solid: it should move or fade within about half a second.
+    let lingerFrom = 0, lingerBox = "", worstLinger = 0, lingerAt = "";
     const watch = n => {
         const box = n.effects?.tip_box;
         const inside = (m) => n.screen === "PLAYING" && box?.length >= 4 && n.board.balls.some(bl => {
           const [x, y] = h.cellCentre(n, bl.x, bl.y); return x >= box[0] - m && x <= box[0] + box[2] + m && y >= box[1] - m && y <= box[1] + box[3] + m; });
         // Hidden: under the box while it's solid (a box faded to let play show through doesn't hide it).
         const under = inside(0) && (box[4] ?? 0) < 0.5;
-        // Chances to cover a ball: one near either edge of the field, where the tip can sit.
-        if (box?.length >= 4 && n.screen === "PLAYING" && n.board.balls.some(bl => bl.y < 6 || bl.y > n.board.rows.length - 6)) near++;
+        // Chances to cover a ball: a ball on the canvas within 60 px of the tip box (the board is
+        // turned, so the box sits over a corner of the floe, not along a row of cells).
+        if (box?.length >= 4 && inside(60)) near++;
         if (n.screen === "PLAYING" && n.board.halves.length) {
           meterLooks++;
           // Each cell of each growing half as a box on the canvas (a half runs diagonally on
@@ -198,8 +202,10 @@ export async function P2(ctx) {
             return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
           };
           const walls = n.board.halves.flatMap(hf => {
+            // Whole cells: a growing half's rect starts or ends partway through one.
             const [x0, y0, w, hh] = hf.rect, cells = [];
-            for (let cy = y0; cy < y0 + hh; cy++) for (let cx = x0; cx < x0 + w; cx++) cells.push(box(cx, cy));
+            for (let cy = Math.floor(y0); cy < Math.ceil(y0 + hh); cy++)
+              for (let cx = Math.floor(x0); cx < Math.ceil(x0 + w); cx++) cells.push(box(cx, cy));
             return cells;
           });
           const overlap = (a, c) => a[0] < c[0] + c[2] && c[0] < a[0] + a[2] && a[1] < c[1] + c[3] && c[1] < a[1] + a[3];
@@ -207,19 +213,43 @@ export async function P2(ctx) {
         }
         if (under) { covered = covered || n.board.time; const span = n.board.time - covered; if (span > worstCover) { worstCover = span; coverAt = `stage ${n.stage}`; } }
         else covered = 0;
+        const close = inside(20) && (box[4] ?? 0) < 0.5, boxKey = close ? `${box[0]},${box[1]},${n.stage}` : "";
+        if (close && boxKey === lingerBox && n.board.time >= lingerFrom) {
+          const span = n.board.time - lingerFrom; if (span > worstLinger) { worstLinger = span; lingerAt = `stage ${n.stage}`; }
+        } else if (close) { lingerFrom = n.board.time; lingerBox = boxKey; }
+        else lingerBox = "";
       };
     const firstRun = await play(b.page, { stepped: true, chunk: 8, stop: n => n.stage >= 3, timeoutMs: 480000, seed: ctx.seed, onState: watch });
     s = firstRun;
     // Keep playing new runs (tips stay on until stage 2 is cleared) until the tip check has had
     // enough chances to measure.
-    for (let again = 1; again < 4 && near < 50 && s.screen === "OVER"; again++) {
-      await h.clickControl(b.page, s, "Play again");
+    for (let again = 1; again < 4 && near < 50; again++) {
+      if (s.screen === "OVER" && s.settings_values.tips) await h.clickControl(b.page, s, "Play again");
+      else {
+        // Clearing stage 2 switches the tips off: switch them back on from the pause menu and
+        // start the run over, so the tips come back.
+        if (s.screen === "OVER") { await h.clickControl(b.page, s, "Play again"); s = await toScreen(b.page, "INTRO"); }
+        if (s.screen === "INTRO") s = await beginStage(b.page);
+        if (s.screen === "PLAYING") { await h.press(b.page, "Escape"); s = await h.until(b.page, n => n.screen === "PAUSED", { what: "pause" }); }
+        if (s.screen !== "PAUSED") break;
+        if (!s.settings_values.tips) {
+          await h.clickControl(b.page, s, "Settings");
+          s = await h.until(b.page, n => n.settings, { what: "settings" });
+          await h.clickControl(b.page, s, { setting: "tips" });
+          await h.sleep(b.page, 150); s = await h.state(b.page);
+          await h.clickControl(b.page, s, "Back");
+          s = await h.until(b.page, n => n.screen === "PAUSED" && !n.settings, { what: "back to pause" });
+        }
+        await h.clickControl(b.page, s, "Restart run"); s = await h.state(b.page);
+        await h.clickControl(b.page, s, "Restart?");
+        await h.until(b.page, n => n.screen !== "PAUSED", { what: "restart" });
+      }
       s = await play(b.page, { stepped: true, chunk: 8, stop: n => n.stage >= 3 || near >= 50, timeoutMs: 300000, seed: ctx.seed + again, onState: watch });
     }
     // A ball crossing under a box that never moves stays about 0.9 s; the box should move within 0.4 s.
-    ctx.check("the tip box never hides a ball for more than 0.6 s", near >= 3 && worstCover <= 0.6,
-      near >= 3 ? `longest a ball sat under the tip: ${worstCover.toFixed(2)} s of play${coverAt ? ` (${coverAt})` : ""}; ${near} looks with a tip up and a ball near an edge of the field`
-        : `incomplete: only ${near} looks had a tip up and a ball near an edge`);
+    ctx.check("the tip box never hides a ball for more than 0.6 s", near >= 3 && worstCover <= 0.6 && worstLinger <= 0.8,
+      near >= 3 ? `longest a ball sat under the tip: ${worstCover.toFixed(2)} s of play${coverAt ? ` (${coverAt})` : ""}; longest at its edge with the box unmoved: ${worstLinger.toFixed(2)} s${lingerAt ? ` (${lingerAt})` : ""}; ${near} looks with a tip up and a ball within 60 px of it`
+        : `incomplete: only ${near} looks had a tip up and a ball within 60 px of it`);
     await h.shot(b.page, ctx.out, "P2-end");
     ctx.check("pen meters stay off growing walls", meterLooks >= 20 && meterHits === 0,
       meterLooks >= 20 ? `${meterHits} of ${meterLooks} looks with a wall growing had a meter on it${meterAt ? ` (first: ${meterAt})` : ""}` : `incomplete: only ${meterLooks} looks with a wall growing`);
@@ -295,7 +325,7 @@ export async function P4(ctx) {
     s = await h.state(p);
     const quitFocused = /Quit/.test(s.controls.find(c => c.focused)?.text ?? "");
     await h.press(p, "Enter"); await h.sleep(p, 150); s = await h.state(p);
-    const armed = s.screen === "PAUSED" && /Press again/.test(s.controls.find(c => c.focused)?.text ?? "");
+    const armed = s.screen === "PAUSED" && /^(Press again.*|Quit\?)$/.test(s.controls.find(c => c.focused)?.text ?? "");
     await h.press(p, "ArrowUp"); await h.sleep(p, 60);
     for (let i = 0; i < 3; i++) { await h.press(p, "ArrowUp"); await h.sleep(p, 60); }
     await h.press(p, "Enter"); await h.sleep(p, 150); s = await h.state(p);

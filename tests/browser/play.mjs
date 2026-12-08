@@ -110,19 +110,28 @@ export async function play(page, { keys = false, picks = "random", seed = 1, sto
 
 /** Stepped clock only: makes a ball break a wall on purpose, by starting one just ahead of it.
  * Returns the state after the life is lost, with `warned` set when the wall showed its danger
- * outline first, or null if eight tries didn't manage it. */
+ * outline first, or null if sixteen tries didn't manage it. */
 export async function breakWall(page, { aheads = [1.5, 2.5, 1, 3] } = {}) {
   let warned = false;
   let s = await h.state(page);
+  // Lives are counted once the walls already building have finished: a ball can still break
+  // what's left of an earlier wall, and that hit isn't one of ours.
+  for (let i = 0; i < 60 && s.board.walls_building > 0 && s.board.state === "PLAYING"; i++) { await h.step(page, 10); s = await h.state(page); }
   const lives = s.board.lives;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    for (let i = 0; i < 60 && s.board.walls_building > 0 && s.board.state === "PLAYING"; i++) { await h.step(page, 10); s = await h.state(page); }
+  for (let attempt = 0; attempt < 16; attempt++) {
+    // A wall of ours still building can be hit late: wait for it one step at a time.
+    for (let i = 0; i < 600 && s.board.walls_building > 0 && s.board.state === "PLAYING"; i++) {
+      await h.step(page, 1); s = await h.state(page);
+      if (s.board.lives < lives) return { ...s, warned };
+      if (s.effects.danger > 0) warned = true;
+    }
     if (s.board.state !== "PLAYING") return null;
     const balls = s.board.balls.filter(b => !b.locked);
     const ball = balls[attempt % balls.length];
     const ahead = aheads[Math.floor(attempt / balls.length) % aheads.length];
     const cx = Math.floor(ball.x + Math.sign(ball.vx) * ahead), cy = Math.floor(ball.y + Math.sign(ball.vy) * ahead);
-    if (s.board.rows[cy]?.[cx] !== ".") { await h.step(page, 6); s = await h.state(page); continue; }
+    // Not open ice there (the ball is heading for the shore or a wall): wait for it to turn.
+    if (s.board.rows[cy]?.[cx] !== ".") { await h.step(page, 24); s = await h.state(page); continue; }
     await h.clickCell(page, s, cx, cy);
     warned = false;
     for (let i = 0; i < 120; i++) {

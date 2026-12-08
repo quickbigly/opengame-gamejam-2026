@@ -20,7 +20,7 @@ const DEFAULT := {
 	"pool_ripple": Color("e6f8ff", 0.55),
 	"filled": Color("eef5fa"),
 	"filled_rim": Color("6f97b5"),
-	"pen_locked": Color("8fdcb4"),
+	"pen_locked": Color("5fc48e"),
 	"half_a": Color("2a74cc"),
 	"half_b": Color("e5761a"),
 	"stripe": Color("ffffff", 0.35),

@@ -25,7 +25,11 @@ func test_moves_in_open_space() -> void:
 	var grid := Grid.new()
 	var ball := Ball.new(Vector2(20.5, 15.5), Vector2(10, 0))
 	ball.step(grid, 0.5)
-	check_near(ball.position, Vector2(25.5, 15.5), "position after half a second")
+	# A penguin (Basic) gathers speed as it slides: pace 1.1 after half a second, in one step.
+	check_near(ball.position, Vector2(20.5 + 5.0 * (1.0 + Ball.SLIDE_GAIN * 0.5), 15.5), "position after half a second")
+	var puffin := Ball.of_kind(Ball.Kind.SWIFT, Vector2(20.5, 15.5), Vector2(1, 0), 10.0)
+	puffin.step(grid, 0.5)
+	check_near(puffin.position, Vector2(28.0, 15.5), "a puffin keeps one speed")
 
 
 func test_bounces_off_the_border() -> void:

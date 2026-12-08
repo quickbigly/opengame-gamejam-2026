@@ -101,6 +101,9 @@ var _last_refusal := -10.0
 var _ripples := PackedVector2Array()
 ## Where the HUD drew the mark showing which way the next wall grows (for the test state).
 var _direction_mark := Rect2()
+var _hud_layer: Node2D
+## What the HUD layer last drew (see _hud_key).
+var _hud_drawn := ""
 ## The camera as plain math: how the 3D board maps to the canvas, and back for picking.
 var iso: IsoProjection
 ## The 3D board (iso_board.gd): draws the floor, cells, walls and creatures under this node.
@@ -127,6 +130,11 @@ func _ready() -> void:
 	_iso_board = preload("res://scenes/game/iso_board.gd").new()
 	_iso_board.field = self
 	add_child(_iso_board)
+	# The HUD (all but the experience bar) on its own canvas item, drawn again only when what
+	# it shows changes: text with outlines and slabs cost the web build a few ms a frame.
+	_hud_layer = Node2D.new()
+	_hud_layer.draw.connect(_draw_hud_layer)
+	add_child(_hud_layer)
 
 
 func show_board(new_board: Board, new_run: Run) -> void:
@@ -198,14 +206,16 @@ func _process(delta: float) -> void:
 	_pan_with_keys(delta)
 	hover_cell = _cell_at(_mouse())
 	queue_redraw()
+	var hud := _hud_key()
+	if hud != _hud_drawn:
+		_hud_drawn = hud
+		_hud_layer.queue_redraw()
 	_iso_board.sync()
 
 
-## What the 3D board's cells show; it rebuilds them when this changes. Sweeps and lock pulses
-## animate, so while either runs it rebuilds every frame.
+## What the 3D board's cells show at rest; it rebuilds them when this changes. (It animates
+## sweeps, lock pulses and snaps over that on its own.)
 func _cells_signature() -> String:
-	if not _sweep.is_empty() or not _pulses.is_empty():
-		return "animating %f" % _now
 	if board == null:
 		return "none %s" % get_viewport_rect().size
 	return "%d %d %d %s %s %s %s" % [board.get_instance_id(), board.grid.open_count(), board.locked_count(),
@@ -239,7 +249,7 @@ func _on_event(event: Dictionary) -> void:
 		"wall_started":
 			_wall_origins[event["wall_id"]] = event["cell"]
 			Audio.play("wall_start")
-			_ring(_cell_center(event["cell"]), 4.0, 26.0, 0.25, Palette.c("text"))
+			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 4.0, 26.0, 0.25, Palette.c("text"))
 		"half_completed":
 			_snaps.append({"cells": _cells_bounds(event["cells"]), "t0": _now})
 			Audio.play("snap", _rng.randf_range(0.97, 1.05))
@@ -250,7 +260,7 @@ func _on_event(event: Dictionary) -> void:
 		"half_broken":
 			var rect := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT)
 			if not event["spared"] and not event["costs_life"]:
-				_shards(rect)  # another half of a wall that already cost a life this step
+				_shards(event["rect"])  # another half of a wall that already cost a life this step
 			elif event["spared"]:
 				_flash = maxf(_flash, 0.4)
 				Audio.play("break", 1.3, -6.0)
@@ -261,10 +271,10 @@ func _on_event(event: Dictionary) -> void:
 				_hit_stop = HIT_STOP
 				Audio.play("break")
 				_float("-1 mitten", rect.get_center(), Palette.c("bad"), 20)
-				_shards(rect)
+				_shards(event["rect"])
 		"half_shielded":
 			var at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
-			_ring(at, 6.0, 40.0, 0.35, Palette.c("text"))
+			_floor_ring((event["rect"] as Rect2).get_center(), 6.0, 40.0, 0.35, Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
 			Audio.play("shield")
 			_float("Packed snow!", at, Palette.c("text"), 16)
 		"pen_locked":
@@ -272,18 +282,17 @@ func _on_event(event: Dictionary) -> void:
 			var step: int = LOCK_STEPS[mini(_locks_this_stage, LOCK_STEPS.size() - 1)]
 			_locks_this_stage += 1
 			Audio.play("lock", pow(2.0, step / 12.0))
-			_ring(_cell_center(event["cell"]), 8.0, 70.0, 0.7, Palette.c("good"))
+			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, 70.0, 0.7, Palette.c("good"))
 		"ball_split":
 			Audio.play("split")
-			_ring(_to_screen(event["position"]), 4.0, 36.0, 0.35, Palette.c("ball"))
+			_floor_ring(event["position"], 4.0, 36.0, 0.35, Palette.c("ball"))
 		"active_used":
-			var at := _to_screen(event["at"])
 			if event["id"] == "freeze":
 				Audio.play("freeze")
-				_ring(at, 10.0, 260.0, 0.7, Palette.c("frozen"), 4.0)
+				_floor_ring(event["at"], 10.0, 260.0, 0.7, Palette.c("frozen"), 4.0)
 			else:
 				Audio.play("repel")
-				_ring(at, 10.0, 320.0, 0.6, Palette.c("text"), 4.0)
+				_floor_ring(event["at"], 10.0, 320.0, 0.6, Palette.c("text"), 4.0)
 		"cleared":
 			Audio.play("clear")
 			for pen in board.pens:
@@ -410,7 +419,7 @@ func _try_wall(cell: Vector2i, cross: bool) -> void:
 		return
 	if board.grid.in_bounds(cell) and board.state == Board.State.PLAYING:
 		Audio.play("blocked")
-		_ring(_cell_center(cell), 4.0, 18.0, 0.25, Palette.c("bad"))
+		_floor_ring(Vector2(cell) + Vector2(0.5, 0.5), 4.0, 18.0, 0.25, Palette.c("bad"))
 		# Say why, at most twice a second: a refused click otherwise does nothing a player can read.
 		var why: String = {"busy": "Wall still building", "ball": "A penguin is in the way", "wall": "A wall is in the way",
 			"pool": "Too slushy: start on solid ice"}.get(blocker, "")
@@ -436,6 +445,15 @@ func _ring(at: Vector2, r0: float, r1: float, life: float, color: Color, width :
 	_rings.append({"at": at, "r0": r0, "r1": r1, "t0": _now, "life": life, "color": color, "width": width})
 
 
+## A ring that spreads across the ice (an ellipse as drawn) from `cells`, raised to `height`.
+## Radii are in canvas pixels at the zoom it starts at, as for _ring.
+func _floor_ring(cells: Vector2, r0: float, r1: float, life: float, color: Color, width := 2.0, height := 0.0) -> void:
+	if _reduced():
+		return
+	_rings.append({"cells": cells, "height": height, "r0": r0 / iso.scale, "r1": r1 / iso.scale, "t0": _now,
+		"life": life, "color": color, "width": width})
+
+
 func _burst(at: Vector2, color: Color, count: int, speed: float) -> void:
 	if _reduced():
 		return
@@ -445,15 +463,11 @@ func _burst(at: Vector2, color: Color, count: int, speed: float) -> void:
 		_particles.append({"pos": at, "vel": velocity, "t0": _now, "life": _rng.randf_range(0.4, 0.8), "color": color, "size": _rng.randf_range(2.0, 4.0)})
 
 
-## Bits of a broken half flying apart.
+## Bits of a broken half (`rect`, in cells) flying apart: 3D chunks on the board.
 func _shards(rect: Rect2) -> void:
 	if _reduced():
 		return
-	var color := Palette.c("bad")
-	for i in 14:
-		var at := rect.position + Vector2(_rng.randf() * rect.size.x, _rng.randf() * rect.size.y)
-		var velocity := (at - rect.get_center()).normalized() * _rng.randf_range(60.0, 220.0) + Vector2(_rng.randf_range(-40, 40), _rng.randf_range(-40, 40))
-		_particles.append({"pos": at, "vel": velocity, "t0": _now, "life": _rng.randf_range(0.35, 0.7), "color": color, "size": _rng.randf_range(3.0, 6.0)})
+	_iso_board.shatter(rect, _rng)
 
 
 func _float(text: String, at: Vector2, color: Color, size: int) -> void:
@@ -522,10 +536,11 @@ func _rect_to_screen(rect: Rect2, height := 0.0) -> Rect2:
 func _draw_cells_rect(rect: Rect2, color: Color, width := -1.0, height := 0.0) -> void:
 	var points := iso.rect_polygon(rect, height)
 	if width < 0.0:
-		draw_colored_polygon(points, color)
+		# A quad as a primitive, batched (a polygon gets its own GPU buffer: see _draw_strip).
+		draw_primitive(points, PackedColorArray([color, color, color, color]), PackedVector2Array())
 	else:
 		points.append(points[0])
-		draw_polyline(points, color, width)
+		_draw_strip(points, color, width)
 
 
 ## The rect a list of cells covers, in cells.
@@ -570,7 +585,7 @@ func _draw() -> void:
 	if run:
 		if not TestHooks.planted("no_meter") and not menu_open:
 			_draw_pen_meters()
-		_draw_hud()
+		_draw_xp_bar()
 	if not menu_open:
 		_draw_floaters()
 		_draw_tip()
@@ -594,7 +609,15 @@ func _draw_ripples() -> void:
 		for i in 7:
 			var t := i / 6.0
 			points.append(_to_screen(cell + Vector2(0.15 + 0.7 * t + shift, 0.5 + 0.1 * sin(t * TAU))))
-		draw_polyline(points, color, 1.5, true)
+		_draw_strip(points, color, 1.5)
+
+
+## A line through `points` as separate segments. Godot's web renderer turns a wide or
+## antialiased polyline into a polygon with its own GPU buffer, made and freed on every redraw (at
+## stage 12 that halved the frame rate); plain segments are batched with the rest of the frame.
+func _draw_strip(points: PackedVector2Array, color: Color, width: float) -> void:
+	for i in points.size() - 1:
+		draw_line(points[i], points[i + 1], color, width)
 
 
 ## The wall a click would build. Its path shows only when the click would work, so a coloured
@@ -643,13 +666,13 @@ func _shows_direction() -> bool:
 
 ## A small bar the way the next wall will grow: along the grid axis the wall will follow, as
 ## drawn on screen.
-func _draw_direction_icon(centre: Vector2, color: Color) -> void:
+func _draw_direction_icon(centre: Vector2, color: Color, ci: CanvasItem = self) -> void:
 	var along := iso.axis(vertical)
 	var long := along * 9.0
 	var short := along.orthogonal() * 3.0
-	draw_line(centre - long, centre + long, color, 3.0)
-	draw_line(centre - long - short, centre - long + short, color, 2.0)
-	draw_line(centre + long - short, centre + long + short, color, 2.0)
+	ci.draw_line(centre - long, centre + long, color, 3.0)
+	ci.draw_line(centre - long - short, centre - long + short, color, 2.0)
+	ci.draw_line(centre + long - short, centre + long + short, color, 2.0)
 
 
 func _half_color(half: WallHalf) -> Color:
@@ -701,11 +724,12 @@ func _draw_balls() -> void:
 		var r := ball.radius * iso.scale
 		var floor_at := _to_screen(ball.position)
 		match ball.kind:
-			Ball.Kind.SWIFT:
-				# The way it's going, as drawn (the floor is turned and foreshortened).
+			Ball.Kind.SWIFT when not ball.is_airborne():
+				# The way it's going, as drawn (the floor is turned and foreshortened). No snow is
+				# kicked up while it's in the air, which shows the hop from above too.
 				var heading := (_to_screen(ball.position + ball.velocity.normalized()) - floor_at).normalized()
 				for i in 3:
-					draw_circle(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22), true, -1.0, true)
+					draw_circle(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22))
 			Ball.Kind.BIG:
 				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
 		if frozen:
@@ -719,10 +743,10 @@ func _draw_floor_ring(centre: Vector2, radius: float, color: Color, dashed: bool
 		var angle := TAU * i / 32.0
 		points.append(_to_screen(centre + Vector2(cos(angle), sin(angle)) * radius))
 	if not dashed:
-		draw_polyline(points, color, 2.0, true)
+		_draw_strip(points, color, 2.0)
 		return
 	for i in range(0, 32, 2):
-		draw_line(points[i], points[i + 1], color, 2.0, true)
+		draw_line(points[i], points[i + 1], color, 2.0)
 
 
 func _draw_rings_and_particles() -> void:
@@ -730,7 +754,15 @@ func _draw_rings_and_particles() -> void:
 		var k: float = (_now - ring["t0"]) / ring["life"]
 		var eased := 1.0 - pow(1.0 - k, 3.0)
 		var radius: float = lerpf(ring["r0"], ring["r1"], eased)
-		draw_arc(ring["at"], radius, 0.0, TAU, 48, Color(ring["color"], 0.8 * (1.0 - k)), ring["width"], true)
+		var color := Color(ring["color"], 0.8 * (1.0 - k))
+		var points := PackedVector2Array()
+		for i in 49:
+			var angle := TAU * i / 48.0
+			if ring.has("cells"):
+				points.append(_to_screen(ring["cells"] + Vector2(cos(angle), sin(angle)) * radius, ring["height"]))
+			else:
+				points.append(ring["at"] + Vector2(cos(angle), sin(angle)) * radius)
+		_draw_strip(points, color, ring["width"])
 	for p in _particles:
 		var k: float = (_now - p["t0"]) / p["life"]
 		var size: float = p["size"] * (1.0 - k * 0.5)
@@ -767,7 +799,9 @@ func _draw_pen_meters() -> void:
 
 
 ## Puts each pen's meter at the open cell nearest its centre that has room around it (5 by 3
-## cells) and isn't on any growing wall's path. Worked out again only when walls start or set.
+## cells) and isn't on any growing wall's path, on the floor or as drawn: the chip is a flat
+## rectangle on the canvas, so it is checked against each path cell's raised box there too.
+## Worked out again only when walls start or set, or the camera moves.
 func _place_meters() -> void:
 	var paths: Array[Rect2] = []
 	var key := "%d %d %d" % [board.get_instance_id(), board.grid.open_count(), board.pens.size()]
@@ -782,25 +816,74 @@ func _place_meters() -> void:
 	_meter_at.clear()
 	if TestHooks.planted("meter_at_centre"):
 		return
+	# The floor maps to the canvas affinely, so a cell's box there is one box moved along.
+	var origin := _to_screen(Vector2.ZERO)
+	var step_x := _to_screen(Vector2.RIGHT) - origin
+	var step_y := _to_screen(Vector2.DOWN) - origin
+	var block := _rect_to_screen(Rect2(0, 0, 1, 1), IsoProjection.BLOCK_HEIGHT)
+	# Each path as drawn: the whole path's box on the canvas, then each cell's (a wall block's
+	# bounding box), so a chip far from a path skips its cells.
+	var drawn: Array = []
+	for path in paths:
+		var cells: Array[Rect2] = []
+		for y in range(floori(path.position.y), ceili(path.end.y)):
+			for x in range(floori(path.position.x), ceili(path.end.x)):
+				cells.append(Rect2(block.position + step_x * x + step_y * y, block.size))
+		drawn.append([_rect_to_screen(path, IsoProjection.BLOCK_HEIGHT), cells])
 	var labels := board.regions.labels
 	var w := board.grid.width
+	var centre := func(index: int) -> Vector2:
+		return origin + step_x * (index % w + 0.5) + step_y * (index / w + 0.5)
 	for pen in board.pens:
-		var best := Vector2i(-1, -1)
-		var best_distance := INF
-		for index in labels.size():
-			if labels[index] != pen.region:
-				continue
-			var cell := Vector2i(index % w, index / w)
-			var distance := (Vector2(cell) + Vector2(0.5, 0.5)).distance_squared_to(pen.centroid)
-			if distance >= best_distance or not _meter_fits(cell, pen.region, paths):
-				continue
-			best = cell
-			best_distance = distance
-		if best.x >= 0:
-			_meter_at[pen.region] = _cell_center(best)
+		# The pen's cells in rings around its centre, nearest first; the first that fits wins.
+		var rings := _rings_around(pen.centroid, pen.region)
+		for ring in rings:
+			for index in ring:
+				if _meter_fits(Vector2i(index % w, index / w), pen.region, paths, drawn):
+					_meter_at[pen.region] = centre.call(index)
+					break
+			if _meter_at.has(pen.region):
+				break
+		if _meter_at.has(pen.region):
+			continue
+		# A pen too narrow for the room around it (often one a wall is cutting through): any
+		# of its cells where the chip stays clear of the walls as drawn, or failing that the
+		# nearest cell beside the pen where it does.
+		for around in [rings, _rings_around(pen.centroid, -1)]:
+			for ring in around:
+				for index in ring:
+					var at: Vector2 = centre.call(index)
+					if not _meter_on_walls(at, drawn):
+						_meter_at[pen.region] = at
+						break
+				if _meter_at.has(pen.region):
+					break
+			if _meter_at.has(pen.region):
+				break
 
 
-func _meter_fits(cell: Vector2i, region: int, paths: Array[Rect2]) -> bool:
+## The grid's cells in `region` (every cell for -1) by their distance from `point`, in rings a
+## cell wide: rings[d] holds the indices between d and d + 1 cells away.
+func _rings_around(point: Vector2, region: int) -> Array[PackedInt32Array]:
+	var labels := board.regions.labels
+	var w := board.grid.width
+	var rings: Array[PackedInt32Array] = []
+	for index in labels.size():
+		if region >= 0 and labels[index] != region:
+			continue
+		var d := int(Vector2(index % w + 0.5, index / w + 0.5).distance_to(point))
+		while rings.size() <= d:
+			rings.append(PackedInt32Array())
+		rings[d].append(index)
+	return rings
+
+
+## The canvas rect a meter at `at` covers: its chip, bar and padlock (as _meter_state reports).
+static func _meter_rect(at: Vector2) -> Rect2:
+	return Rect2(at + Vector2(-42, -30), Vector2(84, 44))
+
+
+func _meter_fits(cell: Vector2i, region: int, paths: Array[Rect2], drawn: Array) -> bool:
 	var box := Rect2(Vector2(cell - Vector2i(2, 1)), Vector2(5, 3))
 	for path in paths:
 		if path.intersects(box):
@@ -809,7 +892,19 @@ func _meter_fits(cell: Vector2i, region: int, paths: Array[Rect2]) -> bool:
 		for x in range(cell.x - 2, cell.x + 3):
 			if board.regions.region_at(Vector2i(x, y)) != region:
 				return false
-	return true
+	return not _meter_on_walls(_cell_center(cell), drawn)
+
+
+## Whether a meter at `at` would cover any of the paths `drawn` (as _place_meters makes them).
+func _meter_on_walls(at: Vector2, drawn: Array) -> bool:
+	var chip := _meter_rect(at)
+	for path in drawn:
+		if not chip.intersects(path[0]):
+			continue
+		for rect: Rect2 in path[1]:
+			if chip.intersects(rect):
+				return true
+	return false
 
 
 ## A small padlock, the mark of a locked pen.
@@ -824,13 +919,8 @@ func _draw_lock_icon(centre: Vector2, color: Color) -> void:
 const HUD_MARGIN := 24.0
 
 
-func _draw_hud() -> void:
-	var view := get_viewport_rect().size
-	var c_text := Palette.c("text")
-	var c_dim := Palette.c("text_dim")
-	var heading := UiStyle.heading()
-
-	# Experience: full and pulsing while upgrades wait.
+## Experience: full and pulsing while upgrades wait. Drawn with the field each frame (it pulses).
+func _draw_xp_bar() -> void:
 	var bar := _xp_bar_rect()
 	var c_xp := Palette.c("xp")
 	draw_rect(bar, Color(Palette.c("ink"), 0.5))
@@ -838,18 +928,42 @@ func _draw_hud() -> void:
 	var glow := 1.0 if run.pending_levels == 0 or _reduced() else 0.7 + 0.3 * sin(_now * 6.0)
 	draw_rect(Rect2(bar.position, Vector2(bar.size.x * fill, bar.size.y)), Color(c_xp, glow))
 
+
+## Everything the HUD layer draws depends on: when this changes, it draws again.
+func _hud_key() -> String:
+	if board == null or run == null:
+		return ""
+	return "%s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %s" % [get_viewport_rect().size, board.lives, run.max_lives(),
+		board.shield_hits, board.close_calls, board.locked_count(), board.balls.size(), run.stage, run.score,
+		menu_open, Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
+		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage()]
+
+
+func _draw_hud_layer() -> void:
+	if board == null or run == null:
+		_direction_mark = Rect2()
+		return
+	_draw_hud(_hud_layer)
+
+
+func _draw_hud(ci: CanvasItem) -> void:
+	var view := get_viewport_rect().size
+	var c_text := Palette.c("text")
+	var c_dim := Palette.c("text_dim")
+	var heading := UiStyle.heading()
+
 	# Mittens, then any guards the walls have this stage (Packed Snow, Thin Ice).
 	var pips := maxi(run.max_lives(), board.lives)
 	var x := HUD_MARGIN
 	for i in pips:
-		UiStyle.draw_mitten(self, Vector2(x, 16), i < board.lives, 26.0)
+		UiStyle.draw_mitten(ci, Vector2(x, 16), i < board.lives, 26.0)
 		x += 27.0
 	x += 10.0
 	for guard in [[board.shield_hits, "Packed snow"], [board.close_calls, "Thin ice"]]:
 		if guard[0] <= 0:
 			continue
 		var text := "%s ×%d" % [guard[1], guard[0]]
-		UiStyle.draw_caps(self, Vector2(x, 34), text, c_dim)
+		UiStyle.draw_caps(ci, Vector2(x, 34), text, c_dim)
 		x += UiStyle.caps().get_string_size(text.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 16.0
 
 	# Huddled: a padlock and the count, green once everyone's in.
@@ -859,24 +973,24 @@ func _draw_hud() -> void:
 	var count_width := heading.get_string_size(count, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
 	var left := view.x * 0.5 - (count_width + 26.0) * 0.5
 	var lock := Sprites.icon("lock", 20.0, Palette.c("good") if all_in else c_dim)
-	draw_texture(lock, Vector2(left, 20))
-	UiStyle.draw_text(self, Vector2(left + 26.0, 39), count, heading, 24, Palette.c("good") if all_in else c_text)
+	ci.draw_texture(lock, Vector2(left, 20))
+	UiStyle.draw_text(ci, Vector2(left + 26.0, 39), count, heading, 24, Palette.c("good") if all_in else c_text)
 
 	# Score, with the stage over it.
 	var right := view.x - HUD_MARGIN
 	var endless := run.is_endless_stage()
 	var stage := "Endless %d" % (run.stage - run.stage_count()) if endless else "Stage %d / %d" % [run.stage, run.stage_count()]
-	UiStyle.draw_caps(self, Vector2(right - 300.0, 20), stage, c_dim, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	UiStyle.draw_text(self, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	UiStyle.draw_caps(ci, Vector2(right - 300.0, 20), stage, c_dim, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	UiStyle.draw_text(ci, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
 
 	if not menu_open:
-		_draw_controls()
-		_draw_active()
+		_draw_controls(ci)
+		_draw_active(ci)
 
 
 ## Bottom left: each control as its keys and a word, built up from the bottom. With the
 ## controls hidden (Settings, or H), only the mark showing which way the next wall grows stays.
-func _draw_controls() -> void:
+func _draw_controls(ci: CanvasItem) -> void:
 	var view := get_viewport_rect().size
 	var bottom := view.y - HUD_MARGIN
 	_direction_mark = Rect2()
@@ -884,7 +998,7 @@ func _draw_controls() -> void:
 		if _shows_direction():
 			var centre := Vector2(HUD_MARGIN + 14.0, bottom - 10.0)
 			_direction_mark = Rect2(centre - Vector2(14, 14), Vector2(28, 28))
-			_draw_direction_icon(centre, Palette.c("text"))
+			_draw_direction_icon(centre, Palette.c("text"), ci)
 		return
 	var lines := [[["Click"], "build"], [["Space"], "turn"]]
 	if board.crossbeam:
@@ -895,19 +1009,19 @@ func _draw_controls() -> void:
 	var y := bottom - lines.size() * 28.0
 	for line in lines:
 		var at := Vector2(HUD_MARGIN, y)
-		var keys_width := UiStyle.draw_keys(self, at, line[0])
-		UiStyle.draw_text(self, at + Vector2(keys_width + 8.0, 16.0), line[1], _font, 14, Palette.c("text_dim"))
+		var keys_width := UiStyle.draw_keys(ci, at, line[0])
+		UiStyle.draw_text(ci, at + Vector2(keys_width + 8.0, 16.0), line[1], _font, 14, Palette.c("text_dim"))
 		if line[0][0] == "Space" and _shows_direction():
 			# Which way the next wall grows, always in view.
 			var word_width := _font.get_string_size(line[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 			var centre := at + Vector2(keys_width + word_width + 30.0, 10.0)
 			_direction_mark = Rect2(centre - Vector2(14, 14), Vector2(28, 28))
-			_draw_direction_icon(centre, Palette.c("text"))
+			_draw_direction_icon(centre, Palette.c("text"), ci)
 		y += 28.0
 
 
 ## Bottom right: the active ability, its charge as pips and its key, all green when ready.
-func _draw_active() -> void:
+func _draw_active(ci: CanvasItem) -> void:
 	if board.active == "":
 		return
 	var view := get_viewport_rect().size
@@ -916,13 +1030,13 @@ func _draw_active() -> void:
 	var right := view.x - HUD_MARGIN
 	var bottom := view.y - HUD_MARGIN
 	var key_width := UiStyle.key_width("Q", 14)
-	UiStyle.draw_key(self, Vector2(right - key_width, bottom - 26.0), "Q", 1.0, Palette.c("good") if ready else Color.TRANSPARENT, 14)
+	UiStyle.draw_key(ci, Vector2(right - key_width, bottom - 26.0), "Q", 1.0, Palette.c("good") if ready else Color.TRANSPARENT, 14)
 	var segments := maxi(1, board.active_cost)
 	var pip := Vector2(14, 9)
 	var pips_width := segments * (pip.x + 4.0) - 4.0
-	UiStyle.draw_pips(self, Vector2(right - key_width - 12.0 - pips_width, bottom - 17.0), board.active_charge, segments, accent, pip)
+	UiStyle.draw_pips(ci, Vector2(right - key_width - 12.0 - pips_width, bottom - 17.0), board.active_charge, segments, accent, pip)
 	var active_name: String = Upgrades.find(board.active)["name"]
-	UiStyle.draw_caps(self, Vector2(right - 300.0, bottom - 36.0), active_name, Palette.c("good") if ready else Palette.c("text_dim"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	UiStyle.draw_caps(ci, Vector2(right - 300.0, bottom - 36.0), active_name, Palette.c("good") if ready else Palette.c("text_dim"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
 
 
 func _draw_floaters() -> void:
@@ -1009,7 +1123,7 @@ func _draw_tip() -> void:
 ## Effects now on screen, for the test state (reduced-motion checks).
 func effects_state() -> Dictionary:
 	return {"offset": [snappedf(position.x, 0.01), snappedf(position.y, 0.01)], "shake": snappedf(_shake, 0.01),
-		"flash": snappedf(_flash, 0.01), "particles": _particles.size(), "rings": _rings.size(),
+		"flash": snappedf(_flash, 0.01), "particles": _particles.size() + _iso_board.shard_count(), "rings": _rings.size(),
 		"sweeping": _sweep.size(), "tip_box": _tip_rect_state(), "preview": _preview_mode,
 		"danger": _danger_count, "meters": _meter_state(),
 		"direction_mark": [roundi(_direction_mark.position.x), roundi(_direction_mark.position.y), roundi(_direction_mark.size.x), roundi(_direction_mark.size.y)]}
@@ -1020,9 +1134,10 @@ func _meter_state() -> Array:
 	var found: Array = []
 	if board == null or run == null:
 		return found
+	_place_meters()  # up to date with this step, not the last frame drawn
 	for pen in board.pens:
-		var at: Vector2 = _meter_at.get(pen.region, _to_screen(pen.centroid))
-		found.append([roundi(at.x - 42), roundi(at.y - 30), 84, 44])
+		var chip := _meter_rect(_meter_at.get(pen.region, _to_screen(pen.centroid)))
+		found.append([roundi(chip.position.x), roundi(chip.position.y), roundi(chip.size.x), roundi(chip.size.y)])
 	return found
 
 

@@ -207,6 +207,13 @@ func open_count() -> int:
 	return _open_count
 
 
+## The raw layers by index_of(), for code that walks every cell often (the 3D board): cells
+## (OPEN or FILLED), fixed (FILLED where filled from the start), water and pool (1 where set).
+## Read only: they share storage with the grid until it changes.
+func layers() -> Array[PackedByteArray]:
+	return [_cells, _fixed, _water, _pool]
+
+
 func filled_fraction() -> float:
 	return 1.0 - float(_open_count) / float(playable_area)
 

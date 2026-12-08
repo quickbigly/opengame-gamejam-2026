@@ -14,13 +14,26 @@ const SOUNDS := [
 	"victory", "pick",
 ]
 ## Playback level per effect, in dB. The files peak at -3 dBFS (interface at -6). Set by meter:
-## each effect plays as loud (loudest 50 ms, above 120 Hz) as the one it replaced did.
+## after the softening pass (make_sounds.gd's _soften), each effect plays as loud (loudest 50 ms,
+## above 120 Hz) as it did before it, except that none was raised more than 1 dB to get there
+## (Break, Turn and Capture, whose bright layers were cut, are a little quieter). Wall Start and
+## Capture were then remade without crackle (heard as jarring and crunchy) and set 1.5 dB under
+## where they were.
 const LEVELS := {
-	"ui_move": -6.8, "ui_select": -3.8, "ui_back": -5.1, "turn": -13.1, "blocked": -11.6,
-	"wall_start": -1.8, "snap": -2.4, "capture": -3.3, "break": -2.4, "shield": -0.9,
-	"lock": -3.2, "split": 1.6, "freeze": -4.4, "repel": -4.1, "level_up": -3.7, "clear": -0.4,
-	"game_over": -2.4, "victory": -1.0, "pick": -3.7,
+	"ui_move": -7.2, "ui_select": -3.9, "ui_back": -4.6, "turn": -12.1, "blocked": -12.0,
+	"wall_start": -6.0, "snap": -3.7, "capture": -4.6, "break": -1.4, "shield": -1.0,
+	"lock": -3.2, "split": -2.0, "freeze": -3.8, "repel": -4.0, "level_up": -3.9, "clear": -1.9,
+	"game_over": -1.9, "victory": -1.4, "pick": -4.0,
 }
+## The effects bus glues overlapping effects with a gentle compressor (only peaks above
+## SFX_GLUE_DB are touched), and the master has a limiter so a pile-up (a capture, a snap and a
+## lock in one step) is never clipped into distortion.
+const SFX_GLUE_DB := -10.0
+const SFX_GLUE_RATIO := 2.0
+const MASTER_CEILING_DB := -1.0
+## Each effect that plays (after the MIN_GAP check), for the film's sound log.
+signal played(sound_name: String)
+
 ## Music level per loop, in dB. The menu loop is denser (RMS -13.9 dBFS); the five gameplay
 ## tracks all measure about -19 LUFS (RMS -17.8 to -18.7 dBFS), so they share one level.
 const MUSIC_LEVELS := {
@@ -69,6 +82,7 @@ func _ready() -> void:
 			var index := AudioServer.bus_count - 1
 			AudioServer.set_bus_name(index, bus_name)
 			AudioServer.set_bus_send(index, "Master")
+	_add_bus_chain()
 	Settings.apply()
 	Settings.changed.connect(_on_settings_changed)
 
@@ -87,6 +101,25 @@ func _ready() -> void:
 		player.volume_db = -80.0
 		add_child(player)
 		_music.append(player)
+
+
+## The glue compressor on SFX and the limiter on Master (once each, however often this runs).
+func _add_bus_chain() -> void:
+	var sfx := AudioServer.get_bus_index("SFX")
+	if AudioServer.get_bus_effect_count(sfx) == 0:
+		var glue := AudioEffectCompressor.new()
+		glue.threshold = SFX_GLUE_DB
+		glue.ratio = SFX_GLUE_RATIO
+		glue.attack_us = 5000.0
+		glue.release_ms = 160.0
+		glue.gain = 0.0
+		AudioServer.add_bus_effect(sfx, glue)
+	var master := AudioServer.get_bus_index("Master")
+	if AudioServer.get_bus_effect_count(master) == 0:
+		var limiter := AudioEffectHardLimiter.new()
+		limiter.ceiling_db = MASTER_CEILING_DB
+		limiter.release = 0.12
+		AudioServer.add_bus_effect(master, limiter)
 
 
 func _process(delta: float) -> void:
@@ -114,6 +147,7 @@ func play(sound_name: String, pitch := 1.0, gain_db := 0.0) -> void:
 	player.volume_db = LEVELS.get(sound_name, -6.0) + gain_db
 	player.pitch_scale = pitch * (1.0 + _rng.randf_range(-PITCH_JITTER, PITCH_JITTER))
 	player.play()
+	played.emit(sound_name)
 
 
 ## The first idle player, or else the one that has played longest.

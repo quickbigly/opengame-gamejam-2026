@@ -61,6 +61,8 @@ const FISH_SIZE := Vector2(1.4, 0.62)
 const SNOW_AMOUNT := 700
 const SNOW_LIFETIME := 9.0
 const SNOW_HEIGHT := 12.0
+## How far across the square of falling snow is, centred on what the camera looks at.
+const SNOW_BOX := 110.0
 
 const ICE_TOP := Color("#dcedf5")
 const ICE_RIM := Color("#b9d7e5")
@@ -74,109 +76,6 @@ const GULL_TIP := Color("#2a2f3a")
 const BEAK := Color("#f2c14e")
 const EYE := Color("#0c1018")
 
-const WATER_SHADER := """
-shader_type spatial;
-render_mode unshaded, cull_disabled, shadows_disabled;
-uniform vec4 near : source_color;
-uniform vec4 far : source_color;
-uniform vec4 foam : source_color;
-uniform vec2 floe = vec2(48.0, 32.0);
-uniform float time;
-// Distance from the floe's outline in cells, one texel a cell, over shore_rect (x, z, w, h).
-uniform sampler2D shore : filter_linear, repeat_disable;
-uniform vec4 shore_rect;
-varying vec3 world;
-
-void vertex() {
-	world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-
-// Distance from the floe's edge, out into the water.
-float edge(vec2 p) {
-	vec2 uv = (p - shore_rect.xy) / shore_rect.zw;
-	if (uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-		return texture(shore, uv).r;
-	}
-	// Past the field: the footprint's rectangle is near enough (it's all far water there).
-	vec2 h = floe * 0.5;
-	vec2 d = abs(p - h) - h;
-	return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
-}
-
-float ring(float d, float phase) {
-	float k = fract(time / 5.0 + phase);
-	return (1.0 - smoothstep(0.0, 0.2, abs(d - 0.15 - k * 1.8))) * (1.0 - k);
-}
-
-void fragment() {
-	vec2 p = world.xz;
-	float d = max(edge(p), 0.0);
-	vec3 c = mix(near.rgb, far.rgb, smoothstep(2.0, 46.0, d));
-	// The floe's ice under the water shows as a pale band around it.
-	c = mix(c, foam.rgb, 0.2 * exp(-d / 1.3));
-	// Light shifting through the water.
-	float k = sin(p.x * 0.55 + time * 0.35 + sin(p.y * 0.4 + time * 0.2) * 1.8)
-		* sin(p.y * 0.6 - time * 0.28 + sin(p.x * 0.3 - time * 0.1) * 1.5);
-	c += vec3(0.55, 0.85, 0.9) * 0.03 * smoothstep(0.45, 1.0, k);
-	// Foam where the water meets the floe, and laps spreading out from it.
-	float line = 1.0 - smoothstep(0.0, 0.35, d);
-	float laps = ring(d, 0.0) + ring(d, 0.5);
-	c = mix(c, foam.rgb, clamp(line * 0.75 + laps * 0.4, 0.0, 1.0));
-	ALBEDO = c;
-}
-"""
-
-## A small floe's foam: UV.x runs from the ice (0) out to the skirt's edge (1), UV.y is the
-## floe's own phase, so laps don't move in step.
-const SKIRT_SHADER := """
-shader_type spatial;
-render_mode unshaded, blend_mix, cull_disabled, depth_draw_never, shadows_disabled;
-uniform vec4 foam : source_color;
-uniform float time;
-
-void fragment() {
-	float d = UV.x;
-	float k = fract(time / 4.5 + UV.y);
-	float ring = (1.0 - smoothstep(0.0, 0.14, abs(d - 0.08 - k * 0.8))) * (1.0 - k);
-	float a = (1.0 - smoothstep(0.0, 0.22, d)) * 0.7 + ring * 0.4 + (1.0 - d) * 0.14;
-	ALBEDO = foam.rgb;
-	ALPHA = foam.a * clamp(a, 0.0, 1.0);
-}
-"""
-
-## A fish's dark shape seen through the water: head toward +x (UV.x 1), a forked tail at UV.x 0.
-const FISH_SHADER := """
-shader_type spatial;
-render_mode unshaded, blend_mix, cull_disabled, depth_draw_never, shadows_disabled;
-uniform vec4 color : source_color;
-
-void fragment() {
-	vec2 p = UV * 2.0 - 1.0;
-	float body = 1.0 - smoothstep(0.82, 1.0, length(vec2((p.x - 0.15) / 0.62, p.y / 0.44)));
-	float tail = step(p.x, -0.42) * step(abs(p.y), (-0.42 - p.x) * 1.3 + 0.05);
-	ALBEDO = color.rgb;
-	ALPHA = color.a * max(body, tail);
-}
-"""
-
-## The floe's flank: ice-blue sides into the water and, on top, the colour that shows between
-## the floor tiles as the grid's lines.
-const FLANK_SHADER := """
-shader_type spatial;
-uniform vec4 top : source_color;
-uniform vec4 side : source_color;
-varying float up;
-
-void vertex() {
-	up = NORMAL.y;
-}
-
-void fragment() {
-	ALBEDO = up > 0.5 ? top.rgb : side.rgb;
-	ROUGHNESS = 0.9;
-}
-"""
-
 ## Shore distance fields by grid shape and size, made once each.
 static var _shores := {}
 
@@ -188,7 +87,8 @@ var _skirt_material: ShaderMaterial
 var _fish: MultiMeshInstance3D
 ## Per route: [{body, wings: [Node3D, Node3D], shadow}].
 var _gulls: Array = []
-var _snow: CPUParticles3D
+var _snow: MultiMeshInstance3D
+var _snow_material: ShaderMaterial
 var _flank: MultiMeshInstance3D
 var _flank_material: ShaderMaterial
 ## The board's grid the floe follows (null: the plain rectangle).
@@ -196,12 +96,15 @@ var _grid: Grid
 var _floe_key := ""
 
 
+## Which half of the floes sync() moves this frame.
+var _parity := 0
+
+
 func _ready() -> void:
 	_build_water()
 	_build_floe_base()
 	set_floe(null)
-	_skirt_material = ShaderMaterial.new()
-	_skirt_material.shader = _shader(SKIRT_SHADER)
+	_skirt_material = Materials.skirt()
 	for floe in layout():
 		_add_floe(floe)
 	_build_fish()
@@ -219,7 +122,12 @@ func sync(now: float, reduced: bool, target: Vector3) -> void:
 	_flank_material.set_shader_parameter("top", Palette.c("grid_line"))
 	_skirt_material.set_shader_parameter("foam", Color(Palette.c("foam"), 0.8))
 	_skirt_material.set_shader_parameter("time", t)
-	for floe in _floes:
+	# Pack ice drifts slowly: half the floes move each frame, the other half the next (each still
+	# moves 30 or more times a second), which halves this loop's cost on the web. Held still
+	# (reduced motion), every floe goes straight to its place.
+	_parity = 1 - _parity
+	for i in range(0 if reduced else _parity, _floes.size(), 1 if reduced else 2):
+		var floe: Dictionary = _floes[i]
 		var node: Node3D = floe["node"]
 		var p: float = floe["phase"]
 		var speed: Vector2 = floe["speed"]
@@ -233,10 +141,8 @@ func sync(now: float, reduced: bool, target: Vector3) -> void:
 	_sync_fish(t)
 	_sync_gulls(now, reduced)
 	_snow.visible = not reduced
-	# Particles need a place in the world: none to emit outside the tree (as in the tests).
-	if _snow.is_inside_tree():
-		_snow.emitting = not reduced
-		_snow.position = Vector3(target.x, SNOW_HEIGHT, target.z)
+	_snow_material.set_shader_parameter("time", t)
+	_snow_material.set_shader_parameter("fall_centre", Vector2(target.x, target.z))
 
 
 # --- Layout -----------------------------------------------------------------------------------
@@ -294,8 +200,7 @@ func _build_water() -> void:
 	_water.mesh = plane
 	_water.position = Vector3(FLOE.x * 0.5, LEVEL, FLOE.y * 0.5)
 	_water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_water_material = ShaderMaterial.new()
-	_water_material.shader = _shader(WATER_SHADER)
+	_water_material = Materials.water()
 	_water_material.set_shader_parameter("floe", FLOE)
 	_water.material_override = _water_material
 	add_child(_water)
@@ -309,10 +214,7 @@ func _build_floe_base() -> void:
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = box
-	_flank_material = ShaderMaterial.new()
-	_flank_material.shader = _shader(FLANK_SHADER)
-	_flank_material.set_shader_parameter("side", ICE_SIDE.lightened(0.1))
-	_flank_material.set_shader_parameter("top", Palette.c("grid_line"))
+	_flank_material = Materials.flank(Palette.c("grid_line"), ICE_SIDE.lightened(0.1))
 	_flank = MultiMeshInstance3D.new()
 	_flank.multimesh = multimesh
 	_flank.material_override = _flank_material
@@ -574,10 +476,7 @@ func _build_fish() -> void:
 		total += int(school[3])
 	var plane := PlaneMesh.new()
 	plane.size = FISH_SIZE
-	var material := ShaderMaterial.new()
-	material.shader = _shader(FISH_SHADER)
-	material.set_shader_parameter("color", Color("#03161e", 0.55))
-	plane.material = material
+	plane.material = Materials.fish(Color("#03161e", 0.55))
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = plane
@@ -699,42 +598,42 @@ static func _gull_wing_mesh(side: float) -> ArrayMesh:
 
 # --- Snow -------------------------------------------------------------------------------------
 
+## Snow falling over the board and the sea around it, moved by the GPU: a MultiMesh of flakes
+## that Materials.snowfall() places from the clock (a CPUParticles3D of 700 cost the web build
+## about 2 ms a frame).
 func _build_snow() -> void:
-	_snow = CPUParticles3D.new()
-	_snow.amount = SNOW_AMOUNT
-	_snow.lifetime = SNOW_LIFETIME
-	_snow.preprocess = SNOW_LIFETIME
-	_snow.local_coords = false
-	_snow.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	_snow.emission_box_extents = Vector3(55.0, 0.5, 55.0)
-	_snow.direction = Vector3(0.25, -1.0, 0.1)
-	_snow.spread = 10.0
-	_snow.gravity = Vector3.ZERO
-	_snow.initial_velocity_min = 1.3
-	_snow.initial_velocity_max = 2.1
-	_snow.scale_amount_min = 0.6
-	_snow.scale_amount_max = 1.5
+	var rng := RandomNumberGenerator.new()
+	rng.seed = LAYOUT_SEED + 1
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE * 0.18
-	var material := StandardMaterial3D.new()
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	material.albedo_texture = _soft_dot()
-	material.albedo_color = Color(1.0, 1.0, 1.0, 0.9)
-	quad.material = material
-	_snow.mesh = quad
-	_snow.position = Vector3(FLOE.x * 0.5, SNOW_HEIGHT, FLOE.y * 0.5)
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_custom_data = true
+	multimesh.mesh = quad
+	multimesh.instance_count = SNOW_AMOUNT
+	for i in SNOW_AMOUNT:
+		multimesh.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ONE * rng.randf_range(0.6, 1.5)), Vector3.ZERO))
+		# Where it starts (x, z), its phase, and its speed in cells a second.
+		multimesh.set_instance_custom_data(i, Color(rng.randf(), rng.randf(), rng.randf(), rng.randf_range(1.3, 2.1)))
+	_snow_material = Materials.snowfall(_soft_dot(), Color(1.0, 1.0, 1.0, 0.9))
+	_snow_material.set_shader_parameter("fall_height", SNOW_HEIGHT)
+	_snow_material.set_shader_parameter("fall_life", SNOW_LIFETIME)
+	_snow_material.set_shader_parameter("fall_size", SNOW_BOX)
+	quad.material = _snow_material
+	_snow = MultiMeshInstance3D.new()
+	_snow.multimesh = multimesh
+	_snow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# The flakes are placed by the shader, anywhere around the camera's target: never culled.
+	_snow.custom_aabb = AABB(Vector3(-1000, -100, -1000), Vector3(2000, 200, 2000))
 	add_child(_snow)
 
 
 # --- Shared -----------------------------------------------------------------------------------
 
 static var _mesh_cache := {}
-static var _lit: StandardMaterial3D
-static var _shadow: StandardMaterial3D
+static var _lit: ShaderMaterial
+static var _shadow: ShaderMaterial
 static var _dot: GradientTexture2D
-static var _shaders := {}
 
 
 static func _cached(key: String, make: Callable) -> ArrayMesh:
@@ -743,32 +642,16 @@ static func _cached(key: String, make: Callable) -> ArrayMesh:
 	return _mesh_cache[key]
 
 
-static func _shader(code: String) -> Shader:
-	if not _shaders.has(code):
-		var shader := Shader.new()
-		shader.code = code
-		_shaders[code] = shader
-	return _shaders[code]
-
-
 ## Lit like the board's snow, by the board's light.
-static func _lit_material() -> StandardMaterial3D:
+static func _lit_material() -> ShaderMaterial:
 	if _lit == null:
-		_lit = StandardMaterial3D.new()
-		_lit.vertex_color_use_as_albedo = true
-		_lit.vertex_color_is_srgb = true
-		_lit.roughness = 0.9
-		_lit.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_lit = Materials.lit(Color.WHITE, 0.9)
 	return _lit
 
 
-static func _shadow_material() -> StandardMaterial3D:
+static func _shadow_material() -> ShaderMaterial:
 	if _shadow == null:
-		_shadow = StandardMaterial3D.new()
-		_shadow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_shadow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_shadow.albedo_texture = _soft_dot()
-		_shadow.albedo_color = Color(0.02, 0.1, 0.14, 0.28)
+		_shadow = Materials.picture(_soft_dot(), Color(0.02, 0.1, 0.14, 0.28))
 	return _shadow
 
 

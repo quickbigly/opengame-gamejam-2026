@@ -45,6 +45,131 @@ func test_drifter_curves_and_stays_in_the_open() -> void:
 	check_near(ball.velocity.length(), start.length(), "speed kept", 0.01)
 
 
+func test_penguin_slows_at_a_bounce_and_builds_speed() -> void:
+	var grid := Grid.new()
+	var ball := Ball.of_kind(Ball.Kind.BASIC, Vector2(3.5, 15.5), Vector2(-1, 0))
+	check_near(ball.pace, 1.0, "starts at full pace")
+	for i in 60:  # half a second: into the left border and back
+		ball.step(grid, Board.STEP)
+	check(ball.velocity.x > 0.0, "bounced")
+	check(ball.pace < 1.0, "a bounce slows it")
+	var before := ball.position.x
+	for i in 240:  # two seconds of open ice
+		ball.step(grid, Board.STEP)
+	check_near(ball.pace, Ball.SLIDE_MAX, "up to its top slide")
+	check_near(ball.velocity.length(), Ball.DEFAULT_SPEED, "velocity keeps the base speed")
+	check(ball.position.x - before > Ball.DEFAULT_SPEED * 2.0, "it slid further than at base speed")
+
+
+func test_puffin_hops_over_a_growing_wall() -> void:
+	var ball := Ball.of_kind(Ball.Kind.SWIFT, Vector2(10, 10), Vector2(1, 1))
+	ball.clock = Ball.HOP_EVERY - Ball.HOP_TIME - Ball.CROUCH_TIME
+	check(not ball.is_airborne() and ball.crouch_progress() >= 0.0, "crouches first")
+	ball.clock += Ball.CROUCH_TIME
+	check(ball.is_airborne(), "then hops")
+	check(ball.copy().is_airborne(), "copies hop in step")
+	ball.clock += Ball.HOP_TIME
+	check(not ball.is_airborne(), "and lands")
+	# A puffin in the air over a growing half doesn't break it.
+	var board := Board.new(0.2)
+	var flyer := Ball.new(Vector2(20.5, 10.5), Vector2.ZERO)
+	flyer.kind = Ball.Kind.SWIFT
+	flyer.clock = Ball.HOP_EVERY - Ball.HOP_TIME + 0.01
+	board.add_ball(flyer)
+	board.start_wall(Vector2i(20, 14), true)
+	for i in 40:  # a third of a second: the half grows past it while it's up
+		board.step()
+	check_equal(board.lives, 3, "no life lost to a puffin in the air")
+
+
+func test_a_wall_never_sets_under_a_puffin_in_the_air() -> void:
+	# Found by the balance bot: a puffin over a half as it set ended up inside the snow, and the
+	# stage could never clear.
+	var board := Board.new(0.2)
+	var flyer := Ball.new(Vector2(20.5, 29.5), Vector2.ZERO)
+	flyer.kind = Ball.Kind.SWIFT
+	flyer.clock = Ball.HOP_EVERY - Ball.HOP_TIME + 0.01
+	board.add_ball(flyer)
+	board.lives = 9
+	board.start_wall(Vector2i(20, 27), true)  # the lower half is done long before the puffin lands
+	for i in int(3.0 / Board.STEP):
+		board.step()
+		check(not flyer.overlaps_filled(board.grid, flyer.position), "never inside snow")
+		if failures.size() > 0:
+			return
+	check(board.lives < 9, "landing on the growing half broke it")
+
+
+func test_walrus_stops_to_rest() -> void:
+	var grid := Grid.new()
+	var ball := Ball.of_kind(Ball.Kind.BIG, Vector2(20.5, 15.5), Vector2(1, 1))
+	ball.clock = Ball.REST_EVERY - Ball.REST_TIME - Ball.REST_EASE  # just stopped
+	ball.step(grid, Board.STEP)
+	check_near(ball.pace, 0.0, "resting")
+	var at := ball.position
+	for i in 60:
+		ball.step(grid, Board.STEP)
+	check_near(ball.position, at, "lies still while it rests")
+	for i in 120:
+		ball.step(grid, Board.STEP)
+	check_near(ball.pace, 1.0, "then gets going again")
+	check(ball.position.distance_to(at) > 1.0, "and moves")
+	check_near(Ball.rest_pace(1.0), 1.0, "moving most of the cycle")
+
+
+func test_snowball_gathers_snow_but_its_chicks_dont() -> void:
+	var board := Board.new(0.2)
+	var snowball := Ball.of_kind(Ball.Kind.SPLITTER, Vector2(10.5, 15.5), Vector2(1, 1), 0.001)
+	board.add_ball(snowball)
+	for i in int(30.0 / Board.STEP):
+		board.step()
+	check_near(snowball.radius, Ball.DEFAULT_RADIUS * Ball.SNOW_MAX, "grows to its cap")
+	board.start_wall(Vector2i(20, 15), true)  # leaves 19 × 30 = 570, under half
+	_finish_walls(board)
+	check_equal(board.balls.size(), 2, "split in two")
+	check_near(board.balls[0].radius, Ball.DEFAULT_RADIUS, "chicks are the snowball's first size")
+	# Against a wall it has no room to grow.
+	var grid := Grid.new()
+	var tight := Ball.of_kind(Ball.Kind.SPLITTER, Vector2(1.352, 15.5), Vector2(0, 1), 0.001)
+	tight.step(grid, 1.0)
+	check_near(tight.radius, Ball.DEFAULT_RADIUS, "no room to grow by the border")
+
+
+func test_tuber_spins_the_other_way_after_a_bounce() -> void:
+	var grid := Grid.new()
+	var ball := Ball.of_kind(Ball.Kind.DRIFTER, Vector2(3.5, 15.5), Vector2(-1, 0))
+	check(ball.turn_rate > 0.0, "turning one way")
+	var bounced := false
+	for i in 60:
+		ball.step(grid, Board.STEP)
+		if ball.turn_rate < 0.0:
+			bounced = true
+			break
+	check(bounced, "a bounce reverses it")
+	check(absf(ball.turn_rate) > Ball.DRIFT_RATE * 1.3, "and spins it up")
+	# Sliding with nothing to hit, the kick dies away to its usual turn, the same way.
+	var drifting := Ball.of_kind(Ball.Kind.DRIFTER, Vector2(24.5, 15.5), Vector2(1, 0), 0.001)
+	drifting.turn_rate = -Ball.DRIFT_RATE * Ball.SPIN_KICK
+	for i in int(6.0 / Board.STEP):
+		drifting.step(grid, Board.STEP)
+	check_near(drifting.turn_rate, -Ball.DRIFT_RATE, "the spin dies down", 0.01)
+
+
+func test_copies_move_like_the_original() -> void:
+	# The bot predicts from copies, so a copy must carry every habit.
+	var grid := Grid.new()
+	for kind in [Ball.Kind.BASIC, Ball.Kind.SWIFT, Ball.Kind.BIG, Ball.Kind.SPLITTER, Ball.Kind.DRIFTER]:
+		var ball := Ball.of_kind(kind, Vector2(12.3, 9.7), Vector2(1, 1))
+		for i in 500:
+			ball.step(grid, Board.STEP)
+		var twin := ball.copy()
+		for i in 700:
+			ball.step(grid, Board.STEP)
+			twin.step(grid, Board.STEP)
+		check_near(twin.position, ball.position, "%s copy stays with it" % Ball.KIND_NAMES[kind], 0.0001)
+		check_near(twin.radius, ball.radius, "%s copy keeps its size" % Ball.KIND_NAMES[kind])
+
+
 func test_big_balls_spawn_clear_of_the_border() -> void:
 	var rng := RandomNumberGenerator.new()
 	for seed_value in 30:

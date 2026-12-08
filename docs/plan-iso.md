@@ -60,8 +60,8 @@ New file `scenes/game/iso_board.gd` (a `Node3D`), created and fed by `field.gd` 
 - [x] Growing halves: one box per half from `WallHalf.rect()`, rising as it grows, with the moving stripes in a small shader.
 - [x] Balls: a 3D animal per ball (pooled; `scenes/game/creature.gd`), built from lit primitive shapes into one vertex-coloured mesh per part, turning smoothly to face its heading and animated (waddle, galumph, roll, spin). `dev -Godot --path . res://scenes/dev/creatures.tscn` renders every kind at eight headings. Under each, a pool of its own light on the floor rather than a dark blob: on this dark floor a shadow barely showed.
 - [x] Locked pens: their floor tiles take the pen colour and pulse; locked balls take the locked colour.
-- [ ] Grid lines alias where they're thin (zoomed out). Try a floor shader for the lines, or MSAA if the web cost allows.
-- [ ] The rims where open space meets a wall (the flat view's `filled_rim`) aren't drawn yet.
+- [x] Grid lines alias where they're thin (zoomed out). The floor tiles are no longer inset: the shader draws the lines on each open tile's top, antialiased with `fwidth` (a line thinner than a pixel is drawn a pixel wide and fainter, so it doesn't crawl). Cheaper than MSAA.
+- [x] Rims where open space meets snow (the flat view's `filled_rim`), green around a locked pen. Each cell's MultiMesh custom data says which sides get one; the shader draws them on the floor tile.
 - **Check:** `dev -Shots` gives a screenshot of every screen. Still to do: `dev --seed=42` played through a whole stage by hand.
 
 ### Step 3: Feel in 3D (1 day)
@@ -69,18 +69,29 @@ New file `scenes/game/iso_board.gd` (a `Node3D`), created and fed by `field.gd` 
 Redo the effects that gain the most from height. Everything else keeps its 2D version, drawn at projected points.
 
 - [x] Capture sweep: captured cells rise out of the floor in the sweep's existing stagger (full height at once under reduced motion).
-- [ ] Wall snap: the finished wall gets a quick overshoot in height.
-- [ ] Break: shards fly up as small boxes (or keep the 2D shards at projected points).
+- [x] Wall snap: the finished wall's cells overshoot their height by up to about a quarter and settle within the snap flash.
+- [x] Break: chunks of snow and red ice fly up as small boxes (one MultiMesh), tumble and bounce on the floor. Reduced motion turns them off, as it did the 2D shards.
 - [x] Screen shake: the field node still shakes, and the camera moves the opposite way by the same amount, so the 2D overlay and the 3D board shake together. Reduced motion still turns it off.
-- [ ] Glow: emissive materials plus the existing radial gradient as additive billboards. Check whether the Compatibility renderer's glow is good enough first; it's the cheaper route if it is.
-- [ ] Rings and the danger pulse: draw them as ellipses squashed by the camera pitch, so they look like they lie on the floor.
+- Glow: dropped. It belonged to the flat view's neon look; the ice re-theme doesn't use it (the growing walls already glow a little through their emission), and a glow pass would cost web frame time and more shaders to compile.
+- [x] Rings and the danger pulse: rings from the board (a wall starting, a refused click, a shield, a pen locking, a split, Fish Bucket and Foghorn) spread across the ice as ellipses (`_floor_ring`); the level-up ring on the HUD stays round. The danger pulse was already an outline on the wall's top.
 
 ### Step 4: Web cost and the decision (half a day)
 
-- [ ] Export with `dev -Web` and measure against the flat build's numbers in plan.md (M5 table): load to title, frame pacing during a building wall, size.
+- [x] Export with `dev -Web` and measure against the flat build's numbers in plan.md (M5 table): load to title, frame pacing during a building wall, size.
   - The risk is load time: Chrome spent 2.4 s linking unused 3D shaders before the renderer settings were trimmed (plan.md, M5). Real 3D materials will bring some of that back. Keep the material count small (one for blocks, one for balls, one for the floor), and keep `force_vertex_shading` on.
   - Budget: no more than 1 s added to load, and a 99th-percentile frame under 16.7 ms.
-- [ ] `opengame check --build` still passes.
+  - Measured with `tests/browser/perf.mjs` (`node perf.mjs` in `tests/browser`, after `dev -Web`): the release build served gzipped like the host, a fresh profile per load, real Chrome on the GPU, walls clicked across the board for 10 s. Same machine as the M5 table.
+
+    | | First measure | After the fixes below | Budget |
+    | --- | --- | --- | --- |
+    | Load to title | 3.6–3.75 s | 2.5–2.8 s (flat: 2.2 s) | ≤ 3.2 s |
+    | Frames while walls build | median 8.3 ms, p99 12.6 ms, worst 600 ms | median 8.3 ms, p99 12.5 ms, worst 17–21 ms | p99 < 16.7 ms |
+    | Size | 39.5 MB wasm, 3.5 MB pck; 13.6 MB gzipped | same | |
+
+  - Shader compiling was the cost. Godot's Compatibility renderer compiles five programs the first time a shader is drawn, and WebGL blocks while it does (about 0.2 s a shader here). Thirteen shaders (a StandardMaterial3D or ShaderMaterial per look, plus Sprite3D's own) cost 1.7 s before the title and stalls of up to 0.6 s in the first stage as walls, crews and flags first appeared. Every 3D material now comes from two shaders in `scenes/game/materials.gd` (LIT and FLAT, a `mode` per look), both drawn on the title: 0.86 s of compiling before the title, 13 ms in play. Crews are billboard quads in the FLAT shader rather than Sprite3D. Keep it at two: a new look is a new mode.
+  - Decor meshes (up to 15 ms a variant natively) are built one a frame from the title on (`Decor.warm_next`), not on the frame a capture first shows them.
+  - The cells' MultiMesh is rebuilt only when the board changes (0.8 ms natively, was 6 ms every frame of a sweep); sweeps, snaps and lock pulses patch only their own cells (`_animate_cells`, under 0.6 ms).
+- [x] `opengame check --build` still passes: no findings; the same `alert()` notice from Godot's loader.
 - **Decision:** adopted as the only view; the flat 2D view was removed rather than kept as a setting. Readability (which way a wall will grow, how big each pen is, which balls are locked) still needs checking with playtesters.
 
 ## Out of scope

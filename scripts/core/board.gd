@@ -321,7 +321,9 @@ func step(dt := STEP) -> void:
 			if not repeat:
 				_wall_hits[half.wall_id] = {"ball": ball, "until": time + REPEAT_HIT_TIME, "kind": "broken"}
 			_events.append({"type": "half_broken", "wall_id": half.wall_id, "rect": half.rect(), "spared": spared, "costs_life": not repeat and not spared})
-		elif done:
+		elif done and not _airborne_over(half.rect()):
+			# A half under a puffin in mid-hop waits to set until it's clear, so no ball ever ends
+			# up inside snow; if the puffin lands on it, that's a hit like any other.
 			completed.append(half)
 
 	if lives <= 0:
@@ -339,17 +341,25 @@ func step(dt := STEP) -> void:
 	_finish_walls()
 
 
+## The first ball touching the rect. A puffin in mid-hop is over it, not touching it.
 func _touching_ball(rect: Rect2) -> Ball:
 	for ball in balls:
-		if ball.overlaps_rect(rect):
+		if ball.overlaps_rect(rect) and not ball.is_airborne():
 			return ball
 	return null
+
+
+func _airborne_over(rect: Rect2) -> bool:
+	for ball in balls:
+		if ball.is_airborne() and ball.overlaps_rect(rect):
+			return true
+	return false
 
 
 ## Bounces every ball touching the rect away from it, as if it were solid.
 func _deflect_from(rect: Rect2) -> void:
 	for ball in balls:
-		if not ball.overlaps_rect(rect):
+		if not ball.overlaps_rect(rect) or ball.is_airborne():
 			continue
 		var away := ball.position - ball.position.clamp(rect.position, rect.end)
 		if away.length_squared() < 0.000001:
@@ -427,7 +437,7 @@ func _capture(wall_id: int) -> void:
 
 
 ## Splits each Splitter whose region has dropped below SPLIT_FRACTION of the field into two
-## Basic balls heading apart.
+## Basic balls heading apart, each the size the snowball started at (not the snow it gathered).
 func _split_splitters() -> void:
 	for ball in balls.duplicate():
 		if ball.kind != Ball.Kind.SPLITTER:
@@ -438,7 +448,7 @@ func _split_splitters() -> void:
 		balls.erase(ball)
 		for x_flip in [1.0, -1.0]:
 			var heading := Vector2(ball.velocity.x * x_flip, ball.velocity.y)
-			balls.append(Ball.of_kind(Ball.Kind.BASIC, ball.position, heading, ball.velocity.length(), ball.radius))
+			balls.append(Ball.of_kind(Ball.Kind.BASIC, ball.position, heading, ball.velocity.length(), ball.base_radius))
 		_events.append({"type": "ball_split", "position": ball.position})
 
 

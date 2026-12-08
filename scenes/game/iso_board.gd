@@ -1,37 +1,14 @@
 extends Node3D
 ## The game's 3D board: the ice floor, filled cells as low snow blocks (the border and the
 ## floe shape's ridges a little taller and darker), growing walls with a
-## crew digging at each tip, the creatures (Sprites) and decor on captured snow, under a
+## crew digging at each tip, the creatures (Creature) and decor on captured snow, under a
 ## fixed orthographic camera (see IsoProjection). It only reads the field's board and effects
 ## state; field.gd still steps the board and draws the HUD, meters, marks and effects on top.
 ## The creatures are 3D models (Creature) that turn to face the way they slide; the decor (Decor:
 ## igloos, flags, pines, polar bears, boulders) are 3D models too. The floe floats in a sea of
 ## pack ice (Sea): scenery around the board, never part of it.
+## Every material comes from Materials' two shared shaders (see there for why).
 ## Design notes: docs/plan-iso.md.
-
-const STRIPE_SHADER := """
-shader_type spatial;
-uniform vec4 color : source_color;
-uniform vec4 stripe : source_color;
-uniform vec2 dir;
-uniform float scroll;
-uniform float period = 0.4;
-varying vec3 world;
-
-void vertex() {
-	world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-
-void fragment() {
-	float s = fract((dot(world.xz, dir) - scroll) / period);
-	vec3 c = color.rgb;
-	if (s < 0.5) {
-		c = mix(c, stripe.rgb, stripe.a);
-	}
-	ALBEDO = c;
-	EMISSION = color.rgb * 0.35;
-}
-"""
 
 ## Stripes move outward this fast, in cells per second.
 const STRIPE_SPEED := 0.9
@@ -44,23 +21,45 @@ var _camera: Camera3D
 var _environment: Environment
 var _cells: MultiMeshInstance3D
 var _cells_signature := ""
-var _stripe_shader: Shader
+var _cells_material: ShaderMaterial
+## The cells' MultiMesh buffer at rest (see _build_cells), with what _animate_cells needs.
+var _rest_buffer := PackedFloat32Array()
+var _grid_width := 0
+var _show_grid := 0.0
+## Locked region to its cells' indices, for the lock pulse; 1 per index for meltwater.
+var _locked_cells := {}
+var _pools := PackedByteArray()
+## Whether the last frame animated cells (one more rebuild puts them back at rest).
+var _animated := false
 var _halves: Array[MeshInstance3D] = []
-var _crews: Array[Sprite3D] = []
+var _crews: Array[MeshInstance3D] = []
 var _balls: Array[Creature] = []
 var _last_now := 0.0
 var _shadows: Array[MeshInstance3D] = []
-var _shadow_material: StandardMaterial3D
+var _shadow_material: ShaderMaterial
 ## Cell to the decor standing on it.
 var _decor := {}
 var _decor_key := ""
+## Whether every decor variant's meshes are built (one a frame from the title on).
+var _decor_warm := false
 var _sea: Sea
+## Chunks of a broken wall: {pos, vel (Vector3), axis, spin, size, t0, life, color}.
+var _shards: Array[Dictionary] = []
+var _shard_mesh: MultiMeshInstance3D
+var _shard_now := 0.0
 
 ## Creatures are modelled with the ball's radius as one unit, and drawn this much larger so
 ## they read at the fitted zoom (the shadow shows the true size).
 const CREATURE_SIZE := 1.3
 ## Drawn heights, in cells.
 const CREW_HEIGHT := 1.5
+## Floats per cell in the cells' MultiMesh buffer: transform (12), colour (4), custom data (4).
+const STRIDE := 20
+## Chunks of broken walls at once, at most; and how fast they fall, in cells per second squared.
+const SHARDS_MAX := 90
+const SHARD_GRAVITY := 22.0
+## A new wall's cells overshoot their height by up to this share (about a quarter at the peak).
+const SNAP_OVERSHOOT := 0.6
 
 
 func _ready() -> void:
@@ -93,25 +92,33 @@ func _ready() -> void:
 
 	var box := BoxMesh.new()
 	box.size = Vector3.ONE
-	var cell_material := StandardMaterial3D.new()
-	cell_material.vertex_color_use_as_albedo = true
-	cell_material.vertex_color_is_srgb = true
-	box.material = cell_material
+	_cells_material = Materials.cells()
+	box.material = _cells_material
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.use_colors = true
+	multimesh.use_custom_data = true
 	multimesh.mesh = box
 	_cells = MultiMeshInstance3D.new()
 	_cells.multimesh = multimesh
 	add_child(_cells)
 
-	_stripe_shader = Shader.new()
-	_stripe_shader.code = STRIPE_SHADER
 	# A soft shadow on the ice under each creature pins it to the floor.
-	_shadow_material = StandardMaterial3D.new()
-	_shadow_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_shadow_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_shadow_material.albedo_texture = field._glow_texture
+	_shadow_material = Materials.picture(field._glow_texture)
+
+	var chunk := BoxMesh.new()
+	chunk.size = Vector3.ONE
+	chunk.material = Materials.lit()
+	var shard_multimesh := MultiMesh.new()
+	shard_multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	shard_multimesh.use_colors = true
+	shard_multimesh.mesh = chunk
+	_shard_mesh = MultiMeshInstance3D.new()
+	_shard_mesh.multimesh = shard_multimesh
+	_shard_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Chunks fly anywhere over the board: never cull the set by its first frame's bounds.
+	_shard_mesh.custom_aabb = AABB(Vector3(-10, -2, -10), Vector3(70, 20, 55))
+	add_child(_shard_mesh)
 
 
 ## Brings the 3D board up to date with the field. Called by the field each frame.
@@ -135,99 +142,242 @@ func sync() -> void:
 	if signature != _cells_signature:
 		_cells_signature = signature
 		_build_cells(board)
+		# The rest state reaches the GPU even when nothing animates.
+		_animated = true
+	_animate_cells()
+	if not _decor_warm:
+		_decor_warm = not Decor.warm_next()
 	_sync_decor(board)
 	_sync_halves(board)
 	_sync_balls(board)
+	_sync_shards()
 
 
-## Every cell as one box in a MultiMesh: filled cells are blocks, open ones thin floor tiles
-## (inset when the grid shows, so the flank's top shows between them as the grid's lines) and
-## water nothing (scaled to nothing, so the sea shows through).
+## Every cell as one box in a MultiMesh, at rest: filled cells are blocks, open ones floor tiles
+## and water nothing (scaled to nothing, so the sea shows through). Each instance's custom data
+## tells the shader (Materials.LIT_SHADER) which floor tiles draw grid lines, and which of their
+## sides draw a rim where open space meets snow (green around a locked pen), as the flat view
+## did. Runs only when the board changes; _animate_cells() moves what animates each frame.
 func _build_cells(board: Board) -> void:
 	var grid := board.grid
-	var regions := board.regions
+	var w := grid.width
+	var count := w * grid.height
 	var multimesh := _cells.multimesh
-	var count := grid.width * grid.height
 	if multimesh.instance_count != count:
 		multimesh.instance_count = count
-	var now: float = field._now
-	var reduced: bool = field._reduced()
-	var show_grid: bool = Settings.value("show_grid")
-	var inset := 0.92 if show_grid else 1.0
+	var layers := grid.layers()
+	var filled := layers[0]
+	var fixed := layers[1]
+	var water := layers[2]
+	var pool := layers[3]
+	var labels := board.regions.labels
+	var show_grid := 1.0 if Settings.value("show_grid") else 0.0
+	_cells_material.set_shader_parameter("top", Palette.c("grid_line"))
+	_cells_material.set_shader_parameter("rim", Palette.c("filled_rim"))
+	_cells_material.set_shader_parameter("rim_locked", Palette.c("good"))
 
 	var locked := {}
 	for pen in board.pens:
 		if field._shows_locked(pen.locked):
 			locked[pen.region] = true
-	var pulse := {}
-	for p in field._pulses:
-		var region := regions.region_at(p["cell"])
-		if region != Grid.Regions.NONE:
-			pulse[region] = maxf(pulse.get(region, 0.0), 1.0 - (now - p["t0"]) / field.LOCK_PULSE)
-
+	_locked_cells.clear()
+	_pools = pool.duplicate()
 	var c_open := Palette.c("open")
 	var c_pool := Palette.c("pool")
 	var c_filled := Palette.c("filled")
 	var c_border := Palette.c("filled").darkened(0.15)
 	var c_pen := Palette.c("pen_locked")
-	var c_sweep := Palette.c("filled_rim").lightened(0.2)
-	var sweep: Dictionary = field._sweep
-	var done: Array[Vector2i] = []
 	var buffer := PackedFloat32Array()
-	buffer.resize(count * 16)
-	var i := 0
-	for y in grid.height:
-		for x in grid.width:
-			var cell := Vector2i(x, y)
+	buffer.resize(count * STRIDE)
+	for i in count:
+		var x := i % w
+		var y := i / w
+		var height := IsoProjection.TILE_HEIGHT
+		var side := 1.0
+		var color := c_open
+		var rims := 0
+		var in_pen := 0.0
+		if water[i] == 1:
+			side = 0.0
+			height = 0.0
+		elif filled[i] == Grid.FILLED:
 			# The border and the floe shape's ridges: filled from the start, never captured.
-			var border := grid.is_fixed(cell)
-			var height := IsoProjection.TILE_HEIGHT
-			var side := inset
-			var color := c_open
-			if grid.is_filled(cell):
-				height = IsoProjection.BORDER_HEIGHT if border else IsoProjection.BLOCK_HEIGHT
-				side = 1.0
-				color = c_border if border else c_filled
-				if sweep.has(cell):
-					var t: float = now - sweep[cell]
-					var k: float = t / field.SWEEP_FADE
-					if t < 0.0:
-						height = IsoProjection.TILE_HEIGHT
-						side = inset
-						color = c_open
-					elif k >= 1.0:
-						done.append(cell)
-					else:
-						color = c_sweep.lerp(c_filled, k)
-						if not reduced:
-							# Captured space rises out of the floor.
-							height = lerpf(IsoProjection.TILE_HEIGHT, height, 1.0 - pow(1.0 - k, 3.0))
-			else:
-				var region := regions.region_at(cell)
-				if grid.is_pool(cell):
-					color = c_pool
-				if locked.has(region):
-					color = c_pen.lerp(c_pen.lightened(0.45), pulse.get(region, 0.0))
-					if grid.is_pool(cell):
-						color = color.lerp(c_pool, 0.45)
-			if grid.is_water(cell):
-				side = 0.0
-				height = 0.0
-			var o := i * 16
-			buffer[o] = side
-			buffer[o + 3] = x + 0.5
-			buffer[o + 5] = height
-			buffer[o + 7] = height * 0.5
-			buffer[o + 10] = side
-			buffer[o + 11] = y + 0.5
-			buffer[o + 12] = color.r
-			buffer[o + 13] = color.g
-			buffer[o + 14] = color.b
-			buffer[o + 15] = 1.0
-			i += 1
-	multimesh.buffer = buffer
+			var border := fixed[i] == Grid.FILLED
+			height = IsoProjection.BORDER_HEIGHT if border else IsoProjection.BLOCK_HEIGHT
+			color = c_border if border else c_filled
+		else:
+			if pool[i] == 1:
+				color = c_pool
+			var region := labels[i]
+			if locked.has(region):
+				in_pen = 1.0
+				color = c_pen.lerp(c_pool, 0.45) if pool[i] == 1 else c_pen
+				if not _locked_cells.has(region):
+					_locked_cells[region] = PackedInt32Array()
+				(_locked_cells[region] as PackedInt32Array).append(i)
+			# Rims face snow: filled neighbours that aren't water (the grid's edge is border).
+			if x > 0 and filled[i - 1] == Grid.FILLED and water[i - 1] == 0:
+				rims |= 1
+			if x < w - 1 and filled[i + 1] == Grid.FILLED and water[i + 1] == 0:
+				rims |= 2
+			if y > 0 and filled[i - w] == Grid.FILLED and water[i - w] == 0:
+				rims |= 4
+			if y < grid.height - 1 and filled[i + w] == Grid.FILLED and water[i + w] == 0:
+				rims |= 8
+		var o := i * STRIDE
+		buffer[o] = side
+		buffer[o + 3] = x + 0.5
+		buffer[o + 5] = height
+		buffer[o + 7] = height * 0.5
+		buffer[o + 10] = side
+		buffer[o + 11] = y + 0.5
+		buffer[o + 12] = color.r
+		buffer[o + 13] = color.g
+		buffer[o + 14] = color.b
+		buffer[o + 15] = 1.0
+		buffer[o + 16] = rims
+		buffer[o + 17] = in_pen
+		buffer[o + 18] = show_grid if height == IsoProjection.TILE_HEIGHT else 0.0
+	_rest_buffer = buffer
+	_grid_width = w
+	_show_grid = show_grid
+
+
+## Moves what animates over the cells at rest, each frame while anything does: captured space
+## rising out of the floor in the sweep's stagger (open floor until its turn), new walls snapping
+## up past their height, and a locked pen's floor pulsing. Only those cells are touched.
+func _animate_cells() -> void:
+	var animating: bool = not (field._sweep.is_empty() and field._pulses.is_empty() and field._snaps.is_empty())
+	if not animating and not _animated:
+		return
+	_animated = animating
+	var buffer := _rest_buffer.duplicate()
+	var now: float = field._now
+	var reduced: bool = field._reduced()
+	var sweep: Dictionary = field._sweep
+	var c_open := Palette.c("open")
+	var c_filled := Palette.c("filled")
+	var c_sweep := Palette.c("filled_rim").lightened(0.2)
+	var done: Array[Vector2i] = []
+	for cell: Vector2i in sweep:
+		var o := (cell.y * _grid_width + cell.x) * STRIDE
+		var t: float = now - float(sweep[cell])
+		var k := t / float(field.SWEEP_FADE)
+		var rest := buffer[o + 5]
+		if t < 0.0:
+			_set_cell(buffer, o, IsoProjection.TILE_HEIGHT, c_open)
+			buffer[o + 18] = _show_grid
+		elif k >= 1.0:
+			done.append(cell)
+		else:
+			# Captured space rises out of the floor.
+			var height := rest if reduced else lerpf(IsoProjection.TILE_HEIGHT, rest, 1.0 - pow(1.0 - k, 3.0))
+			_set_cell(buffer, o, height, c_sweep.lerp(c_filled, k))
 	for cell in done:
 		sweep.erase(cell)
+	if not reduced:
+		for snap: Dictionary in field._snaps:
+			var k: float = clampf((now - float(snap["t0"])) / field.SNAP_TIME, 0.0, 1.0)
+			var bump := 1.0 + SNAP_OVERSHOOT * sin(k * PI) * (1.0 - k)
+			var rect := Rect2i(snap["cells"] as Rect2)
+			for y in range(rect.position.y, rect.end.y):
+				for x in range(rect.position.x, rect.end.x):
+					var o := (y * _grid_width + x) * STRIDE
+					if absf(buffer[o + 5] - IsoProjection.BLOCK_HEIGHT) < 0.001:
+						_set_height(buffer, o, IsoProjection.BLOCK_HEIGHT * bump)
+	var pulse := {}
+	var labels: PackedInt32Array = field.board.regions.labels
+	for p in field._pulses:
+		var cell: Vector2i = p["cell"]
+		var region := labels[cell.y * _grid_width + cell.x]
+		if _locked_cells.has(region):
+			pulse[region] = maxf(pulse.get(region, 0.0), 1.0 - (now - p["t0"]) / field.LOCK_PULSE)
+	var c_pen := Palette.c("pen_locked")
+	var c_pool := Palette.c("pool")
+	for region: int in pulse:
+		var color := c_pen.lerp(c_pen.lightened(0.45), pulse[region])
+		var pool_color := color.lerp(c_pool, 0.45)
+		for i in (_locked_cells[region] as PackedInt32Array):
+			var c := pool_color if _pools[i] == 1 else color
+			var o := i * STRIDE
+			buffer[o + 12] = c.r
+			buffer[o + 13] = c.g
+			buffer[o + 14] = c.b
+	_cells.multimesh.buffer = buffer
+
+
+static func _set_height(buffer: PackedFloat32Array, o: int, height: float) -> void:
+	buffer[o + 5] = height
+	buffer[o + 7] = height * 0.5
+
+
+static func _set_cell(buffer: PackedFloat32Array, o: int, height: float, color: Color) -> void:
+	_set_height(buffer, o, height)
+	buffer[o + 12] = color.r
+	buffer[o + 13] = color.g
+	buffer[o + 14] = color.b
+
+
+## Breaks the half that stood on `rect` (in cells) into chunks of snow, with a few red ones
+## for the lost mitten, that fly out from its middle and bounce on the ice.
+func shatter(rect: Rect2, rng: RandomNumberGenerator) -> void:
+	var count := clampi(int(rect.get_area() * 1.5), 10, 24)
+	var centre := rect.get_center()
+	var snow := Palette.c("filled")
+	var bad := Palette.c("bad")
+	for i in count:
+		var at := rect.position + Vector2(rng.randf() * rect.size.x, rng.randf() * rect.size.y)
+		var out := at - centre
+		out = out.normalized() if out.length() > 0.01 else Vector2.from_angle(rng.randf() * TAU)
+		var speed := rng.randf_range(1.5, 5.0)
+		_shards.append({
+			"pos": Vector3(at.x, rng.randf_range(0.2, 1.0) * IsoProjection.BLOCK_HEIGHT, at.y),
+			"vel": Vector3(out.x * speed + rng.randf_range(-1.0, 1.0), rng.randf_range(4.0, 8.0),
+				out.y * speed + rng.randf_range(-1.0, 1.0)),
+			"axis": (Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) + Vector3(0, 0.01, 0)).normalized(),
+			"spin": rng.randf_range(4.0, 12.0) * (1.0 if rng.randf() < 0.5 else -1.0),
+			"size": rng.randf_range(0.15, 0.35),
+			"t0": field._now,
+			"life": rng.randf_range(0.7, 1.2),
+			"color": bad if i % 3 == 0 else snow,
+		})
+	# The oldest go first when too many fly at once.
+	if _shards.size() > SHARDS_MAX:
+		_shards = _shards.slice(_shards.size() - SHARDS_MAX)
+
+
+## Chunks in the air, for the test state (counted with the field's particles).
+func shard_count() -> int:
+	return _shards.size()
+
+
+func _sync_shards() -> void:
+	var now: float = field._now
+	var dt := clampf(now - _shard_now, 0.0, 0.1)
+	_shard_now = now
+	_shards = _shards.filter(func(s: Dictionary) -> bool: return now - float(s["t0"]) < float(s["life"]))
+	var multimesh := _shard_mesh.multimesh
+	multimesh.instance_count = _shards.size()
+	_shard_mesh.visible = not _shards.is_empty()
+	for i in _shards.size():
+		var shard := _shards[i]
+		var vel: Vector3 = shard["vel"]
+		var pos: Vector3 = shard["pos"]
+		vel.y -= SHARD_GRAVITY * dt
+		pos += vel * dt
+		var size: float = shard["size"]
+		var floor_y := IsoProjection.TILE_HEIGHT + size * 0.5
+		if pos.y < floor_y and vel.y < 0.0:
+			# A dull bounce on the ice.
+			pos.y = floor_y
+			vel = Vector3(vel.x * 0.55, -vel.y * 0.3, vel.z * 0.55)
+		shard["vel"] = vel
+		shard["pos"] = pos
+		var k := (now - float(shard["t0"])) / float(shard["life"])
+		var shrink := 1.0 if k < 0.6 else 1.0 - (k - 0.6) / 0.4
+		var basis := Basis(shard["axis"] as Vector3, float(shard["spin"]) * (now - float(shard["t0"]))).scaled(Vector3.ONE * size * shrink)
+		multimesh.set_instance_transform(i, Transform3D(basis, pos))
+		multimesh.set_instance_color(i, shard["color"])
 
 
 func _sync_halves(board: Board) -> void:
@@ -236,9 +386,7 @@ func _sync_halves(board: Board) -> void:
 		var box := BoxMesh.new()
 		box.size = Vector3.ONE
 		mesh.mesh = box
-		var material := ShaderMaterial.new()
-		material.shader = _stripe_shader
-		mesh.material_override = material
+		mesh.material_override = Materials.stripe()
 		add_child(mesh)
 		_halves.append(mesh)
 	var scroll: float = 0.0 if field._reduced() else field._now * STRIPE_SPEED
@@ -254,7 +402,7 @@ func _sync_halves(board: Board) -> void:
 		mesh.transform = Transform3D(Basis.from_scale(Vector3(rect.size.x, height, rect.size.y)),
 			Vector3(rect.get_center().x, height * 0.5, rect.get_center().y))
 		var material := mesh.material_override as ShaderMaterial
-		material.set_shader_parameter("color", field._half_color(half))
+		material.set_shader_parameter("albedo", field._half_color(half))
 		material.set_shader_parameter("stripe", Palette.c("stripe"))
 		material.set_shader_parameter("dir", Vector2(half.direction))
 		material.set_shader_parameter("scroll", scroll)
@@ -274,8 +422,9 @@ func _sync_crews(board: Board) -> void:
 		var tip := Vector2(half.origin) + Vector2(0.5, 0.5) + Vector2(half.direction) * half.length
 		var target := maxf(half.target_length(board.grid), 0.01)
 		var height := IsoProjection.BLOCK_HEIGHT * lerpf(HALF_START, 1.0, clampf(half.length / target, 0.0, 1.0))
-		crew.texture = Sprites.texture("crew", field._half_color(half))
-		crew.flip_h = _faces_left(Vector2(half.direction))
+		var material := crew.material_override as ShaderMaterial
+		material.set_shader_parameter("picture", Sprites.texture("crew", field._half_color(half)))
+		material.set_shader_parameter("flip", _faces_left(Vector2(half.direction)))
 		var dig := 0.0 if field._reduced() else absf(sin(field._now * 10.0 + i)) * 0.06
 		_place(crew, Vector3(tip.x, height + dig, tip.y), CREW_HEIGHT, 0.3)
 
@@ -336,22 +485,25 @@ func _snow_around(grid: Grid, cell: Vector2i, reach: int) -> bool:
 	return true
 
 
-func _new_sprite() -> Sprite3D:
-	var sprite := Sprite3D.new()
-	sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sprite.shaded = false
-	sprite.alpha_cut = SpriteBase3D.ALPHA_CUT_OPAQUE_PREPASS
-	sprite.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+## A picture that faces the camera (in the shader, so it shares the board's FLAT shader rather
+## than compiling a Sprite3D's own), standing on its bottom edge.
+func _new_sprite() -> MeshInstance3D:
+	var quad := QuadMesh.new()
+	quad.center_offset = Vector3(0.0, 0.5, 0.0)
+	var sprite := MeshInstance3D.new()
+	sprite.mesh = quad
+	sprite.material_override = Materials.picture(null, Color.WHITE, true)
+	sprite.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(sprite)
 	return sprite
 
 
 ## Stands a sprite with its feet at `foot` (board space: x, height, y), `height` cells tall,
 ## drawn `lift` cells toward the camera.
-func _place(sprite: Sprite3D, foot: Vector3, height: float, lift: float) -> void:
-	var pixels := float(sprite.texture.get_height())
-	sprite.pixel_size = height / pixels
-	sprite.offset = Vector2(0.0, pixels * 0.5)
+func _place(sprite: MeshInstance3D, foot: Vector3, height: float, lift: float) -> void:
+	var texture: Texture2D = (sprite.material_override as ShaderMaterial).get_shader_parameter("picture")
+	var aspect := float(texture.get_width()) / float(texture.get_height())
+	sprite.scale = Vector3(height * aspect, height, 1.0)
 	sprite.position = foot + _camera.transform.basis.z * lift
 
 
@@ -398,7 +550,7 @@ func _sync_balls(board: Board) -> void:
 		creature.scale = Vector3.ONE * ball.radius * CREATURE_SIZE
 		creature.face(ball.velocity, 0.0 if frozen else dt, fresh or reduced)
 		var still := frozen or reduced
-		creature.animate(now, dt, ball.velocity.length() / (ball.radius * CREATURE_SIZE), still)
+		creature.animate(now, dt, ball.velocity.length() * ball.pace / (ball.radius * CREATURE_SIZE), still)
 		var locked: bool = field._shows_locked(ball.locked)
 		var tint := Color(0.78, 0.95, 0.85) if locked else Color.WHITE
 		if frozen:
@@ -406,4 +558,4 @@ func _sync_balls(board: Board) -> void:
 		creature.set_tint(tint)
 		var r := ball.radius
 		_shadows[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r * 2.8), Vector3(ball.position.x, IsoProjection.TILE_HEIGHT + 0.005, ball.position.y))
-		(_shadows[i].material_override as StandardMaterial3D).albedo_color = Color(0.06, 0.18, 0.32, 0.22 if locked else 0.34)
+		(_shadows[i].material_override as ShaderMaterial).set_shader_parameter("albedo", Color(0.06, 0.18, 0.32, 0.22 if locked else 0.34))
