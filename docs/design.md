@@ -76,6 +76,8 @@ The title picks a **difficulty** (`Run.DIFFICULTIES`); everything above is Norma
 | Normal | ×1 | ×1 | 3 | 5 |
 | Expedition | ×0.9 | ×1.08 | 2 | 5 |
 
+Winning at Expedition opens the **difficulty ladder**, Expedition +1 to +5 (see Between runs).
+
 Relaxed was tuned on the balance bot's newcomer profile to win at least 25% of runs and lose at most 10% on stage 1 (120 runs on seeds 1000–1119: 30% and 0%; Normal gives that profile 2% and 11%). The best score is kept per difficulty (`save.cfg` section `best` for Normal, `best_relaxed` and `best_expedition`).
 
 **Modes** (`Run.mode`):
@@ -188,6 +190,49 @@ Every event can be left with "Move on" (or Esc). Each run's events go in its his
 
 **Phase 3 retune** (60 runs a tier, seeds 1000–1059, [balance.md](balance.md); the bot takes the table's route, buys a random card it can afford at a trading post, gambles with 3 mittens or more and leaves the elder). The gate: each boss cleared by the average tier in 60–85% of its attempts, with no stalls. First pass: six stalls, all on the Old Bull (sharing a space too small to split, so the "huddles alone" rule became "won't share"), and the bosses far too easy for the average bot (Bull 93–96%, Leopard 83–93%, Storm 97–100%), with the extra upgrades from events lifting average wins to 47–52%. A sinking ring made the Storm easier, not harder (smaller spaces, same room), hence the room shrinking with the floe. The limit barely moved any boss; what fails one is running out of mittens, so busier, faster stages did: the Bull's stage went from 4 creatures at 11% and 1.05× to 6 at 8% and 1.2×, the Leopard's from 5 at 7% and 1.25× to 7 at 4.5% and 1.35× (plus the boss seal's 3 s and 4 cells), and the Storm's from 4.3% and 1.45× to 3.5% and 1.5× (every 3 walls, a 1 s warning, at most 3 rings). Endless keeps the old finale numbers as its base. The same run found Crowd Warmth clearing stage 11 with no wall (now capped). Now, average tier: the Bull 78%, the Leopard 80%, the Storm 83% (on 120 seeds, 73%, 80% and 77%); wins: random 0%, novice 5%, average 32%, expert 93% (after Phase 2: 0%, 2%, 35% and 100%); no stalls in any tier. Bosses are walls by design: the novice clears 49% and 39% of its attempts at the Bull and the Leopard. These are provisional until real runs agree.
 
+### Between runs (Phase 4)
+
+**The save.** `user://save.cfg` has a `version` key (`SaveFile.VERSION`, now 1). `SaveFile.open()` migrates an older file one step at a time and writes it back. It never writes a newer save down to an older version. A save from before versioning keeps its settings and best scores. If anything was ever played (a best, a Daily floe or a logged run), the migration opens the whole unlock tree and records the furthest stage, so nobody who played before loses the pool they had. Each best is keyed by its difficulty (`best`, `best_expedition_3`...).
+
+**Saving a run.** A run is saved between stages only: at each stage's intro, and after each clear, pick, reroll, banish and route choice (`[run]`, the whole `Run.to_save()` packed with `Marshalls.variant_to_base64`, because ConfigFile reorders dictionary keys and rounds floats). The save holds the RNG state and the upgrades in the order they were taken (that order decides Q and E), so a reloaded run deals the same offers, floes and events as one never saved (a test plays 5 stages with the expert bot, saving and reloading after every step, against one that never saves). The title shows **Continue** with the saved stage, score, difficulty and leader. A stage left halfway restarts from its intro. A run's save is cleared when it ends; a save from another `Run.SAVE_VERSION` is dropped.
+
+**Bestiary** (Camp). Every creature, hazard and boss gets an entry the first time it's on the ice (`Progress.meet_stage`, from `Bestiary.on_stage`). An entry shows its model turning slowly (still under reduced motion), its habit text and a counter: creatures huddled, stages met, bosses beaten. Unmet entries show as "?". Every run counts, Zen included.
+
+**Field notes and the unlock tree** (Camp, Field notes). A finished run pays a note per stage cleared and per stage goal met, plus 3 for a win; Endless pays for what it adds after the win; Zen pays nothing. Notes buy nodes in three branches, each bought in order (`Unlocks.NODES`, 46 notes in all):
+
+| Branch | Nodes (cost) |
+| --- | --- |
+| Upgrades | Old tricks (2), New actives (3), Field craft (4), Big plays (5), Hard bargains (6), Legends (8) |
+| Creatures | Penguin cousins (2), Little ones (3), Big company (4) |
+| Floes | Broken floes (2), Round floes (3), Far floes (4) |
+
+A new player starts with 20 upgrades, four special creatures (Swift, Big, Splitter, Drifter) and four floe shapes (open, cut corners, ice isle, the bay). Locked upgrades are never offered, dealt at a trading post or won in a gamble. Locked creatures and floes only leave Endless's cycles and the hard route's draw: the twelve table stages are always the same, so a seed plays the same for everyone. Only standard runs are locked; Daily, seeded and Zen runs have everything. The average bot buys the whole tree in about 5 runs ([balance-progress.md](balance-progress.md)).
+
+**Difficulty ladder.** Winning at Expedition opens Expedition +1, and winning each rung opens the next, up to +5. Each rung adds one rule to those below it (`Run.LADDER`), shown on the intro under the difficulty:
+
+1. Huddle limit −15%.
+2. Two fewer mittens at most (the start is unchanged).
+3. Two more meltwater pools on every floe.
+4. Creatures slide 12% faster.
+5. One fewer reroll on every pick.
+
+The expert bot wins 91% of plain Expedition runs, then 84%, 69%, 64% and 56% from +1 to +4. +5 is measured with the minmaxer, which rerolls: 90% at +4 and 73% at +5. The first, weaker rules left two rungs doing nothing, and starting with one mitten lost a fifth of the expert's runs on stage 1.
+
+**Expedition leaders** (Camp, Leaders; chosen beside the difficulty on the title). The Crew is everyone's first. Four more each bring a perk and a quirk, and each is unlocked by a milestone. A Daily floe is always led by the Crew.
+
+| Leader | Perk | Quirk | Unlocked by |
+| --- | --- | --- | --- |
+| Digger Mo | 2 Sharper Shovels | Huddle limit −8% | Win a run |
+| Old Salt | A Fish Bucket; fish piles count twice at the trading post | One fewer reroll | Catch 25 fish piles |
+| Scout Wren | Survey and Long Handles; 2 more banishes | Picks from 2 cards, not 3 | Reach Endless 3 |
+| Quartermaster Bo | Spare Mittens | Points −15% | Meet 15 stage goals |
+
+Each is a sidegrade, within a few points of the Crew's win rate for every tier ([balance-progress.md](balance-progress.md)). Scout's first quirk, faster creatures, cost the average bot 19 points: the bot can't use Survey or banishes, and Survey rules out Twin Crews. So the quirk became two cards on each pick, and Long Handles joined the perk.
+
+**Wardrobe** (Camp). Hats and scarves for the plain penguins (no other kind is dressed, so a creature's kind always reads from its shape), a parka pattern for the crew (the crew's colour stays; only trim and pattern change) and igloo skins (all pale, so an igloo still reads as snow). Each is unlocked by a milestone: a top hat for beating the Old Bull, a sou'wester for 3 Daily floes, earmuffs for huddling 300 creatures; striped and knitted scarves for a first run and beating the Storm; striped, fur and patchwork parkas for the Leopard Seal, an Expedition win and a full bestiary; blue, aurora and candy igloos for a win, Endless 3 and Expedition +5. The page lists what's still locked and how close each milestone is.
+
+**Measured** in [balance-progress.md](balance-progress.md): `dev -Balance --locked`, `--leader=<id>` and `--difficulty=expedition_<n>`, with columns for field notes per run and runs to unlock the tree. `dev -Shots --phase=4` shoots the title with Continue, each Camp page at 100% and 150%, a continued run, the intro with a leader and rung, a dressed board and the end screen's rewards.
+
 ### Ball types
 
 | Ball | Behaviour | Habit (2026-12-03) |
@@ -290,11 +335,12 @@ Title → Run start → Stage intro (balls, pen limit, floe shape, boss, mutator
 
 - **Pause** with Esc or P: resume, restart run, settings, quit to title.
 - **Pause** also happens by itself when the window or the game's frame loses focus. Restart run and Quit to title ask for a second press.
-- **Title:** Start run, a difficulty row (with that difficulty's best), Daily floe (today's best), More modes (Zen, a seed box, Run history) and Settings. **Run history** lists the last 20 runs a player played (`user://runs.jsonl`, leaving out staged and test runs): date, mode, difficulty, how far it got, score and upgrades.
+- **Title:** Continue (when a run is saved, with its stage, score, difficulty, mode and leader), Start run, a difficulty row (with that difficulty's best; the ladder's rungs once unlocked) and beside it the leader (once there's a choice, with the leader's perk and quirk under it), Daily floe (today's best), More modes (Zen, a seed box, Run history), Camp (with the field notes to spend, when something can be bought) and Settings. **Run history** lists the last 20 runs a player played (`user://runs.jsonl`, leaving out staged and test runs): date, mode, difficulty, how far it got, score and upgrades.
 - **Pause** also lists the upgrades held, two columns with stacks and a line each, and the run's seed.
 - **Settings:** volume (master, music, sound effects), music track (rotate all, or one of the five), game speed, reduced motion, colour-blind-safe palette, show grid, tutorial tips, arrow keys aim, text size (100%, 125%, 150%). Two columns; one, scrolling, when larger text leaves no room. One schema in `scripts/settings.gd` drives the screen, the defaults and the sanitiser; each change is saved at once. Reduced motion starts on if the browser asks for it.
 - **Tutorial:** tips over the bottom of the field on stages 1 and 2, one at a time, each until the player has done what it teaches (build, turn) or for a few seconds (danger, two balls). Tab hides them for good; they turn themselves off after stage 2, and the stage-clear screen says so. Settings can turn them back on. No separate tutorial mode.
-- **Saving:** best score, best stage and settings are saved locally. Runs aren't saved mid-run (stretch goal).
+- **Saving:** settings, the best score and stage per difficulty, the progress between runs and a run in progress are saved locally, in one versioned file (see Between runs).
+- **Camp** (from the title): Field notes (the unlock tree), Bestiary, Leaders and Wardrobe (see Between runs).
 
 ## 9. Controls
 

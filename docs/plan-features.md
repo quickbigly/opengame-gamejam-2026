@@ -192,18 +192,18 @@ Build them in this order (cheapest habit first):
 
 ## Phase 4: Between runs
 
-- [ ] **Save versioning** (S). A `version` key in `save.cfg` and a migration step. This comes before anything else in this phase.
-- [ ] **Save mid-run** (M). `Run` and the board between stages only: the clear and pick screens are the save points, so no snapshot of a stage in play is needed. Continue appears on the title.
-- [ ] **Bestiary** (M). Creatures, hazards and bosses unlock when first met, each showing its model, habit text and a counter ("huddled 214").
-- [ ] **Difficulty ladder** (M). Winning at Expedition unlocks Expedition +1 to +5, each adding one rule (a tighter limit, one fewer mitten, more pools, faster creatures, one fewer reroll).
-- [ ] **Expedition leaders** (M). Four starting characters with a perk and a quirk each, unlocked by milestones (for example, win once, reach Endless stage 15).
-- [ ] **Unlock tree** (L). Field notes earned per run (from stage reached and goals met) unlock upgrades, creatures and floes into the pool. Start with a pool smaller than today's, with everything that's there now unlocked within roughly 5 runs.
-- [ ] **Cosmetics** (M). Hats and scarves for the penguins, parka colours for the crews and igloo skins, unlocked by milestones and chosen on a wardrobe screen. They never change shapes or marks that carry a creature's kind.
+- [x] **Save versioning** (S). A `version` key in `save.cfg` and a migration step. This comes before anything else in this phase. (Built: `SaveFile`. A save from before versioning that was ever played gets the whole unlock tree.)
+- [x] **Save mid-run** (M). `Run` and the board between stages only: the clear and pick screens are the save points, so no snapshot of a stage in play is needed. Continue appears on the title. (Built: also saved at each stage's intro, so a stage left halfway restarts from its intro.)
+- [x] **Bestiary** (M). Creatures, hazards and bosses unlock when first met, each showing its model, habit text and a counter ("huddled 214").
+- [x] **Difficulty ladder** (M). Winning at Expedition unlocks Expedition +1 to +5, each adding one rule (a tighter limit, one fewer mitten, more pools, faster creatures, one fewer reroll). (Built: "one fewer mitten" is two fewer at most, not one fewer to start. Starting with one mitten lost a fifth of the expert bot's runs on stage 1. The expert wins 91%, then 84, 69, 64 and 56%; see [balance-progress.md](balance-progress.md).)
+- [x] **Expedition leaders** (M). Four starting characters with a perk and a quirk each, unlocked by milestones (for example, win once, reach Endless stage 15). (Built: Digger Mo, Old Salt, Scout Wren and Quartermaster Bo.)
+- [x] **Unlock tree** (L). Field notes earned per run (from stage reached and goals met) unlock upgrades, creatures and floes into the pool. Start with a pool smaller than today's, with everything that's there now unlocked within roughly 5 runs. (Built: 46 notes; the average bot earns about 10.6 a run, so 5 runs. Creatures and floes are locked out of Endless and the hard route only; the twelve table stages never change.)
+- [x] **Cosmetics** (M). Hats and scarves for the penguins, parka colours for the crews and igloo skins, unlocked by milestones and chosen on a wardrobe screen. They never change shapes or marks that carry a creature's kind. (Built: parkas change pattern and trim, not colour, because the crew's colour is a mark. Only the plain penguin dresses.)
 
 ### Gate
 
-- [ ] An old `save.cfg` from before this phase loads with its best scores and settings intact.
-- [ ] A saved run, reloaded, plays the same as one that wasn't saved (same seed, same picks, same next offer).
+- [x] An old `save.cfg` from before this phase loads with its best scores and settings intact. (`test_progress.gd`)
+- [x] A saved run, reloaded, plays the same as one that wasn't saved (same seed, same picks, same next offer). (`test_progress.gd`: 5 stages with the expert bot, reloaded after every step.)
 
 ## Phase 5: More modes
 

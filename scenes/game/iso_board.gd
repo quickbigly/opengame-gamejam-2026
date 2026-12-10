@@ -572,7 +572,7 @@ func _sync_balls(board: Board) -> void:
 			continue
 		var ball := board.balls[i]
 		# A slot whose ball changed kind (a Splitter burst, a new stage) gets the right model.
-		if i >= _balls.size() or _balls[i].kind != ball.kind:
+		if i >= _balls.size() or _balls[i].kind != ball.kind or _balls[i].dress != Creature.dress_key(ball.kind):
 			var creature := Creature.of_kind(ball.kind, i * 1.7)
 			add_child(creature)
 			if i < _balls.size():

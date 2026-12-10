@@ -1717,16 +1717,19 @@ func _clear_stage() -> void:
 	_events.append({"type": "cleared"})
 
 
-## Marks a pen's balls as its lock state says; reports a pen that just locked. Returns whether it did.
+## Marks a pen's balls as its lock state says; reports a pen that just locked, with the kinds of the
+## creatures it just huddled (for the bestiary). Returns whether it did.
 func _lock_pen(pen: Pen, wall_id: int, by_domino: bool) -> bool:
 	var newly_locked := false
+	var kinds: Array[int] = []
 	for ball in pen.balls:
 		if pen.locked and not ball.locked:
 			newly_locked = true
+			kinds.append(ball.kind)
 		ball.locked = pen.locked
 		if pen.locked:
 			ball.netted = false
 	if newly_locked:
 		_events.append({"type": "pen_locked", "region": pen.region, "area": pen.area, "limit": pen.limit,
-			"cell": pen.balls[0].cell(), "wall_id": wall_id, "domino": by_domino})
+			"cell": pen.balls[0].cell(), "wall_id": wall_id, "domino": by_domino, "kinds": kinds})
 	return newly_locked

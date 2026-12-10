@@ -21,7 +21,14 @@ const TURN_RATE := 22.0
 ## A Drifter spins in its tube this fast, radians per second.
 const SPIN_RATE := 2.6
 
+## The wardrobe (Cosmetics): the hat and scarf every plain penguin wears ("none" for none). Set
+## from the save; a model built before a change keeps what it wore (see dress).
+static var hat := "none"
+static var scarf := "none"
+
 var kind := Ball.Kind.BASIC
+## What this model was built wearing (dress_key()), so the board can rebuild it after a change.
+var dress := ""
 ## Which ball this model shows: when the slot is given another ball it snaps to the new heading.
 var ball: Ball
 ## Facing, radians about +Y (0 faces +X).
@@ -46,6 +53,7 @@ static var _material_cache := {}
 static func of_kind(ball_kind: Ball.Kind, phase := 0.0) -> Creature:
 	var creature := Creature.new()
 	creature.kind = ball_kind
+	creature.dress = dress_key(ball_kind)
 	creature._phase = phase
 	match ball_kind:
 		Ball.Kind.BIG:
@@ -65,6 +73,12 @@ static func of_kind(ball_kind: Ball.Kind, phase := 0.0) -> Creature:
 		_:
 			creature._build_bird(ball_kind)
 	return creature
+
+
+## What a kind wears now: "hat/scarf" for the plain penguin, "" for every other kind (each keeps
+## its own mark).
+static func dress_key(ball_kind: Ball.Kind) -> String:
+	return "%s/%s" % [hat, scarf] if Cosmetics.dresses(ball_kind) else ""
 
 
 ## Turns toward the ball's heading (or spins, for a Drifter). `snap` turns at once.
@@ -168,6 +182,11 @@ func _build_bird(bird_kind: Ball.Kind) -> void:
 	if chick:
 		shoulder = Vector3(-0.05, 1.6, 0.92)
 	_add_flippers(_body, shoulder, puffin or chick)
+	if Cosmetics.dresses(bird_kind):
+		if hat != "none":
+			_add_mesh(_body, _cached("hat " + hat, func() -> ArrayMesh: return _hat_mesh(hat)))
+		if scarf != "none":
+			_add_mesh(_body, _cached("scarf " + scarf, func() -> ArrayMesh: return _scarf_mesh(scarf)))
 	var foot_mesh := _cached("bird_foot %d" % bird_kind, func() -> ArrayMesh:
 		var color := ORANGE
 		match bird_kind:
@@ -383,6 +402,35 @@ static func _bird_mesh(bird_kind: Ball.Kind) -> ArrayMesh:
 				var at := top + Vector3(cos(a) * 0.36, 0.0, sin(a) * 0.36)
 				b.cone(at, at + Vector3(0.0, 0.38, 0.0), 0.08, 0.08, Color("#ffd25a"), 6)
 	return b.mesh()
+
+
+## A wardrobe hat (Cosmetics) on the plain penguin's head (centre (0.18, 2.95, 0), radius 0.78).
+## None is a bobble hat, the shy penguin's mark.
+static func _hat_mesh(id: String) -> ArrayMesh:
+	var b := Builder.new()
+	var head := Vector3(0.18, 2.95, 0.0)
+	match id:
+		"top_hat":
+			var black := Color("#23262e")
+			b.cylinder(head + Vector3(0.0, 0.55, 0.0), head + Vector3(0.0, 0.61, 0.0), 0.68, black, 16)
+			b.cylinder(head + Vector3(0.0, 0.58, 0.0), head + Vector3(0.0, 1.4, 0.0), 0.44, black, 16)
+			b.cylinder(head + Vector3(0.0, 0.61, 0.0), head + Vector3(0.0, 0.76, 0.0), 0.455, Color("#c8343a"), 16)
+		"souwester":
+			var yellow := Color("#f2c14e")
+			b.ellipsoid(head + Vector3(-0.04, 0.5, 0.0), Vector3(0.74, 0.5, 0.74), yellow)
+			b.ellipsoid(head + Vector3(-0.14, 0.42, 0.0), Vector3(1.08, 0.07, 0.98), Color("#e0aa34"))
+		"earmuffs":
+			b.ellipsoid(head + Vector3(-0.06, 0.0, 0.0), Vector3(0.1, 0.86, 0.86), Color("#5b636c"))
+			for side in [1.0, -1.0]:
+				b.ellipsoid(head + Vector3(-0.06, 0.0, 0.82 * side), Vector3(0.32, 0.32, 0.16), Color("#f08fb0"))
+	return b.mesh()
+
+
+## A wardrobe neck warmer (Cosmetics): a snug striped ring with no tail, unlike the speed
+## skater's long red scarf.
+static func _scarf_mesh(id: String) -> ArrayMesh:
+	var palette := [Color("#3d7fd9"), Color("#f3f6f9")] if id == "stripes" else [Color("#3aa35b"), Color("#f2c14e")]
+	return Builder.new().striped_torus(Vector3(0.05, 2.25, 0.0), 0.74, 0.17, palette, 12).mesh()
 
 
 static func _walrus_mesh() -> ArrayMesh:

@@ -124,8 +124,9 @@ static var overrides := {}
 
 
 ## Stage numbers start at 1. Numbers past count() are Endless stages. With the run's seed (0 or
-## more), an Endless stage from ENDLESS_MUTATORS_FROM rolls its mutator.
-static func stage(number: int, seed_value := -1) -> Dictionary:
+## more), an Endless stage from ENDLESS_MUTATORS_FROM rolls its mutator. `locks` (Unlocks, through
+## Run) keeps "kinds" and "shapes" out of Endless's cycles; the stages before it never change.
+static func stage(number: int, seed_value := -1, locks := {}) -> Dictionary:
 	if number <= STAGES.size():
 		if overrides.has(number):
 			return STAGES[maxi(number, 1) - 1].merged(overrides[number], true)
@@ -134,16 +135,19 @@ static func stage(number: int, seed_value := -1) -> Dictionary:
 	var last: Dictionary = STAGES[STAGES.size() - 1]
 	var balls := mini(last["balls"] + (extra + 1) / 2, ENDLESS_MAX_BALLS)
 	var kinds: Array = last["kinds"].duplicate()
+	var cycle: Array = ENDLESS_KIND_CYCLE.filter(func(kind: int) -> bool: return not locks.get("kinds", []).has(kind))
 	for i in extra / 2:
-		kinds.append(ENDLESS_KIND_CYCLE[i % ENDLESS_KIND_CYCLE.size()])
+		kinds.append(cycle[i % cycle.size()])
 	kinds.resize(mini(kinds.size(), balls))
+	var shapes: Array = FloeShape.ALL.filter(func(shape: String) -> bool:
+		return shape != FloeShape.OPEN and not locks.get("shapes", []).has(shape))
 	var result := {
 		"balls": balls,
 		"limit": maxf(ENDLESS_BASE["limit"] * pow(ENDLESS_SHRINK, extra), ENDLESS_FLOOR),
 		"speed": minf(ENDLESS_BASE["speed"] + ENDLESS_SPEED_STEP * extra, ENDLESS_MAX_SPEED),
 		"kinds": kinds,
 		# Every shape but the open floe, round and round.
-		"shape": FloeShape.ALL[1 + (extra - 1) % (FloeShape.ALL.size() - 1)],
+		"shape": shapes[(extra - 1) % shapes.size()],
 		"pools": mini(3 + extra / 4, ENDLESS_MAX_POOLS) if extra % 2 == 1 else 0,
 		"igloos": mini(2 + extra / 8, ENDLESS_MAX_IGLOOS) if extra % 2 == 0 else 0,
 		"holes": 0,
@@ -165,9 +169,10 @@ static func biome(number: int) -> String:
 
 ## The routes to a stage: the table's floe, and (but for a boss) a harder one on another shape with
 ## one more mutator, which pays an extra pick. Each carries "route" (0 or 1). From the run's seed,
-## never the run's own random numbers.
-static func variants(number: int, seed_value: int) -> Array[Dictionary]:
-	var main: Dictionary = stage(number, seed_value).duplicate(true)
+## never the run's own random numbers. `locks` keeps floe shapes out of the hard route's draw (and
+## creatures and shapes out of Endless: stage()).
+static func variants(number: int, seed_value: int, locks := {}) -> Array[Dictionary]:
+	var main: Dictionary = stage(number, seed_value, locks).duplicate(true)
 	main["route"] = 0
 	if main.has("boss"):
 		return [main]
@@ -178,7 +183,7 @@ static func variants(number: int, seed_value: int) -> Array[Dictionary]:
 	picker.seed = hash([seed_value, number, "route"])
 	var shapes: Array[String] = []
 	for shape in FloeShape.ALL:
-		if shape != FloeShape.OPEN and shape != main["shape"]:
+		if shape != FloeShape.OPEN and shape != main["shape"] and not locks.get("shapes", []).has(shape):
 			shapes.append(shape)
 	hard["shape"] = shapes[picker.randi_range(0, shapes.size() - 1)]
 	var mutators: Array = hard.get("mutators", []).duplicate()

@@ -60,7 +60,7 @@ const ART := {
 		'<path d="M8 26Q10 12 24 11Q36 11 40 18L36 22Q30 20 24 21Q14 22 12 30Z" fill="#ff8a9a" stroke="#d9586d" stroke-width="1.2"/><path d="M18 14L17 22M24 12L24 21M30 12L30 20" stroke="#d9586d" stroke-width="1.2"/><circle cx="36" cy="15" r="1.6" fill="#131b28"/><path d="M40 16Q46 8 47 4M39 14Q43 6 42 2" fill="none" stroke="#d9586d" stroke-width="1"/><path d="M16 22L14 28M22 22L21 28M28 21L28 27" stroke="#d9586d" stroke-width="1"/>',
 		48, 32],
 	"crew": [
-		'<path d="M22 6L25 30" stroke="#6b4a2f" stroke-width="2" stroke-linecap="round"/><path d="M21 29L29 29L27.5 36L22.5 36Z" fill="#9fb3c4"/><rect x="5" y="15" width="15" height="16" rx="5" fill="{c}"/><rect x="6" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><rect x="14" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><path d="M17 19L23 16" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="12.5" cy="10" r="7" fill="{c}"/><circle cx="13.5" cy="10.5" r="4.5" fill="#f1c9a2"/><circle cx="15" cy="10" r=".9" fill="#2a1b15"/>',
+		'<path d="M22 6L25 30" stroke="#6b4a2f" stroke-width="2" stroke-linecap="round"/><path d="M21 29L29 29L27.5 36L22.5 36Z" fill="#9fb3c4"/><rect x="5" y="15" width="15" height="16" rx="5" fill="{c}"/><rect x="6" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><rect x="14" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><path d="M17 19L23 16" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="12.5" cy="10" r="7" fill="{c}"/>{parka}<circle cx="13.5" cy="10.5" r="4.5" fill="#f1c9a2"/><circle cx="15" cy="10" r=".9" fill="#2a1b15"/>',
 		30, 38],
 	# Interface icons (UiStyle): a life, a life spent, a locked pen's padlock ({c}: its colour).
 	"mitten": [
@@ -72,6 +72,16 @@ const ART := {
 	"lock": [
 		'<path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="{c}" stroke-width="2.6" stroke-linecap="round"/><rect x="4.5" y="10.5" width="15" height="11" rx="2.5" fill="{c}" stroke="#082731" stroke-width="1.5"/><circle cx="12" cy="15.5" r="1.6" fill="#082731"/>',
 		24, 24],
+}
+
+## The crews' parka from the wardrobe (Cosmetics): drawn over the crew's own colour, which never
+## changes (it says which wall half the crew digs).
+static var parka := "classic"
+const PARKAS := {
+	"classic": "",
+	"striped": '<rect x="5" y="20" width="15" height="2.2" fill="#f3f6f9" fill-opacity=".85"/><rect x="5" y="25.5" width="15" height="2.2" fill="#f3f6f9" fill-opacity=".85"/>',
+	"fur": '<circle cx="13.5" cy="10.5" r="5.4" fill="none" stroke="#f5edd9" stroke-width="2.4"/><rect x="5" y="27.5" width="15" height="3.5" rx="1.6" fill="#f5edd9"/>',
+	"patchwork": '<rect x="6.5" y="17.5" width="6" height="5.5" rx="1" fill="#000" fill-opacity=".22"/><rect x="12.5" y="23.5" width="6" height="5.5" rx="1" fill="#fff" fill-opacity=".3"/><path d="M6.5 17.5h6v5.5h-6z M12.5 23.5h6v5.5h-6z" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width=".6" stroke-dasharray="1 1"/>',
 }
 
 static var _cache := {}
@@ -90,11 +100,11 @@ static func icon(art_name: String, height: float, tint := Color.WHITE) -> Textur
 
 
 static func _rasterise(art_name: String, tint: Color, scale: float, mipmaps: bool) -> Texture2D:
-	var key := "%s %s %.3f" % [art_name, tint.to_html(false), scale]
+	var key := "%s %s %.3f %s" % [art_name, tint.to_html(false), scale, parka if art_name == "crew" else ""]
 	if _cache.has(key):
 		return _cache[key]
 	var art: Array = ART[art_name]
-	var body: String = (art[0] as String).replace("{c}", "#" + tint.to_html(false))
+	var body: String = (art[0] as String).replace("{parka}", PARKAS.get(parka, "")).replace("{c}", "#" + tint.to_html(false))
 	var svg := '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">%s</svg>' % [art[1], art[2], art[1], art[2], body]
 	var image := Image.new()
 	var error := image.load_svg_from_string(svg, scale)

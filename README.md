@@ -20,12 +20,14 @@ dev --stage=8 --route=1 :: start at a stage (--seed=N --shape=<id> --pools=N; --
 dev -Test         :: headless tests (exit code 1 on any failure)
 dev -Balance      :: balance report: seeded bot runs at four skill tiers (--runs=N --out=docs/balance.md --real)
 dev -Balance --strength :: how much each upgrade helps, on paired seeds (--only=id,id --out=docs/upgrade-strength.md)
-dev -Balance --difficulty=relaxed :: the same at another difficulty (docs/balance-relaxed.md)
+dev -Balance --difficulty=relaxed :: the same at another difficulty (docs/balance-relaxed.md); =expedition_3 for a ladder rung
+dev -Balance --leader=digger :: every run led by an expedition leader (docs/balance-progress.md)
+dev -Balance --locked :: a new player's pool: only what the unlock tree starts with
 dev -Balance --tune=limit:1.4,lives:5 :: try difficulty numbers (limit, speed, lives, cap) before setting them
 dev -Balance --stage=8:limit:0.05,balls:7 :: try one stage's numbers before setting them in StageTable
 dev -Balance --no-terrain :: stages without igloos, breathing holes or hazards (=igloos or =holes for one)
 dev -Sounds       :: regenerate the synthesised sound effects and music in audio\
-dev -Shots --out=C:\temp\shots :: screenshot tour of every screen
+dev -Shots --out=C:\temp\shots :: screenshot tour of every screen, on a scratch save (--phase=4: just the camp and a saved run)
 dev -Web          :: export the web build to build\web, with receipt.json (file hashes)
 dev -WebTest      :: export the test build (state, stepped clock, plants) to build\web-test
 dev -Editor       :: open the Godot editor

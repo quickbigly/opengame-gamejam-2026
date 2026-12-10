@@ -1,10 +1,10 @@
 extends Node
 ## Autoload "Settings": the player's settings, from one schema. Each change is sanitised, saved
-## to the [settings] section of user://save.cfg at once and applied live. Read once at boot.
+## to the [settings] section of the save (SaveFile) at once and applied live. Read once at boot,
+## which also brings an older save up to date.
 
 signal changed
 
-const SAVE_PATH := "user://save.cfg"
 const SECTION := "settings"
 
 ## One entry per setting, in the order the settings screen shows them. Volumes are 0 to 1; a
@@ -28,8 +28,10 @@ const SCHEMA: Array[Dictionary] = [
 	{"key": "colorblind", "label": "Colour-blind palette", "default": false},
 	{"key": "ui_scale", "label": "Text size", "default": "1.0", "options": ["1.0", "1.25", "1.5"],
 		"option_labels": ["100%", "125%", "150%"]},
+	# The title's difficulty: the ladder's rungs (expedition_1 to _5) show once Progress unlocks them.
 	{"key": "difficulty", "label": "Difficulty", "default": "normal", "hidden": true,
-		"options": ["relaxed", "normal", "expedition"], "option_labels": ["Relaxed", "Normal", "Expedition"]},
+		"options": ["relaxed", "normal", "expedition", "expedition_1", "expedition_2", "expedition_3", "expedition_4", "expedition_5"],
+		"option_labels": ["Relaxed", "Normal", "Expedition", "Expedition +1", "Expedition +2", "Expedition +3", "Expedition +4", "Expedition +5"]},
 ]
 
 var _values := {}
@@ -38,8 +40,13 @@ var storage_ok := true
 
 
 func _ready() -> void:
-	var config := ConfigFile.new()
-	var loaded := config.load(SAVE_PATH) == OK
+	reload()
+
+
+## Reads every setting from the save (defaults for any missing) and applies them.
+func reload() -> void:
+	var config := SaveFile.open()
+	var loaded := config.has_section(SECTION)
 	for entry in SCHEMA:
 		var key: String = entry["key"]
 		var value: Variant = entry["default"]
@@ -124,11 +131,9 @@ func _set_bus(bus_name: String, level: float) -> void:
 
 
 func _save() -> void:
-	var config := ConfigFile.new()
-	config.load(SAVE_PATH)  # keep the other sections (best score)
-	for key in _values:
-		config.set_value(SECTION, key, _values[key])
-	storage_ok = config.save(SAVE_PATH) == OK
+	storage_ok = SaveFile.update(func(config: ConfigFile) -> void:
+		for key in _values:
+			config.set_value(SECTION, key, _values[key]))
 
 
 static func _system_prefers_reduced_motion() -> bool:

@@ -1,6 +1,7 @@
 extends CanvasLayer
-## The menu screens, built in code: title, modes, run history, stage intro, stage clear, the
-## event between stages, upgrade pick, the route to the next floe, end of run, pause and settings. One screen shows at a time over the field, straight on a veil over the
+## The menu screens, built in code: title, modes, run history, the camp (field notes, bestiary,
+## leaders, wardrobe), stage intro, stage clear, the event between stages, upgrade pick, the route
+## to the next floe, end of run, pause and settings. One screen shows at a time over the field, straight on a veil over the
 ## sea (no panels; see UiStyle). Mouse, or arrows and Enter; Esc goes back where there's
 ## somewhere to go back to. Exactly one control has focus, and the pointer moves it. Focus
 ## changes and presses make a sound.
@@ -26,6 +27,9 @@ signal trade_pressed(index: int)
 signal gamble_pressed
 signal elder_pressed(id: String)
 signal leave_pressed
+signal continue_run_pressed
+## The player changed the progress here: bought a node, chose a leader or a wardrobe item.
+signal progress_changed
 
 ## Seconds a destructive button stays armed for its confirming second press.
 const CONFIRM_TIME := 3.0
@@ -46,6 +50,11 @@ var _clock := 0.0
 var _title_bests := {}
 ## What the number keys do with a card (its index), when they don't pick an upgrade.
 var _card_action := Callable()
+## Between runs (main.gd sets it): what the camp pages show and change.
+var progress := Progress.new()
+## The run saved between stages, as main.gd sums it up ({} for none): stage, score, mode,
+## difficulty, leader.
+var saved_run := {}
 
 
 ## The game's name built from blocks of snow like the crews dig: each a square face over a
@@ -118,6 +127,75 @@ class KeyCap extends Control:
 		UiStyle.draw_key(self, Vector2.ZERO, text, 1.0, Palette.c("text"))
 
 
+## A small 3D stage for one model (a creature, an igloo) in the menus, seen from the game's own
+## camera angle under the board's kind of light, turning slowly (still under reduced motion).
+## Its own world, so nothing on the board shows in it.
+class ModelView extends SubViewportContainer:
+	var _viewport := SubViewport.new()
+	var _turntable := Node3D.new()
+	var _camera := Camera3D.new()
+	var _time := 0.0
+
+	## `view_size` in pixels; `span` is how many model units fit across; `height` is where the
+	## camera aims, in model units above the ground.
+	func _init(view_size: Vector2i, span := 7.0, height := 1.8) -> void:
+		stretch = true
+		custom_minimum_size = Vector2(view_size)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_viewport.own_world_3d = true
+		_viewport.transparent_bg = true
+		_viewport.size = view_size
+		add_child(_viewport)
+		var iso := IsoProjection.new()
+		_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+		_camera.keep_aspect = Camera3D.KEEP_WIDTH
+		_camera.size = span
+		_camera.transform = Transform3D(iso.basis, Vector3(0.0, height, 0.0) + iso.basis.z * 40.0)
+		_camera.far = 100.0
+		_viewport.add_child(_camera)
+		var light := DirectionalLight3D.new()
+		light.basis = Basis.looking_at(Vector3(-0.5, -1.0, 0.35).normalized())
+		light.light_energy = 1.1
+		_viewport.add_child(light)
+		var environment := Environment.new()
+		environment.background_mode = Environment.BG_CLEAR_COLOR
+		environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		environment.ambient_light_color = Color(0.7, 0.75, 0.9)
+		environment.ambient_light_energy = 0.45
+		var world := WorldEnvironment.new()
+		world.environment = environment
+		_viewport.add_child(world)
+		_viewport.add_child(_turntable)
+
+	## A creature's model, standing still, facing the camera's right.
+	static func creature(kind: Ball.Kind) -> Creature:
+		var model := Creature.of_kind(kind)
+		model.face(Vector2(1.0, 1.0), 0.0, true)
+		model.set_tint(Color.WHITE)
+		if kind == Ball.Kind.BIG or kind == Ball.Kind.BULL or kind == Ball.Kind.SEAL:
+			model.scale = Vector3.ONE * 1.25
+		elif kind == Ball.Kind.KRILL:
+			model.scale = Vector3.ONE * 1.8
+		return model
+
+	## Shows a model (Creature or Decor), or nothing for null.
+	func show_node(node: Node3D) -> void:
+		for child in _turntable.get_children():
+			child.queue_free()
+		if node:
+			_turntable.add_child(node)
+
+	func _process(delta: float) -> void:
+		_time += delta
+		if not Settings.reduced_motion():
+			_turntable.rotation.y = sin(_time * 0.5) * 0.6
+		for child in _turntable.get_children():
+			if child is Creature:
+				(child as Creature).animate(_time, delta, 3.0, Settings.reduced_motion())
+			elif child is Decor:
+				(child as Decor).animate(_time, Settings.reduced_motion())
+
+
 func _ready() -> void:
 	_root = Control.new()
 	add_child(_root)
@@ -162,33 +240,418 @@ func hide_all() -> void:
 	_root.visible = false
 
 
-## The title. `bests`: per difficulty id, {score, stage}; "daily": {date, score} for today.
+## The title. `bests`: per difficulty key, {score, stage}; "daily": {date, score} for today.
+## With a saved run, Continue comes first. The difficulty row holds the ladder's unlocked rungs,
+## and the leader row shows once a leader besides the Crew is unlocked.
 func show_title(bests: Dictionary) -> void:
 	_title_bests = bests
 	var box := _open(560, 0.5)
 	box.add_child(Wordmark.new())
 	var best_label := _caps("", Palette.c("xp"))
 	box.add_child(best_label)
+	# On a ladder rung, the rule it adds (the intro tags the rung too).
+	var rung_line := _caps("", Palette.c("text_dim"))
 	var show_best := func() -> void:
 		var best: Dictionary = bests.get(Settings.value("difficulty"), {})
 		var score: int = best.get("score", 0)
 		best_label.text = "Best  %s   ·   %s" % [Run.thousands(score), _stage_name(best.get("stage", 1))] if score > 0 else ""
+		var rung: int = Run.parse_key(str(Settings.value("difficulty")))[1]
+		rung_line.text = "+%d:  %s%s" % [rung, Run.LADDER[rung - 1], "  And every rung below." if rung > 1 else ""] if rung > 0 else ""
+		rung_line.visible = rung > 0
+	if not progress.difficulties().has(Settings.value("difficulty")):
+		Settings.set_value("difficulty", "expedition" if str(Settings.value("difficulty")).begins_with("expedition") else "normal")
 	show_best.call()
 	box.add_child(_spacer(10))
-	box.add_child(_button("Start run", start_pressed.emit, true))
-	var difficulty := HBoxContainer.new()
-	difficulty.alignment = BoxContainer.ALIGNMENT_CENTER
-	var choice := _choice_row(difficulty, Settings.entry_of("difficulty"), show_best)
-	choice.custom_minimum_size = Vector2(260, 48)
-	box.add_child(difficulty)
+	if not saved_run.is_empty():
+		var where := _stage_name(saved_run["stage"])
+		box.add_child(_button("Continue  ·  %s" % where, continue_run_pressed.emit, true, 320))
+		var about: Array[String] = [Run.thousands(saved_run["score"]), saved_run["difficulty"]]
+		if saved_run["mode"] != "standard":
+			about.append({"daily": "Daily floe", "zen": "Zen", "seeded": "Seeded"}.get(saved_run["mode"], ""))
+		if saved_run["leader"] != Leaders.find(Leaders.CREW)["name"]:
+			about.append(saved_run["leader"])
+		box.add_child(_caps("   ·   ".join(PackedStringArray(about)) + "   ·   a new run ends this one"))
+	var start := _button("Start run", start_pressed.emit, saved_run.is_empty())
+	box.add_child(start)
+	# The difficulty, and beside it the leader once there's a choice of one.
+	var choices := HBoxContainer.new()
+	choices.alignment = BoxContainer.ALIGNMENT_CENTER
+	choices.add_theme_constant_override("separation", 12)
+	var entry: Dictionary = Settings.entry_of("difficulty").duplicate()
+	var keys := progress.difficulties()
+	entry["option_labels"] = keys.map(func(key: String) -> String: return Run.key_label(key))
+	entry["options"] = keys
+	var leaders: Array[String] = []
+	for id in Leaders.ids():
+		if progress.has_leader(id):
+			leaders.append(id)
+	var choice := _choice_row(choices, entry, show_best)
+	choice.custom_minimum_size = Vector2(260 if leaders.size() <= 1 else 250, 48)
+	box.add_child(choices)
+	box.add_child(rung_line)
+	if leaders.size() > 1:
+		var leader_line := _caps("", Palette.c("text_dim"))
+		var show_leader := func() -> void:
+			leader_line.text = Leaders.describe(progress.chosen_leader())
+		var leader_button := _stepper(choices, leaders.map(func(id: String) -> String: return Leaders.find(id)["name"]),
+			func() -> int: return leaders.find(progress.chosen_leader()),
+			func(index: int) -> void:
+				progress.leader = leaders[index]
+				progress_changed.emit()
+				show_leader.call())
+		leader_button.set_meta("setting", "leader")
+		leader_button.custom_minimum_size = Vector2(250, 48)
+		show_leader.call()
+		box.add_child(leader_line)
 	var daily: Dictionary = bests.get("daily", {})
 	var daily_text := "Daily floe"
 	if daily.get("score", 0) > 0:
 		daily_text += "  ·  %s" % Run.thousands(daily["score"])
-	box.add_child(_button(daily_text, daily_pressed.emit))
+	var daily_button := _button(daily_text, daily_pressed.emit)
+	box.add_child(daily_button)
+	# Left and Right change the difficulty and the leader, so Up and Down go through both:
+	# Start run, the difficulty, the leader, the Daily floe.
+	var column: Array[Control] = [start, choice]
+	if choices.get_child_count() > 1:
+		column.append(choices.get_child(1))
+	column.append(daily_button)
+	for i in column.size() - 1:
+		column[i].focus_neighbor_bottom = column[i].get_path_to(column[i + 1])
+		column[i + 1].focus_neighbor_top = column[i + 1].get_path_to(column[i])
 	box.add_child(_button("More modes", show_modes))
+	var camp_text := "Camp"
+	if progress.notes > 0 and _anything_to_buy():
+		camp_text += "  ·  %d notes" % progress.notes
+	box.add_child(_button(camp_text, show_camp))
 	box.add_child(_button("Settings", settings_pressed.emit))
 	_focus_first(box)
+
+
+## Whether any unlock tree node is next in its branch and affordable now.
+func _anything_to_buy() -> bool:
+	for branch in Unlocks.BRANCHES:
+		var node := Unlocks.next_in(branch, progress.unlocked)
+		if not node.is_empty() and progress.notes >= int(node["cost"]):
+			return true
+	return false
+
+
+# --- The camp: between runs ---------------------------------------------------------------------
+
+## The camp: field notes and the unlock tree, the bestiary, the leaders and the wardrobe.
+func show_camp() -> void:
+	var box := _open(520)
+	box.add_child(_label("Camp", 40, Palette.c("text")))
+	box.add_child(_caps("Field notes  %d   ·   runs  %d   ·   creatures huddled  %s" % [progress.notes,
+		progress.stats["runs"], Run.thousands(progress.stats["huddled"])]))
+	box.add_child(_spacer(4))
+	var bought := progress.unlocked.size()
+	box.add_child(_button("Field notes  ·  %d / %d" % [bought, Unlocks.NODES.size()], show_unlocks))
+	var met := 0
+	var entries := Bestiary.entries()
+	for entry in entries:
+		if progress.met.has(entry["id"]):
+			met += 1
+	box.add_child(_button("Bestiary  ·  %d / %d" % [met, entries.size()], show_bestiary))
+	box.add_child(_button("Leaders", show_leaders))
+	box.add_child(_button("Wardrobe", show_wardrobe))
+	box.add_child(_button("Back", _back_to_title))
+	_back_action = _back_to_title
+	_focus_first(box)
+
+
+func _back_to_camp() -> void:
+	Audio.play("ui_back")
+	show_camp()
+
+
+## The unlock tree: three branches side by side, each node in order. The next node in a branch
+## can be bought with field notes; the ones after it wait.
+func show_unlocks() -> void:
+	var box := _open(1100)
+	box.add_child(_label("Field notes", 40, Palette.c("text")))
+	box.add_child(_caps("%d to spend   ·   %d earned" % [progress.notes, progress.notes_earned], Palette.c("xp")))
+	box.add_child(_label("A note for every stage cleared and goal met, and %d more for a win. Standard runs draw from what's unlocked; Daily floes, seeds and Zen runs always have everything." % Unlocks.WIN_NOTES, 15, Palette.c("text_dim")))
+	# Three branches side by side, or one under another when larger text leaves no room.
+	var columns := GridContainer.new()
+	columns.columns = 3 if _room() >= 3 * 320 + 48 else 1
+	columns.add_theme_constant_override("h_separation", 24)
+	columns.add_theme_constant_override("v_separation", 18)
+	var centre := CenterContainer.new()
+	centre.add_child(columns)
+	var first: Control = null
+	for branch in Unlocks.BRANCHES:
+		var column := VBoxContainer.new()
+		column.add_theme_constant_override("separation", 8)
+		column.custom_minimum_size = Vector2(320, 0)
+		column.add_child(_caps(Unlocks.BRANCH_NAMES[branch], Palette.c("xp")))
+		for node in Unlocks.branch_nodes(branch):
+			var id: String = node["id"]
+			var owned := progress.unlocked.has(id)
+			var next := Unlocks.is_next(id, progress.unlocked)
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 10)
+			var name_label := _label(node["name"], 18, Palette.c("good") if owned else (Palette.c("text") if next else Palette.c("text_dim")))
+			name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+			row.add_child(name_label)
+			if owned:
+				var done := _caps("✓ Unlocked", Palette.c("good"))
+				done.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				row.add_child(done)
+			elif next:
+				var buy := _button("%d notes" % node["cost"], func() -> void:
+					if progress.buy(id):
+						Audio.play("pick")
+						progress_changed.emit()
+						show_unlocks()
+					else:
+						Audio.play("blocked"), false, 120)
+				buy.custom_minimum_size.y = 36
+				buy.set_meta("unlock", id)
+				if progress.notes < int(node["cost"]):
+					buy.modulate = Color(1, 1, 1, 0.55)
+				row.add_child(buy)
+				if first == null:
+					first = buy
+			else:
+				var later := _caps("%d notes  ·  after the one above" % node["cost"])
+				later.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+				row.add_child(later)
+			column.add_child(row)
+			var what := _label(Unlocks.describe(node), 14, Palette.c("text_dim") if not owned else Palette.c("text"))
+			what.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			what.custom_minimum_size = Vector2(320, 0)
+			column.add_child(what)
+		columns.add_child(column)
+	box.add_child(centre)
+	box.add_child(_spacer(4))
+	var back := _button("Back", _back_to_camp)
+	box.add_child(back)
+	_back_action = _back_to_camp
+	_focus_later(first if first else back)
+
+
+## The bestiary: every creature, terrain, hazard and boss met so far (a "?" for the rest), and
+## the focused one's model, habit and count.
+func show_bestiary() -> void:
+	var box := _open(1100)
+	box.add_child(_label("Bestiary", 40, Palette.c("text")))
+	var body := HBoxContainer.new()
+	body.alignment = BoxContainer.ALIGNMENT_CENTER
+	body.add_theme_constant_override("separation", 28)
+	box.add_child(body)
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 6)
+	body.add_child(list)
+	# Four columns and a wide panel, or three and a narrower one when larger text leaves less room.
+	var wide := _room() >= 1000.0
+	var panel := 400 if wide else 280
+	var detail := VBoxContainer.new()
+	detail.custom_minimum_size = Vector2(panel, 0)
+	detail.add_theme_constant_override("separation", 8)
+	body.add_child(detail)
+	var view := ModelView.new(Vector2i(panel, 240 if wide else 180))
+	detail.add_child(view)
+	var title := _label("", 26, Palette.c("text"))
+	detail.add_child(title)
+	var count := _caps("", Palette.c("xp"))
+	count.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	count.custom_minimum_size = Vector2(panel, 0)
+	detail.add_child(count)
+	var text := _label("", 16, Palette.c("text"))
+	text.custom_minimum_size = Vector2(panel, 0)
+	detail.add_child(text)
+	var show_entry := func(entry: Dictionary) -> void:
+		var id: String = entry["id"]
+		if not progress.met.has(id):
+			title.text = "?"
+			count.text = "Not met yet"
+			text.text = ""
+			view.show_node(null)
+			return
+		title.text = entry["name"]
+		match entry["group"]:
+			"creature":
+				count.text = "Huddled  %s   ·   met on %d stages" % [Run.thousands(int(progress.huddled.get(id, 0))), int(progress.met[id])]
+			"boss":
+				count.text = "Beaten  %d   ·   faced %d" % [int(progress.beaten.get(id, 0)), int(progress.met[id])]
+			_:
+				count.text = "Met on %d stages" % int(progress.met[id])
+		text.text = entry["text"]
+		view.show_node(ModelView.creature(entry["kind"]) if entry.has("kind") else null)
+	var first: Control = null
+	for group in [["creature", "Creatures"], ["hazard", "Terrain and hazards"], ["boss", "Bosses"]]:
+		list.add_child(_caps(group[1], Palette.c("xp")))
+		var grid := GridContainer.new()
+		grid.columns = 4 if wide else 3
+		grid.add_theme_constant_override("h_separation", 8)
+		grid.add_theme_constant_override("v_separation", 6)
+		for entry in Bestiary.entries():
+			if entry["group"] != group[0]:
+				continue
+			var known := progress.met.has(entry["id"])
+			var button := _button((entry["name"] as String).trim_prefix("The ") if known else "?", func() -> void: pass, false, 150)
+			button.custom_minimum_size.y = 34
+			button.add_theme_font_size_override("font_size", 14)
+			button.clip_text = true
+			button.set_meta("bestiary", entry["id"])
+			if not known:
+				button.modulate = Color(1, 1, 1, 0.5)
+			button.focus_entered.connect(show_entry.bind(entry))
+			grid.add_child(button)
+			if first == null:
+				first = button
+		list.add_child(grid)
+	box.add_child(_spacer(4))
+	var back := _button("Back", _back_to_camp)
+	box.add_child(back)
+	_back_action = _back_to_camp
+	_focus_later(first)
+
+
+## The leaders: each one's perk and quirk, and what unlocks it. Choosing one leads the next
+## standard run (a Daily floe is always led by the Crew).
+func show_leaders() -> void:
+	var box := _open(760)
+	box.add_child(_label("Leaders", 40, Palette.c("text")))
+	box.add_child(_caps("Leads every standard and seeded run   ·   a Daily floe is always the Crew's"))
+	var first: Control = null
+	for leader in Leaders.ALL:
+		var id: String = leader["id"]
+		var open := progress.has_leader(id)
+		var leading := progress.chosen_leader() == id
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 18)
+		var choose := _button(leader["name"], func() -> void:
+			if progress.has_leader(id):
+				progress.leader = id
+				progress_changed.emit()
+				show_leaders()
+			else:
+				Audio.play("blocked"), leading, 240)
+		choose.set_meta("leader", id)
+		if not open:
+			choose.modulate = Color(1, 1, 1, 0.5)
+		row.add_child(choose)
+		var about := VBoxContainer.new()
+		about.add_theme_constant_override("separation", 2)
+		var state: String = "Leading" if leading else ("" if open else "Locked   ·   " + Progress.MILESTONES[leader["unlock"]] + _progress_note(leader["unlock"]))
+		if state != "":
+			about.add_child(_caps(state, Palette.c("good") if leading else Palette.c("text_dim")))
+		if leader["perk"] == "":
+			about.add_child(_label("No perk and no quirk: the run as it comes.", 15, Palette.c("text")))
+		else:
+			about.add_child(_label("Perk: " + leader["perk"], 15, Palette.c("good")))
+			about.add_child(_label("Quirk: " + leader["quirk"], 15, Palette.c("trade")))
+		for label in about.get_children():
+			if label is Label and not (label as Label).uppercase:
+				(label as Label).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+				label.custom_minimum_size = Vector2(460, 0)
+			elif label is Label:
+				(label as Label).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row.add_child(about)
+		box.add_child(row)
+		if first == null or leading:
+			first = choose
+	box.add_child(_spacer(4))
+	box.add_child(_button("Back", _back_to_camp))
+	_back_action = _back_to_camp
+	_focus_later(first)
+
+
+## "  ·  12 / 25" for a milestone with a count, else "".
+func _progress_note(milestone: String) -> String:
+	var note := progress.milestone_progress(milestone)
+	return "  ·  " + note if note != "" else ""
+
+
+## The wardrobe: a hat and a scarf for the plain penguins, a parka for the crews and a skin for
+## the igloos, each from those unlocked; what's still locked and how to unlock it underneath.
+func show_wardrobe() -> void:
+	var box := _open(1000)
+	box.add_child(_label("Wardrobe", 40, Palette.c("text")))
+	box.add_child(_caps("Only plain penguins dress up: every other creature keeps the mark that says what it is"))
+	var body := HBoxContainer.new()
+	body.alignment = BoxContainer.ALIGNMENT_CENTER
+	body.add_theme_constant_override("separation", 30)
+	box.add_child(body)
+	var rows := VBoxContainer.new()
+	rows.add_theme_constant_override("separation", 10)
+	body.add_child(rows)
+	var previews := VBoxContainer.new()
+	previews.add_theme_constant_override("separation", 6)
+	body.add_child(previews)
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 6)
+	previews.add_child(top)
+	var view_width := 220 if _room() >= 920.0 else 170
+	var penguin_view := ModelView.new(Vector2i(view_width, 240))
+	top.add_child(penguin_view)
+	var igloo_view := ModelView.new(Vector2i(view_width, 240), 3.2, 0.5)
+	top.add_child(igloo_view)
+	var crews := HBoxContainer.new()
+	crews.alignment = BoxContainer.ALIGNMENT_CENTER
+	crews.add_theme_constant_override("separation", 30)
+	previews.add_child(crews)
+	var refresh := func() -> void:
+		Creature.hat = progress.worn("hat")
+		Creature.scarf = progress.worn("scarf")
+		Sprites.parka = progress.worn("parka")
+		Decor.set_igloo_skin(progress.worn("igloo"))
+		penguin_view.show_node(ModelView.creature(Ball.Kind.BASIC))
+		igloo_view.show_node(Decor.make(Decor.Kind.IGLOO, 0))
+		for child in crews.get_children():
+			child.queue_free()
+		for color_name in ["half_a", "half_b"]:
+			var crew := TextureRect.new()
+			crew.texture = Sprites.icon("crew", 96, Palette.c(color_name))
+			crew.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+			crews.add_child(crew)
+	var first: Control = null
+	for slot in Cosmetics.SLOTS:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 16)
+		var name_label := _label(Cosmetics.SLOT_NAMES[slot], 18, Palette.c("text"))
+		name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		name_label.custom_minimum_size = Vector2(90, 0)
+		name_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		row.add_child(name_label)
+		var open: Array[String] = []
+		for id in Cosmetics.ids(slot):
+			if progress.has_item(slot, id):
+				open.append(id)
+		var button := _stepper(row, open.map(func(id: String) -> String: return Cosmetics.find(slot, id)["name"]),
+			func() -> int: return open.find(progress.worn(slot)),
+			func(index: int) -> void:
+				progress.wardrobe[slot] = open[index]
+				progress_changed.emit()
+				refresh.call())
+		button.set_meta("setting", "wardrobe_" + slot)
+		button.custom_minimum_size = Vector2(280, 40)
+		rows.add_child(row)
+		if first == null:
+			first = button
+	rows.add_child(_spacer(6))
+	var locked_any := false
+	for slot in Cosmetics.SLOTS:
+		for item in Cosmetics.ITEMS[slot]:
+			if progress.has_item(slot, item["id"]):
+				continue
+			if not locked_any:
+				rows.add_child(_caps("Still locked", Palette.c("xp")))
+				locked_any = true
+			var line := _label("%s: %s   ·   %s%s" % [Cosmetics.SLOT_NAMES[slot], item["name"], Progress.MILESTONES[item["unlock"]],
+				_progress_note(item["unlock"])], 14, Palette.c("text_dim"))
+			line.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			line.custom_minimum_size = Vector2(400, 0)
+			rows.add_child(line)
+	refresh.call()
+	box.add_child(_spacer(4))
+	box.add_child(_button("Back", _back_to_camp))
+	_back_action = _back_to_camp
+	_focus_later(first)
 
 
 ## Zen, a seed of your own, and the run history.
@@ -250,19 +713,6 @@ func show_history() -> void:
 	_focus_first(box)
 
 
-## What each Phase 2 hazard does, for its first stage's intro.
-const HAZARD_TEXT := {
-	"slick": "Slick ice (glinting streaks): creatures slide 30% faster across it.",
-	"drift": "Snowdrifts (dimpled snow): creatures slow to 70% in them, and walls dig through 50% faster.",
-	"fish": "Fish piles: capture one for bonus experience and an active charge.",
-	"thin": "Thin ice (cracked): a wall across it crumbles 3 s after it sets, unless both its ends meet solid snow.",
-	"wind": "Wind: it bends every creature's path the way it blows, and turns every 4 walls.",
-	"berg": "A drifting berg: a block of ice that slides a cell a second and stops walls like snow.",
-	"leopard": "A leopard seal circles under the ice. Bubbles and a \"!\" at a breathing hole: it surfaces there in 1.5 s and breaks any wall being dug nearby.",
-	"cracks": "A fault line: every wall cracks it further. When it crosses the floe, the side with no creatures sinks.",
-}
-
-
 ## What is on a floe besides its creatures, as words: its shape, terrain and hazards.
 static func _floe_features(plan: Dictionary, shape: String, pools: int, no_terrain := "") -> Array[String]:
 	var floe: Array[String] = []
@@ -312,14 +762,14 @@ func show_intro(run: Run) -> void:
 			continue  # the Boss line says it
 		box.add_child(_new_line(Ball.KIND_TEXT[kind]))
 	if StageTable.first_pools(run.stage):
-		box.add_child(_new_line("Meltwater pools: too slushy to start a wall on, but walls dig straight across them."))
+		box.add_child(_new_line(Bestiary.HAZARD_TEXT["pools"]))
 	if StageTable.first_with(run.stage, "igloos"):
-		box.add_child(_new_line("Igloos: solid snow. Walls stop against them, like the floe's edge."))
+		box.add_child(_new_line(Bestiary.HAZARD_TEXT["igloos"]))
 	if StageTable.first_with(run.stage, "holes"):
-		box.add_child(_new_line("Breathing holes: a penguin that slides onto one pops up out of its twin, if the twin is in the same space."))
+		box.add_child(_new_line(Bestiary.HAZARD_TEXT["holes"]))
 	if run.no_terrain != "all":
 		for hazard in StageTable.new_hazards(run.stage):
-			box.add_child(_new_line(HAZARD_TEXT[hazard]))
+			box.add_child(_new_line(Bestiary.HAZARD_TEXT[hazard]))
 	if not run.goal.is_empty():
 		box.add_child(_tag_line("Goal", run.goal["text"] + ": bonus experience.", Palette.c("good")))
 	box.add_child(_spacer(6))
@@ -334,8 +784,10 @@ static func _run_tags(run: Run) -> Array[String]:
 		"daily": tags.append("Daily floe")
 		"zen": tags.append("Zen")
 		"seeded": tags.append("Seed %d" % run.run_seed)
-	if run.difficulty != "normal":
-		tags.append(run.tuning()["label"])
+	if run.difficulty_key() != "normal":
+		tags.append(run.difficulty_label())
+	if run.leader != Leaders.CREW:
+		tags.append(Leaders.find(run.leader)["name"])
 	return tags
 
 
@@ -637,7 +1089,9 @@ func show_pick(run: Run) -> void:
 		_focus_later(_cards[0])
 
 
-func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
+## The end of a run. `rewards` (Progress.finish_run): the field notes it earned and what it
+## unlocked.
+func show_end(run: Run, victory: bool, best_score: int, new_best: bool, rewards := {}) -> void:
 	var box := _open(560)
 	box.add_child(_caps("   ·   ".join(PackedStringArray([_stage_name(run.stage)] + _run_tags(run)))))
 	if victory:
@@ -649,6 +1103,10 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool) -> void:
 		box.add_child(_caps("New best", Palette.c("xp")))
 	elif best_score > 0:
 		box.add_child(_caps("Best  %s" % Run.thousands(best_score)))
+	if rewards.get("notes", 0) > 0:
+		box.add_child(_caps("+%d field notes   ·   spend them at the camp" % rewards["notes"], Palette.c("good")))
+	for unlocked in rewards.get("unlocked", []):
+		box.add_child(_caps("Unlocked   ·   " + unlocked, Palette.c("xp")))
 	box.add_child(_seed_row(run))
 	box.add_child(_spacer(8))
 	var buttons := HBoxContainer.new()
@@ -819,19 +1277,25 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 func _choice_row(row: HBoxContainer, entry: Dictionary, on_change := Callable()) -> Button:
 	var key: String = entry["key"]
 	var options: Array = entry["options"]
-	var labels: Array = entry["option_labels"]
-	var button := Button.new()
+	var button := _stepper(row, entry["option_labels"], func() -> int: return options.find(Settings.value(key)),
+		func(index: int) -> void:
+			Settings.set_value(key, options[index])
+			if on_change.is_valid():
+				on_change.call())
 	button.set_meta("setting", key)
+	return button
+
+
+## A button that steps through `labels`: `get_index` says which is chosen, `set_index` chooses one.
+func _stepper(row: HBoxContainer, labels: Array, get_index: Callable, set_index: Callable) -> Button:
+	var button := Button.new()
 	button.custom_minimum_size = Vector2(200, 36)
 	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var show_value := func() -> void:
-		button.text = "‹  %s  ›" % labels[options.find(Settings.value(key))]
+		button.text = "‹  %s  ›" % labels[maxi(0, get_index.call())]
 	var step := func(by: int) -> void:
-		var index := options.find(Settings.value(key))
-		Settings.set_value(key, options[posmod(index + by, options.size())])
+		set_index.call(posmod(maxi(0, get_index.call()) + by, labels.size()))
 		show_value.call()
-		if on_change.is_valid():
-			on_change.call()
 		Audio.play("ui_select")
 	show_value.call()
 	button.pressed.connect(step.bind(1))
@@ -1238,6 +1702,9 @@ func _collect_controls(node: Node, found: Array) -> void:
 				entry["route"] = control.get_meta("route")
 			if control.has_meta("price"):
 				entry["price"] = control.get_meta("price")
+			for meta in ["unlock", "bestiary", "leader"]:
+				if control.has_meta(meta):
+					entry[meta] = control.get_meta(meta)
 			if child is LineEdit:
 				entry["text"] = (child as LineEdit).text
 			if child is BaseButton:

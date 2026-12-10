@@ -2,9 +2,16 @@ extends Node
 ## Runs the game's flow: title -> stage intro -> play -> stage clear -> an event (every third
 ## clear) -> upgrade picks -> the route to the next floe -> its intro, ending in victory after the
 ## last stage (with the offer to go on into Endless) or game over. Bosses and Endless biomes bring
-## their own music, and a biome its own look (Palette.biome). Play pauses with Esc or P, or when the window loses focus. Settings open from the
-## title or the pause screen. Each finished run is appended to RUN_LOG, so real runs can be
-## compared with the balance bot's (`dev -Balance --real`).
+## their own music, and a biome its own look (Palette.biome). Play pauses with Esc or P, or when
+## the window loses focus. Settings open from the title or the pause screen. Each finished run is
+## appended to the run log, so real runs can be compared with the balance bot's
+## (`dev -Balance --real`).
+##
+## Between runs (Progress, in the save): the bestiary fills as stages start and creatures huddle,
+## a finished run pays field notes for the unlock tree and may unlock leaders, wardrobe items and
+## the next rung of the difficulty ladder. A run is saved at every step between two stages (and
+## as each stage starts, from its intro), so Continue on the title picks it up there; a stage
+## left halfway starts again from its intro.
 ##
 ## Command-line options (after --, e.g. `dev --seed=42 --stage=6`):
 ##   --seed=N    seed for the run
@@ -14,7 +21,8 @@ extends Node
 
 enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE }
 
-const SAVE_PATH := "user://save.cfg"
+## The save's [run] section: a run saved between stages (SaveFile).
+const RUN_SECTION := "run"
 ## Written by `dev -Web` and `dev -WebTest` before exporting: the commit the build came from.
 const BUILD_ID_PATH := "res://build_id.txt"
 ## Pause after the last pen locks or the last life goes, before the screen changes.
@@ -44,6 +52,10 @@ var _in_settings := false
 var _build_id := "dev"
 ## Test builds with autoplay=<tier> only: the bot that advises the browser test (TestHooks).
 var _advisor: Bot
+## What carries over between runs (the bestiary, field notes, unlocks, the ladder, the wardrobe).
+var _progress := Progress.new()
+## The saved run, as the save's [run] section holds it ({} for none): {run, at, mode, seed}.
+var _saved := {}
 
 
 func _ready() -> void:
@@ -94,8 +106,12 @@ func _ready() -> void:
 	_screens.gamble_pressed.connect(func() -> void: _event_done(run.gamble() if _in_event() else false))
 	_screens.elder_pressed.connect(func(id: String) -> void: _event_done(run.consult_elder(id) if _in_event() else false))
 	_screens.leave_pressed.connect(_leave_event)
+	_screens.continue_run_pressed.connect(_continue_run)
+	_screens.progress_changed.connect(_on_progress_changed)
 
 	_load_best()
+	_apply_wardrobe()
+	_screens.progress = _progress
 	_show_title()
 	print("Iced In ready")
 
@@ -134,10 +150,14 @@ func _process(delta: float) -> void:
 		return
 	if run.board.state == Board.State.CLEARED:
 		var breakdown := run.finish_stage()
+		if _records():
+			_progress.stage_cleared(run)
+			_save_progress()
 		if run.is_final_stage():
 			_show_end(true)
 		else:
 			screen = Screen.CLEAR
+			_save_run("between")
 			var tips_finished := _tutorial != null and run.stage == 2
 			if tips_finished:
 				Settings.set_value("tips", false)
@@ -175,6 +195,8 @@ func _notification(what: int) -> void:
 
 
 func _show_title() -> void:
+	if _records():
+		_save_progress()  # the bestiary's counts from a stage left halfway
 	screen = Screen.TITLE
 	run = null
 	Palette.biome = ""
@@ -190,6 +212,7 @@ func _show_title() -> void:
 	_field.tip = ""
 	_field.running = true
 	_field.input_enabled = false
+	_screens.saved_run = _saved_summary()
 	_screens.show_title(_title_bests())
 
 
@@ -213,6 +236,8 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 	Audio.duck(false)
 	_in_settings = false
 	var difficulty: String = Settings.value("difficulty")
+	if not _progress.difficulties().has(difficulty):
+		difficulty = "expedition" if difficulty.begins_with("expedition") else "normal"
 	var run_seed := _seed
 	match mode:
 		"daily":
@@ -231,8 +256,41 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 	if TestHooks.autoplay != "":
 		_advisor = Bot.new(TestHooks.autoplay, run.run_seed * 7919 + 17)
 		_advisor.advise_only = true
+	run.start_with_leader(Leaders.CREW if mode == "daily" else _progress.chosen_leader())
+	_progress.apply_unlocks(run)
 	_seed = randi()
+	_save_run("stage")
 	_begin_stage()
+
+
+## Picks up the saved run where it was left: its next stage's intro, or the screen between two
+## stages it was on.
+func _continue_run() -> void:
+	var saved_run := Run.from_save(_saved.get("run", {}))
+	if saved_run == null:
+		_clear_saved_run()
+		Audio.play("blocked")
+		_show_title()
+		return
+	Audio.duck(false)
+	_in_settings = false
+	run = saved_run
+	_last_mode = str(_saved.get("mode", run.mode))
+	_last_seed = int(_saved.get("seed", -1))
+	_advisor = null
+	if TestHooks.autoplay != "":
+		_advisor = Bot.new(TestHooks.autoplay, run.run_seed * 7919 + 17)
+		_advisor.advise_only = true
+	if _saved.get("at", "stage") == "stage":
+		_begin_stage()
+	elif run.event != "":
+		screen = Screen.EVENT
+		_screens.show_event(run)
+	elif not run.offer.is_empty():
+		screen = Screen.PICK
+		_screens.show_pick(run)
+	else:
+		_after_clear()
 
 
 func _begin_stage() -> void:
@@ -240,6 +298,9 @@ func _begin_stage() -> void:
 	Palette.biome = run.biome()
 	Audio.music(stage_music(run))
 	_field.show_board(run.start_stage(), run)
+	if _records():
+		_progress.meet_stage(run)
+		_save_progress()
 	if _advisor:
 		_advisor.begin(run.board)
 	_field.running = false
@@ -304,6 +365,8 @@ func _on_board_event(event: Dictionary) -> void:
 	if run == null or not (screen == Screen.PLAYING or screen == Screen.ENDING):
 		return
 	run.handle_event(event)
+	if _records():
+		_progress.on_event(event)
 	if screen != Screen.PLAYING:
 		return
 	_tutorial_event(event["type"])
@@ -333,12 +396,14 @@ func _after_clear() -> void:
 	else:
 		screen = Screen.ROUTE
 		_screens.show_route(run)
+	_save_run("between")
 
 
 func _on_route(index: int) -> void:
 	if screen != Screen.ROUTE or index < 0 or index >= run.routes().size():
 		return
 	run.advance(index)
+	_save_run("stage")
 	_begin_stage()
 
 
@@ -375,6 +440,7 @@ func _on_pick(index: int) -> void:
 
 func _on_reroll() -> void:
 	if screen == Screen.PICK and run.reroll():
+		_save_run("between")
 		_screens.show_pick(run)
 
 
@@ -383,6 +449,7 @@ func _on_banish(index: int) -> void:
 		return
 	if run.banish(index):
 		Audio.play("banish")
+		_save_run("between")
 		_screens.show_pick(run)
 		if run.offer.is_empty():
 			# Nothing left to offer: the pick is spent.
@@ -408,11 +475,11 @@ func _show_end(victory: bool) -> void:
 	var new_best := false
 	match run.mode:
 		"standard":
-			var best: Dictionary = _bests.get(run.difficulty, {"score": 0, "stage": 0})
+			var best: Dictionary = _bests.get(run.difficulty_key(), {"score": 0, "stage": 0})
 			new_best = run.score > best["score"]
 			best["score"] = maxi(best["score"], run.score)
 			best["stage"] = maxi(best["stage"], run.stage)
-			_bests[run.difficulty] = best
+			_bests[run.difficulty_key()] = best
 			best_score = best["score"]
 		"daily":
 			var today := Run.today()
@@ -422,7 +489,13 @@ func _show_end(victory: bool) -> void:
 			best_score = _daily_best["score"]
 	_save_best()
 	_log_run(victory)
-	_screens.show_end(run, victory, best_score, new_best)
+	var rewards := {}
+	if _records():
+		rewards = _progress.finish_run(run, victory)
+		_save_progress()
+		_apply_wardrobe()
+	_clear_saved_run()
+	_screens.show_end(run, victory, best_score, new_best, rewards)
 
 
 func _log_run(victory: bool) -> void:
@@ -435,34 +508,87 @@ func _log_run(victory: bool) -> void:
 	RunLog.append(entry)
 
 
-static func _best_section(difficulty: String) -> String:
-	return "best" if difficulty == "normal" else "best_" + difficulty
+## A difficulty key's best-score section: [best] for Normal (as it always was), else
+## [best_relaxed], [best_expedition], [best_expedition_2]...
+static func _best_section(key: String) -> String:
+	return "best" if key == "normal" else "best_" + key
 
 
+## Reads the best scores, the progress and any saved run.
 func _load_best() -> void:
-	var config := ConfigFile.new()
-	if config.load(SAVE_PATH) != OK:
-		return
-	for difficulty in Run.DIFFICULTY_ORDER:
-		var section := _best_section(difficulty)
+	var config := SaveFile.open()
+	for key in Settings.entry_of("difficulty")["options"]:
+		var section := _best_section(key)
 		if config.has_section(section):
-			_bests[difficulty] = {"score": int(config.get_value(section, "score", 0)), "stage": int(config.get_value(section, "stage", 0))}
+			_bests[key] = {"score": int(config.get_value(section, "score", 0)), "stage": int(config.get_value(section, "stage", 0))}
 	if config.has_section("daily"):
 		_daily_best = {"date": str(config.get_value("daily", "date", "")), "score": int(config.get_value("daily", "score", 0))}
+	_progress = Progress.read_from(config)
+	var saved: Variant = SaveFile.unpack(config.get_value(RUN_SECTION, "data", ""))
+	_saved = saved if saved is Dictionary and saved.get("run") is Dictionary and Run.from_save(saved["run"]) != null else {}
 
 
 func _save_best() -> void:
 	if TestHooks.planted("no_best_save"):
 		return
-	var config := ConfigFile.new()
-	config.load(SAVE_PATH)
-	for difficulty in _bests:
-		config.set_value(_best_section(difficulty), "score", _bests[difficulty]["score"])
-		config.set_value(_best_section(difficulty), "stage", _bests[difficulty]["stage"])
-	if not _daily_best.is_empty():
-		config.set_value("daily", "date", _daily_best["date"])
-		config.set_value("daily", "score", _daily_best["score"])
-	config.save(SAVE_PATH)
+	SaveFile.update(func(config: ConfigFile) -> void:
+		for key in _bests:
+			config.set_value(_best_section(key), "score", _bests[key]["score"])
+			config.set_value(_best_section(key), "stage", _bests[key]["stage"])
+		if not _daily_best.is_empty():
+			config.set_value("daily", "date", _daily_best["date"])
+			config.set_value("daily", "score", _daily_best["score"]))
+
+
+## Whether this run counts toward the progress and is saved: not a staged start (--stage,
+## --shape, --pools).
+func _records() -> bool:
+	return run != null and _start_stage == 1 and _shape_override == "" and _pools_override < 0
+
+
+func _save_progress() -> void:
+	SaveFile.update(func(config: ConfigFile) -> void: _progress.write_to(config))
+
+
+## The screens changed the progress (a node bought, a leader or wardrobe item chosen).
+func _on_progress_changed() -> void:
+	_save_progress()
+	_apply_wardrobe()
+
+
+## Dresses the colony from the wardrobe: the plain penguins' hat and scarf, the crews' parka and
+## the igloos' skin.
+func _apply_wardrobe() -> void:
+	Creature.hat = _progress.worn("hat")
+	Creature.scarf = _progress.worn("scarf")
+	Sprites.parka = _progress.worn("parka")
+	Decor.set_igloo_skin(_progress.worn("igloo"))
+
+
+## Saves the run as it stands: `at` "stage" to start its current stage from the intro, "between"
+## to go on from the clear, event, pick or route screen.
+func _save_run(at: String) -> void:
+	if not _records():
+		return
+	_saved = {"run": run.to_save(), "at": at, "mode": _last_mode, "seed": _last_seed}
+	SaveFile.update(func(config: ConfigFile) -> void: config.set_value(RUN_SECTION, "data", SaveFile.pack(_saved)))
+
+
+func _clear_saved_run() -> void:
+	_saved = {}
+	SaveFile.update(func(config: ConfigFile) -> void:
+		if config.has_section(RUN_SECTION):
+			config.erase_section(RUN_SECTION))
+
+
+## What Continue on the title says about the saved run, or {} for none.
+func _saved_summary() -> Dictionary:
+	var saved_run := Run.from_save(_saved.get("run", {}))
+	if saved_run == null:
+		return {}
+	return {"stage": saved_run.stage, "score": saved_run.score, "mode": saved_run.mode,
+		"difficulty": saved_run.difficulty_label(), "leader": Leaders.find(saved_run.leader)["name"],
+		"between": _saved.get("at", "stage") == "between"}
 
 
 ## Everything a test needs to know, read-only and rebuilt from the real state. Published by
@@ -472,6 +598,9 @@ func test_state() -> Dictionary:
 	var state := _summary_state()
 	var normal: Dictionary = _bests.get("normal", {"score": 0, "stage": 0})
 	state.merge({"tip": _field.tip, "best": {"score": normal["score"], "stage": normal["stage"]}, "bests": _title_bests(),
+		"progress": {"notes": _progress.notes, "unlocked": _progress.unlocked.duplicate(), "ladder": _progress.ladder,
+			"leader": _progress.chosen_leader(), "met": _progress.met.size(), "runs": _progress.stats["runs"]},
+		"saved_run": _saved_summary(),
 		"settings_values": Settings.values(), "music": Audio.now_playing(), "field": {"floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
 		"controls": _screens.controls(), "effects": _field.effects_state()})
 	if _advisor:
@@ -485,7 +614,8 @@ func test_state() -> Dictionary:
 			advice.append(item)
 		state["advice"] = advice
 	if run:
-		state["run"] = {"seed": run.run_seed, "difficulty": run.difficulty, "mode": run.mode,
+		state["run"] = {"seed": run.run_seed, "difficulty": run.difficulty, "ascension": run.ascension,
+			"leader": run.leader, "locked": run.locked.size(), "mode": run.mode,
 			"goal": run.goal.get("id", ""), "goal_state": run.goal_state(), "streak": run.streak,
 			"banishes_left": run.banishes_left, "banished": run.banished.duplicate(), "endless": run.endless, "xp": int(run.xp),
 			"xp_needed": int(run.xp_needed()), "pending_levels": run.pending_levels,

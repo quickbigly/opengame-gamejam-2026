@@ -295,7 +295,7 @@ export async function P4(ctx) {
     await h.clickAt(p, 640, 700); // a person clicks into the game frame once to give it the keys
     let s = await h.state(p);
     ctx.check("title has a visibly focused button", s.controls.some(c => c.focused), s.controls.map(c => `${c.text}${c.focused ? "*" : ""}`).join(" "));
-    // Down through the title (Start run, the difficulty row, Daily floe, More modes) to Settings.
+    // Down through the title (Start run, the difficulty row, Daily floe, More modes, Camp) to Settings.
     const onSettings = await focusByKeys(p, "Settings", "ArrowDown");
     await h.press(p, "Enter"); await h.sleep(p, 150); s = await h.state(p);
     const opened = s.settings && s.controls.some(c => c.focused);

@@ -67,11 +67,37 @@ const DIFFICULTY_ORDER: Array[String] = ["relaxed", "normal", "expedition"]
 ## standard: a run as chosen. daily: today's shared seed, at Normal. zen: no mitten is ever
 ## lost (no best score). seeded: a seed the player typed in.
 const MODES: Array[String] = ["standard", "daily", "zen", "seeded"]
+## The difficulty ladder: winning at Expedition +N unlocks +N+1 (Progress). Each rung adds its
+## rule to every rung below it.
+const LADDER: Array[String] = [
+	"Huddle limit −15%.",
+	"Two fewer mittens at most.",
+	"Every floe has two more meltwater pools.",
+	"Creatures slide 12% faster.",
+	"One fewer reroll on every pick.",
+]
+const LADDER_LIMIT := 0.85
+const LADDER_SPEED := 1.12
+## Mittens Expedition +2 takes off the most a run can hold.
+const LADDER_CAP := 2
+## Meltwater pools Expedition +3 adds to every floe.
+const LADDER_POOLS := 2
+## A run saved between stages (to_save) carries this; a save from another version is dropped.
+const SAVE_VERSION := 1
 
 var rng := RandomNumberGenerator.new()
 var run_seed: int
 var difficulty := "normal"
+## Expedition +N (0 for none, or another difficulty): LADDER's first N rules.
+var ascension := 0
 var mode := "standard"
+## Who leads the run (Leaders).
+var leader := Leaders.CREW
+## Locked by the unlock tree (Unlocks), in a standard run: upgrades kept out of every offer, and
+## creatures (Ball.Kind) and floe shapes kept out of Endless and the hard route.
+var locked: Array[String] = []
+var locked_kinds: Array[int] = []
+var locked_shapes: Array[String] = []
 var stage := 1
 var lives := START_LIVES
 var score := 0
@@ -116,6 +142,9 @@ var bounty := ""
 var bounty_paid := false
 ## For the field: whether the last finished wall paid the bounty.
 var last_bounty := false
+## What Progress has already paid for this run ({} until it first ends): {notes, goals, won}. A
+## won run that goes on into Endless is paid again only for what it adds.
+var paid := {}
 
 # This stage so far.
 var stage_points := 0
@@ -138,17 +167,71 @@ static var tuning_override := {}
 static var no_terrain := ""
 
 
+## `run_difficulty` is a difficulty key: "normal", or "expedition_3" for Expedition +3.
 func _init(seed_value: int, run_difficulty := "normal", run_mode := "standard") -> void:
 	run_seed = seed_value
 	rng.seed = seed_value
-	difficulty = run_difficulty if DIFFICULTIES.has(run_difficulty) else "normal"
+	var parsed := parse_key(run_difficulty)
+	difficulty = parsed[0]
+	ascension = parsed[1]
 	mode = run_mode if MODES.has(run_mode) else "standard"
 	lives = start_lives()
 
 
-## The difficulty's numbers (DIFFICULTIES), with any of them replaced by tuning_override.
+## The difficulty's numbers (DIFFICULTIES) with the ladder's rungs applied, and any of them
+## replaced by tuning_override.
 func tuning() -> Dictionary:
-	return DIFFICULTIES[difficulty].merged(tuning_override, true)
+	var numbers: Dictionary = DIFFICULTIES[difficulty].duplicate()
+	if ascension >= 1:
+		numbers["limit"] *= LADDER_LIMIT
+	if ascension >= 2:
+		numbers["cap"] -= LADDER_CAP
+	if ascension >= 4:
+		numbers["speed"] *= LADDER_SPEED
+	return numbers.merged(tuning_override, true)
+
+
+## The difficulty as one key: "relaxed", "normal", "expedition" or "expedition_3" (+3).
+func difficulty_key() -> String:
+	return "%s_%d" % [difficulty, ascension] if ascension > 0 else difficulty
+
+
+## The difficulty's name: "Normal", "Expedition +3".
+func difficulty_label() -> String:
+	return key_label(difficulty_key())
+
+
+## Splits a difficulty key into [difficulty, ascension]; an unknown one is Normal.
+static func parse_key(key: String) -> Array:
+	var parts := key.split("_")
+	var base := parts[0]
+	if not DIFFICULTIES.has(base):
+		return ["normal", 0]
+	var rung := clampi(parts[1].to_int(), 0, LADDER.size()) if parts.size() > 1 and base == "expedition" else 0
+	return [base, rung]
+
+
+static func key_label(key: String) -> String:
+	var parsed := parse_key(key)
+	var label: String = DIFFICULTIES[parsed[0]]["label"]
+	return label + (" +%d" % parsed[1] if parsed[1] > 0 else "")
+
+
+## Leads the run with a leader (Leaders), before the first stage: its starting upgrades.
+func start_with_leader(id: String) -> void:
+	if Leaders.find(id).is_empty():
+		id = Leaders.CREW
+	leader = id
+	var start: Dictionary = Leaders.find(id)["start"]
+	for upgrade in start:
+		for i in int(start[upgrade]):
+			_take(upgrade)
+	if id == "scout":
+		banishes_left += Leaders.SCOUT_BANISHES
+
+
+func has_leader(id: String) -> bool:
+	return leader == id
 
 
 func start_lives() -> int:
@@ -193,7 +276,7 @@ func is_endless_stage() -> bool:
 ## The stage's plan as played: its variant for the route taken (StageTable.variants).
 func plan() -> Dictionary:
 	if _plan_key != [stage, route]:
-		var options := StageTable.variants(stage, run_seed)
+		var options := StageTable.variants(stage, run_seed, _locks())
 		_plan = options[clampi(route, 0, options.size() - 1)]
 		_plan_key = [stage, route]
 	return _plan
@@ -201,7 +284,19 @@ func plan() -> Dictionary:
 
 ## The routes to the next stage, to choose between before advance().
 func routes() -> Array[Dictionary]:
-	return StageTable.variants(stage + 1, run_seed)
+	return StageTable.variants(stage + 1, run_seed, _locks())
+
+
+## What the unlock tree keeps out of the stage table's draws: {"kinds", "shapes"}.
+func _locks() -> Dictionary:
+	if locked_kinds.is_empty() and locked_shapes.is_empty():
+		return {}
+	return {"kinds": locked_kinds, "shapes": locked_shapes}
+
+
+## Upgrades no offer may hold: those banished this run, and those the unlock tree still locks.
+func excluded() -> Array:
+	return banished + locked
 
 
 ## The stage's mutators (StageTable.MUTATORS ids).
@@ -228,7 +323,8 @@ func stage_multiplier() -> float:
 
 
 func point_multiplier() -> float:
-	return stage_multiplier() * (1.0 + 0.15 * stacks("greed")) * (1.75 if has("blizzard_contract") else 1.0)
+	return stage_multiplier() * (1.0 + 0.15 * stacks("greed")) * (1.75 if has("blizzard_contract") else 1.0) \
+		* (Leaders.QUARTERMASTER_POINTS if has_leader("quartermaster") else 1.0)
 
 
 ## Clearing a stage tops lives up to this many.
@@ -246,7 +342,8 @@ func xp_needed(for_level := -1) -> float:
 
 
 func pen_limit() -> float:
-	return plan()["limit"] * tuning()["limit"] * pow(1.08, stacks("loose_fit")) * (1.3 if has("heavy_shovels") else 1.0)
+	return plan()["limit"] * tuning()["limit"] * pow(1.08, stacks("loose_fit")) * (1.3 if has("heavy_shovels") else 1.0) \
+		* (Leaders.DIGGER_LIMIT if has_leader("digger") else 1.0)
 
 
 func ball_count() -> int:
@@ -267,9 +364,11 @@ func floe_shape() -> String:
 	return shape_override if shape_override != "" else plan()["shape"]
 
 
-## How many meltwater pools the stage's floe has.
+## How many meltwater pools the stage's floe has (LADDER_POOLS more from Expedition +3).
 func pool_count() -> int:
-	return pools_override if pools_override >= 0 else plan().get("pools", 0)
+	if pools_override >= 0:
+		return pools_override
+	return plan().get("pools", 0) + (LADDER_POOLS if ascension >= 3 else 0)
 
 
 ## The first held active (the Q key), or "".
@@ -420,7 +519,7 @@ func handle_event(event: Dictionary) -> void:
 			if has("close_shave"):
 				_award(CLOSE_SHAVE_POINTS)
 		"fish_caught":
-			fish += event["piles"]
+			fish += event["piles"] * (Leaders.ANGLER_FISH if has_leader("angler") else 1)
 			_gain_xp(xp_needed() * FISH_XP_SHARE * event["piles"])
 		"tether_snapped":
 			if event["costs_life"]:
@@ -574,6 +673,8 @@ func summary(victory: bool) -> Dictionary:
 	return {
 		"seed": run_seed,
 		"difficulty": difficulty,
+		"ascension": ascension,
+		"leader": leader,
 		"mode": mode,
 		"goals_met": goals_met,
 		"stage": stage,
@@ -633,7 +734,7 @@ func open_event() -> void:
 	event_offer.clear()
 	match event:
 		"trader":
-			event_offer = Upgrades.roll(_event_rng("trader"), upgrades, TRADER_CARDS, banished, stage)
+			event_offer = Upgrades.roll(_event_rng("trader"), upgrades, TRADER_CARDS, excluded(), stage)
 		"gamble":
 			event_offer = [_gamble_prize()]
 	events.append({"stage": stage, "kind": event, "took": ""})
@@ -642,7 +743,7 @@ func open_event() -> void:
 ## The Epic the gamble offers (never an evolution), or "".
 func _gamble_prize() -> String:
 	var epics: Array[String] = []
-	for upgrade in Upgrades.available(upgrades, banished, stage):
+	for upgrade in Upgrades.available(upgrades, excluded(), stage):
 		if upgrade["rarity"] == Upgrades.Rarity.EPIC and not upgrade.has("needs"):
 			epics.append(upgrade["id"])
 	if epics.is_empty():
@@ -710,20 +811,25 @@ func _close_event(took: String) -> void:
 
 
 func rerolls_per_offer() -> int:
-	return BASE_REROLLS + stacks("reroll")
+	return maxi(0, BASE_REROLLS + stacks("reroll") - (1 if ascension >= 5 else 0) - (1 if has_leader("angler") else 0))
+
+
+## Cards on each pick: OFFER_SIZE, or Scout Wren's fewer.
+func offer_size() -> int:
+	return Leaders.SCOUT_OFFER if has_leader("scout") else OFFER_SIZE
 
 
 func open_offer() -> void:
 	rerolls_left = rerolls_per_offer() + bonus_rerolls
 	bonus_rerolls = 0
-	offer = Upgrades.roll(rng, upgrades, OFFER_SIZE, banished, stage)
+	offer = Upgrades.roll(rng, upgrades, offer_size(), excluded(), stage)
 
 
 func reroll() -> bool:
 	if rerolls_left <= 0:
 		return false
 	rerolls_left -= 1
-	offer = Upgrades.roll(rng, upgrades, OFFER_SIZE, banished, stage)
+	offer = Upgrades.roll(rng, upgrades, offer_size(), excluded(), stage)
 	return true
 
 
@@ -734,7 +840,7 @@ func banish(index: int) -> bool:
 		return false
 	banishes_left -= 1
 	banished.append(offer[index])
-	var replacement := Upgrades.roll(rng, upgrades, 1, banished + Array(offer), stage)
+	var replacement := Upgrades.roll(rng, upgrades, 1, excluded() + Array(offer), stage)
 	if replacement.is_empty():
 		offer.remove_at(index)
 	else:
@@ -767,6 +873,77 @@ func _take(id: String) -> void:
 		lives += 1
 		if board:
 			board.lives = lives  # shown in the HUD until the next stage starts
+
+
+# --- Saving between stages -----------------------------------------------------------------------
+
+## Everything a run needs to go on from between two stages (the clear, an event, the picks or the
+## route): no board, which the next stage builds anew. The random number generator's state is
+## kept, so the next offer, reroll and floe are what they would have been.
+func to_save() -> Dictionary:
+	return {
+		"version": SAVE_VERSION, "seed": run_seed, "rng_state": rng.state, "difficulty": difficulty,
+		"ascension": ascension, "mode": mode, "leader": leader, "locked": locked.duplicate(),
+		"locked_kinds": locked_kinds.duplicate(), "locked_shapes": locked_shapes.duplicate(),
+		"stage": stage, "lives": lives, "score": score, "level": level, "xp": xp,
+		"pending_levels": pending_levels, "upgrades": _upgrade_pairs(), "offer": offer.duplicate(),
+		"rerolls_left": rerolls_left, "endless": endless, "shape_override": shape_override,
+		"pools_override": pools_override, "history": history.duplicate(true), "route": route, "fish": fish,
+		"event": event, "event_offer": event_offer.duplicate(), "events": events.duplicate(true),
+		"banished": banished.duplicate(), "banishes_left": banishes_left, "streak": streak,
+		"bonus_rerolls": bonus_rerolls, "goals_met": goals_met, "paid": paid.duplicate(),
+	}
+
+
+## The upgrades held as [id, stacks] pairs in the order they were taken (a save file sorts a
+## dictionary's keys, and the order says which active is Q and which E).
+func _upgrade_pairs() -> Array:
+	var pairs := []
+	for id in upgrades:
+		pairs.append([id, upgrades[id]])
+	return pairs
+
+
+## A run from to_save(), or null if it isn't one this version can go on with.
+static func from_save(data: Dictionary) -> Run:
+	if int(data.get("version", 0)) != SAVE_VERSION or not data.has("seed") or not data.has("rng_state"):
+		return null
+	var run := Run.new(int(data["seed"]), str(data.get("difficulty", "normal")), str(data.get("mode", "standard")))
+	run.ascension = clampi(int(data.get("ascension", 0)), 0, LADDER.size()) if run.difficulty == "expedition" else 0
+	run.rng.state = int(data["rng_state"])
+	run.leader = str(data.get("leader", Leaders.CREW)) if not Leaders.find(str(data.get("leader", ""))).is_empty() else Leaders.CREW
+	run.locked.assign(data.get("locked", []))
+	run.locked_kinds.assign(data.get("locked_kinds", []))
+	run.locked_shapes.assign(data.get("locked_shapes", []))
+	run.stage = maxi(1, int(data.get("stage", 1)))
+	run.lives = int(data.get("lives", run.lives))
+	run.score = int(data.get("score", 0))
+	run.level = maxi(1, int(data.get("level", 1)))
+	run.xp = float(data.get("xp", 0.0))
+	run.pending_levels = maxi(0, int(data.get("pending_levels", 0)))
+	run.upgrades = {}
+	for pair in data.get("upgrades", []):
+		if pair is Array and pair.size() == 2 and not Upgrades.find(str(pair[0])).is_empty():
+			run.upgrades[str(pair[0])] = int(pair[1])
+	run.offer.assign(data.get("offer", []))
+	run.rerolls_left = int(data.get("rerolls_left", 0))
+	run.endless = bool(data.get("endless", false))
+	run.shape_override = str(data.get("shape_override", ""))
+	run.pools_override = int(data.get("pools_override", -1))
+	run.history.assign(data.get("history", []))
+	run.route = int(data.get("route", 0))
+	run.fish = int(data.get("fish", 0))
+	run.event = str(data.get("event", ""))
+	run.event_offer.assign(data.get("event_offer", []))
+	run.events.assign(data.get("events", []))
+	run.banished.assign(data.get("banished", []))
+	run.banishes_left = int(data.get("banishes_left", BANISHES))
+	run.streak = int(data.get("streak", 0))
+	run.bonus_rerolls = int(data.get("bonus_rerolls", 0))
+	run.goals_met = int(data.get("goals_met", 0))
+	var saved_paid: Variant = data.get("paid", {})
+	run.paid = saved_paid.duplicate() if saved_paid is Dictionary else {}
+	return run
 
 
 ## 12345 -> "12,345"

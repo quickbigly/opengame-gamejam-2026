@@ -4,11 +4,12 @@ extends RefCounted
 ## staged, where it came from and the build), in user://runs.jsonl. `dev -Balance --real` reads it
 ## too, and the title's Run history page shows the latest.
 
-const PATH := "user://runs.jsonl"
+## Tests point it elsewhere.
+static var path := "user://runs.jsonl"
 
 
 static func append(entry: Dictionary) -> void:
-	var file := FileAccess.open(PATH, FileAccess.READ_WRITE) if FileAccess.file_exists(PATH) else FileAccess.open(PATH, FileAccess.WRITE)
+	var file := FileAccess.open(path, FileAccess.READ_WRITE) if FileAccess.file_exists(path) else FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		return
 	file.seek_end()
@@ -18,9 +19,9 @@ static func append(entry: Dictionary) -> void:
 ## The latest `count` runs a player played, newest first: no staged starts and no test runs.
 static func recent(count: int) -> Array[Dictionary]:
 	var found: Array[Dictionary] = []
-	if not FileAccess.file_exists(PATH):
+	if not FileAccess.file_exists(path):
 		return found
-	var file := FileAccess.open(PATH, FileAccess.READ)
+	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return found
 	var lines := file.get_as_text().split("\n", false)

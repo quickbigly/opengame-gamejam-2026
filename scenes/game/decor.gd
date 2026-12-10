@@ -104,6 +104,8 @@ var _born := -1.0
 ## A bear's heads (a cub's too): [the neck it turns on, its resting tilt, its own time offset].
 var _heads := []
 
+## The igloos' skin from the wardrobe (Cosmetics): "snow", "blue", "aurora" or "candy".
+static var igloo_skin := "snow"
 static var _mesh_cache := {}
 static var _lit: ShaderMaterial
 static var _glow: ShaderMaterial
@@ -160,6 +162,13 @@ static func make(of_kind: Kind, variant: int, h := 0) -> Decor:
 static var _warmed := 0
 
 
+## Puts on an igloo skin; warm_next() then builds its igloos ahead of need.
+static func set_igloo_skin(id: String) -> void:
+	if id != igloo_skin:
+		igloo_skin = id
+		_warmed = 0
+
+
 ## Builds the meshes of one more variant ahead of need; call once a frame. A variant takes up to
 ## 15 ms to build natively and several times that on the web, so building them only when a
 ## capture first shows them made that frame hitch. Returns false once every variant is built.
@@ -208,7 +217,7 @@ func animate(now: float, reduced: bool) -> void:
 
 func _build_igloo(extras: int) -> void:
 	kind = Kind.IGLOO
-	_add(_cached("igloo %d" % extras, func() -> ArrayMesh: return _igloo_mesh(extras)), _lit_material())
+	_add(_cached("igloo %d %s" % [extras, igloo_skin], func() -> ArrayMesh: return _igloo_mesh(extras)), _lit_material())
 	_add(_cached("igloo glow", _igloo_glow_mesh), _glow_material())
 
 
@@ -296,9 +305,18 @@ static func _noise(a: int, b: int) -> float:
 	return float((h >> 16) & 0xffff) / 65535.0
 
 
-## A snow block's colour: white to icy blue, varied block by block.
+## A snow block's colour: white to icy blue, varied block by block; or the igloo skin's
+## (Cosmetics), each still pale enough to read as snow. `a` is the block's ring.
 static func _block_color(a: int, b: int) -> Color:
 	var n := _noise(a, b)
+	match igloo_skin:
+		"blue":
+			return Color("#e2f0fa").lerp(Color("#9fcbe9"), n * 0.85)
+		"aurora":
+			var tints := [Color("#d9f5e6"), Color("#e6dcf8"), Color("#d6eef6")]
+			return SNOW.lerp(tints[(a + b) % tints.size()], 0.6 + n * 0.4)
+		"candy":
+			return SNOW.lerp(Color("#f3b9bd"), 0.75 + n * 0.2) if a % 2 == 1 else SNOW.lerp(ICE, n * 0.4)
 	return SNOW.lerp(ICE, n * 0.75) if n < 0.85 else SNOW.lerp(Color("#c3def0"), 0.7)
 
 

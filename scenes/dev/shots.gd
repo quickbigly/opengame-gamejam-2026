@@ -1,16 +1,24 @@
 extends Node
 ## A scripted tour of the game's screens that saves a screenshot of each, for checking the look
-## without playing. Leaves the player's saved settings as it found them (it doesn't save scores).
+## without playing. It plays on a scratch save (SHOTS_SAVE), so the player's own settings, scores,
+## progress and saved run are never touched.
 ##   dev -Shots --out=C:/some/folder
+##   dev -Shots --out=C:/some/folder --phase=4   just the Phase 4 screens (camp, saved run)
+
+const SHOTS_SAVE := "user://shots_save.cfg"
 
 var _out := "user://shots"
 var _main: Node
+## --phase=4: only that phase's screens.
+var _phase := 0
 
 
 func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--out="):
 			_out = arg.trim_prefix("--out=")
+		if arg.begins_with("--phase="):
+			_phase = arg.trim_prefix("--phase=").to_int()
 	DirAccess.make_dir_recursive_absolute(_out)
 	_tour.call_deferred()
 
@@ -42,6 +50,9 @@ func _wait(seconds: float) -> void:
 
 
 func _tour() -> void:
+	SaveFile.path = SHOTS_SAVE
+	if FileAccess.file_exists(SHOTS_SAVE):
+		DirAccess.remove_absolute(SHOTS_SAVE)
 	var saved := {}
 	for entry in Settings.SCHEMA:
 		saved[entry["key"]] = Settings.value(entry["key"])
@@ -53,6 +64,10 @@ func _tour() -> void:
 	_main = preload("res://scenes/main.tscn").instantiate()
 	add_child(_main)
 	await _wait(1.5)
+	if _phase == 4:
+		await _phase_four()
+		_finish(saved)
+		return
 	await _shot("01_title")
 
 	_main._start_run()
@@ -216,9 +231,17 @@ func _tour() -> void:
 
 	await _phase_two(run, field)
 	await _phase_three(run)
+	await _phase_four()
 
+	_finish(saved)
+
+
+## Puts the settings back as they were, drops the scratch save and quits.
+func _finish(saved: Dictionary) -> void:
 	for key in saved:
 		Settings.set_value(key, saved[key])
+	if FileAccess.file_exists(SHOTS_SAVE):
+		DirAccess.remove_absolute(SHOTS_SAVE)
 	get_tree().quit()
 
 
@@ -425,3 +448,92 @@ func _phase_three(run: Run) -> void:
 	Settings.set_value("colorblind", false)
 	run.endless = false
 	Palette.biome = ""
+
+
+## Phase 4: the title with a saved run, a leader and the ladder; the camp and each of its pages
+## (field notes, bestiary, leaders, wardrobe), at 100% and 150%; a run's intro with its leader and
+## rung; and the end screen with what the run earned.
+func _phase_four() -> void:
+	var progress: Progress = _main._progress
+	progress.notes = 6
+	progress.notes_earned = 20
+	progress.unlocked.assign(["old_tricks", "new_actives", "cousins"])
+	progress.stats = {"runs": 6, "wins": 1, "best_stage": 15, "goals": 11, "fish": 25, "huddled": 214, "dailies": 1}
+	progress.wins = {"expedition": 1}
+	progress.ladder = 1
+	progress.beaten = {Bestiary.boss_id("bull"): 3}
+	for stage_number in range(1, 9):
+		var plan := StageTable.stage(stage_number)
+		var kinds: Array = [Ball.Kind.BASIC]
+		kinds.append_array(plan["kinds"])
+		for id in Bestiary.on_stage(plan, kinds, plan.get("pools", 0)):
+			progress.met[id] = int(progress.met.get(id, 0)) + 2
+	progress.huddled = {Bestiary.kind_id(Ball.Kind.BASIC): 140, Bestiary.kind_id(Ball.Kind.EGG): 12}
+	progress.leader = "digger"
+	progress.wardrobe = {"hat": "top_hat", "scarf": "stripes", "parka": "fur", "igloo": "blue"}
+	_main._apply_wardrobe()
+	Settings.set_value("difficulty", "expedition_1")
+	# A saved run to continue, on the title.
+	var saved := Run.new(77, "expedition_1")
+	saved.start_with_leader("digger")
+	saved.stage = 5
+	saved.score = 48210
+	_main.run = saved
+	_main._save_run("between")
+	_main._show_title()
+	await _wait(0.5)
+	await _shot("50_title_continue_leader")
+	# A higher rung's rule line, at 150%: the longest the title gets.
+	progress.ladder = 2
+	Settings.set_value("difficulty", "expedition_2")
+	Settings.set_value("ui_scale", "1.5")
+	_main._show_title()
+	await _wait(0.5)
+	await _shot("50b_title_rung_150")
+	Settings.set_value("ui_scale", "1.0")
+	progress.ladder = 1
+	Settings.set_value("difficulty", "expedition_1")
+	var screens: CanvasLayer = _main._screens
+	for scale_text in ["1.0", "1.5"]:
+		Settings.set_value("ui_scale", scale_text)
+		var tag := "" if scale_text == "1.0" else "_150"
+		screens.show_camp()
+		await _wait(0.3)
+		await _shot("51_camp" + tag)
+		screens.show_unlocks()
+		await _wait(0.3)
+		await _shot("52_field_notes" + tag)
+		screens.show_bestiary()
+		await _wait(0.6)
+		await _shot("53_bestiary" + tag)
+		screens.show_leaders()
+		await _wait(0.3)
+		await _shot("54_leaders" + tag)
+		screens.show_wardrobe()
+		await _wait(0.6)
+		await _shot("55_wardrobe" + tag)
+	Settings.set_value("ui_scale", "1.0")
+	# The bestiary on a boss, and on one not met yet.
+	screens.show_bestiary()
+	await _wait(0.2)
+	for node in screens.find_children("*", "Button", true, false):
+		if node.get_meta("bestiary", "") == Bestiary.boss_id("bull"):
+			(node as Button).grab_focus()
+	await _wait(0.5)
+	await _shot("56_bestiary_boss")
+	# Continue: the saved run picks up at its route.
+	_main._continue_run()
+	await _wait(0.4)
+	await _shot("57_continued_route")
+	_main._on_route(0)
+	await _wait(0.4)
+	await _shot("58_intro_leader_rung")
+	_main._begin_play()
+	await _wait(1.0)
+	await _shot("59_board_wardrobe")
+	_main.screen = _main.Screen.OVER
+	_main._screens.show_end(saved, false, 48210, false, {"notes": 7, "unlocked": ["Leader: Old Salt", "Hat: Top hat"]})
+	await _wait(0.3)
+	await _shot("60_end_rewards")
+	Settings.set_value("difficulty", "normal")
+	_main._clear_saved_run()
