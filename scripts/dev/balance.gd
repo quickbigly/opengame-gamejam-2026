@@ -11,11 +11,14 @@ extends SceneTree
 ##                                      (--no-terrain=igloos or =holes: just those)
 ##   dev -Balance --tune=limit:1.4,lives:5  replaces some of the difficulty's numbers (limit,
 ##                                      speed, lives, cap), to try a tuning before setting it
+##   dev -Balance --stage=8:limit:0.06,balls:6  replaces some of a stage's numbers in the table
 ##   dev -Balance --strength            upgrade strength: the same seeds played as normal runs,
 ##                                      then holding each upgrade (3 stacks if it stacks) from
 ##                                      the start; average tier unless --tiers names one;
 ##                                      --only=id,id limits it to some upgrades
 ##
+## Between stages it takes the table's route (the easier one), and at an event buys a random card
+## it can afford at a trading post, takes a gamble with three mittens or more, and leaves the elder.
 ## The bot picks upgrades at random, so "lift" (how much more often a stage is cleared with the
 ## upgrade held, comparing like stages) isn't skewed by its taste. Numbers tuned on the bot are
 ## provisional until real runs agree with them.
@@ -67,6 +70,14 @@ func _initialize() -> void:
 				for pair in parts[1].split(","):
 					var kv := pair.split(":")
 					Run.tuning_override[kv[0]] = kv[1].to_int() if kv[0] in ["lives", "cap"] else kv[1].to_float()
+			"stage":
+				# --stage=8:limit:0.06,balls:6 (several --stage= for several stages)
+				var number := parts[1].get_slice(":", 0).to_int()
+				var changes := {}
+				for pair in parts[1].substr(parts[1].find(":") + 1).split(","):
+					var kv := pair.split(":")
+					changes[kv[0]] = str_to_var(kv[1])
+				StageTable.overrides[number] = changes
 	var started := Time.get_ticks_msec()
 	if _strength:
 		_write(_strength_report(_tiers[0] if _tiers.size() == 1 else "average", started))
@@ -167,6 +178,9 @@ func _play(tier: String, seed_value: int, start_upgrades := {}) -> Dictionary:
 		run.finish_stage()
 		if run.is_final_stage():
 			return _summary(run, true, false, minutes, bot)
+		if run.event_due():
+			run.open_event()
+			_play_event(run, picker)
 		if _no_upgrades:
 			run.pending_levels = 0
 		while run.pending_levels > 0:
@@ -180,6 +194,23 @@ func _play(tier: String, seed_value: int, start_upgrades := {}) -> Dictionary:
 			_picked[id] = _picked.get(id, 0) + 1
 		run.advance()
 	return {}
+
+
+## The bot at an event: a random card it can afford at the trading post, the gamble when it has
+## three mittens or more, never the elder.
+func _play_event(run: Run, picker: RandomNumberGenerator) -> void:
+	match run.event:
+		"trader":
+			var affordable: Array[int] = []
+			for i in run.event_offer.size():
+				if run.fish >= Run.fish_price(run.event_offer[i]):
+					affordable.append(i)
+			if not affordable.is_empty():
+				run.trade(affordable[picker.randi() % affordable.size()])
+		"gamble":
+			if run.lives >= 3:
+				run.gamble()
+	run.close_event()
 
 
 ## Which offered upgrade the bot takes: at random, or for a "stack" picker, one it already holds
@@ -335,6 +366,25 @@ func _report(seconds: float) -> String:
 			row += " %s of %d, %s, %.1f |" % [_pct(cleared, attempts), attempts, median, float(lost) / attempts]
 		lines.append(row)
 
+	lines.append("")
+	lines.append("## Events")
+	lines.append("")
+	lines.append("Events met between stages, and how often the bot took what was offered.")
+	lines.append("")
+	lines.append("| Tier | Trading posts | Bought | Gambles | Taken | Elders | Fish per run |")
+	lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+	for tier in tiers:
+		var met := {"trader": 0, "gamble": 0, "elder": 0}
+		var took := {"trader": 0, "gamble": 0, "elder": 0}
+		var fish := 0
+		for result in _results[tier]:
+			fish += int(result.get("fish", 0))
+			for entry in result.get("events", []):
+				met[entry["kind"]] += 1
+				if entry["took"] != "":
+					took[entry["kind"]] += 1
+		lines.append("| %s | %d | %d | %d | %d | %d | %.1f |" % [tier, met["trader"], took["trader"], met["gamble"], took["gamble"],
+			met["elder"], float(fish) / maxi(1, _results[tier].size())])
 	lines.append("")
 	lines.append("## Upgrades")
 	lines.append("")

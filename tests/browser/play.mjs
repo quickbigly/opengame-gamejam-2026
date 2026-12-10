@@ -73,7 +73,7 @@ export async function tick(page, s, ctx) {
     case "ENDING": if (ctx.stepped) await h.step(page, 30); else await h.sleep(page, 100); break;
     case "CLEAR": {
       if (ctx.keys) await h.press(page, "Enter");
-      else await h.clickControl(page, s, /^(Pick upgrade|Next stage)$/);
+      else await h.clickControl(page, s, /^(Pick upgrade|Next stage|Something on the ice)$/);
       await h.until(page, n => n.screen !== "CLEAR", { what: "leave clear" });
       break;
     }
@@ -83,6 +83,20 @@ export async function tick(page, s, ctx) {
       if (ctx.keys) await h.press(page, String(i + 1));
       else { const c = s.controls.filter(c => c.upgrade)[i]; await h.clickAt(page, c.rect[0] + c.rect[2] / 2, c.rect[1] + c.rect[3] / 2); }
       await h.until(page, n => n.screen !== "PICK" || n.run.pending_levels < before, { what: "pick taken" });
+      break;
+    }
+    case "EVENT": {
+      // Events are optional: move on (the bot's own balance runs try them).
+      if (ctx.keys) await h.press(page, "Escape");
+      else await h.clickControl(page, s, "Move on");
+      await h.until(page, n => n.screen !== "EVENT", { what: "leave event" });
+      break;
+    }
+    case "ROUTE": {
+      // The usual floe (route 0), as the bot plays it.
+      if (ctx.keys) await h.press(page, "1");
+      else { const c = s.controls.find(c => c.route === 0); await h.clickAt(page, c.rect[0] + c.rect[2] / 2, c.rect[1] + c.rect[3] / 2); }
+      await h.until(page, n => n.screen !== "ROUTE", { what: "route taken" });
       break;
     }
     case "PAUSED": if (ctx.keys) await h.press(page, "p"); else await h.clickControl(page, s, "Resume"); break;

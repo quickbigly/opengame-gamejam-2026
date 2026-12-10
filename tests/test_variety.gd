@@ -335,24 +335,25 @@ func test_a_new_active_replaces_the_old() -> void:
 
 
 func test_stage_kinds() -> void:
-	check_equal(StageTable.stage(4)["kinds"], [Ball.Kind.SWIFT], "Swift arrives on stage 4")
-	check_equal(StageTable.new_kinds(4), [Ball.Kind.SWIFT], "and is new there")
-	check_equal(StageTable.new_kinds(5), [], "but not on stage 5")
-	check_equal(StageTable.stage(12)["kinds"].size(), 4, "the finale has one of each")
+	check_equal(StageTable.stage(4)["kinds"], [Ball.Kind.BULL, Ball.Kind.SWIFT, Ball.Kind.SWIFT, Ball.Kind.CHICK], "Swift arrives on stage 4, with the Old Bull")
+	check_equal(StageTable.new_kinds(4), [Ball.Kind.BULL, Ball.Kind.SWIFT], "and both are new there")
+	check_equal(StageTable.new_kinds(5), [Ball.Kind.SHY], "and on stage 5 only the shy one is new")
+	for kind in [Ball.Kind.SWIFT, Ball.Kind.BIG, Ball.Kind.SPLITTER, Ball.Kind.DRIFTER]:
+		check(StageTable.stage(12)["kinds"].has(kind), "the finale has a %s" % Ball.KIND_NAMES[kind])
 	var run := Run.new(3)
 	run.stage = 12
 	var board := run.start_stage()
 	var kinds := {}
 	for ball in board.balls:
 		kinds[ball.kind] = true
-	check_equal(kinds.size(), 5, "Basic plus the four specials")
+	check_equal(kinds.size(), StageTable.stage(12)["kinds"].size() + 1, "Basic plus one of each special")
 
 
 func test_endless_keeps_tightening() -> void:
 	check(not StageTable.is_endless(12), "12 is the finale")
 	check(StageTable.is_endless(13), "13 is Endless")
-	var last := StageTable.stage(12)
-	var previous := last
+	# Endless counts on from its own base, not the Storm's boss tuning.
+	var previous := StageTable.stage(12).merged(StageTable.ENDLESS_BASE, true)
 	for number in range(13, 40):
 		var next := StageTable.stage(number)
 		check(next["limit"] <= previous["limit"], "stage %d: limit never loosens" % number)

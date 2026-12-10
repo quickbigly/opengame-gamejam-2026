@@ -214,6 +214,214 @@ func _tour() -> void:
 	await _wait(1.2)
 	await _shot("17_igloos_holes")
 
+	await _phase_two(run, field)
+	await _phase_three(run)
+
 	for key in saved:
 		Settings.set_value(key, saved[key])
 	get_tree().quit()
+
+
+## Phase 2: each new creature and hazard's first intro and board, the hazards' marks in play,
+## both palettes and reduced motion, the new actives, Survey, Diagonal Walls, fog and the new
+## kinds of upgrade card.
+func _phase_two(run: Run, field: Node2D) -> void:
+	run.shape_override = ""
+	run.upgrades = {}
+	for stage_number in [2, 3, 5, 6, 7, 8, 9, 10, 11]:
+		run.stage = stage_number
+		_main._begin_stage()
+		await _wait(0.3)
+		await _shot("18_intro_%02d" % stage_number)
+		_main._begin_play()
+		await _wait(1.0)
+		await _shot("19_board_%02d" % stage_number)
+	var board: Board = run.board
+	# Stage 8's leopard seal, bubbling up a hole.
+	run.stage = 8
+	_main._begin_stage()
+	_main._begin_play()
+	run.board.leopard_timer = Board.LEOPARD_WARN * 0.5
+	await _wait(0.4)
+	await _shot("20_leopard_warning")
+	# Stage 10's fault line most of the way across, and a wall cracking on thin ice (stage 7).
+	run.stage = 10
+	_main._begin_stage()
+	_main._begin_play()
+	run.board.grid.extend_fault(run.board.grid.fault.size() - 4)
+	await _wait(0.4)
+	await _shot("21_fault")
+	run.stage = 7
+	_main._begin_stage()
+	_main._begin_play()
+	board = run.board
+	var thin := board.grid.terrain_cells(Grid.TERRAIN_THIN)
+	if not thin.is_empty():
+		var cells := PackedVector2Array([thin[0]])
+		board.grid.fill_cells(cells)
+		board._crumbling.append({"wall_id": 99, "cells": cells, "at": board.time + Board.CRUMBLE_TIME})
+	await _wait(0.4)
+	await _shot("22_crumbling_tether")
+	# Two actives, Bounty, Survey and Diagonal Walls on a busy stage; then the actives in use.
+	run.stage = 12
+	run.upgrades = {"two_slots": 1, "net": 1, "swap": 1, "bounty": 1, "survey": 1, "diagonal_walls": 1}
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(0.6)
+	board = run.board
+	var motion := InputEventMouseMotion.new()
+	motion.position = field.cell_to_screen(Vector2(22.5, 14.5))
+	Input.parse_input_event(motion)
+	field.diagonal = 1
+	await _wait(0.3)
+	await _shot("23_two_slots_survey_diagonal")
+	board.use_active(Vector2(22.5, 14.5), 0)
+	board.use_active(Vector2(22.5, 14.5), 1)
+	await _wait(0.3)
+	await _shot("24_net_swap")
+	field._try_wall(Vector2i(22, 14), false)
+	await _wait(0.4)
+	await _shot("25_diagonal_wall")
+	# Reduced motion and the colour-blind palette over the hazards.
+	run.upgrades = {}
+	run.stage = 11
+	_main._begin_stage()
+	_main._begin_play()
+	Settings.set_value("reduced_motion", true)
+	Settings.set_value("colorblind", true)
+	await _wait(0.8)
+	await _shot("26_hazards_reduced_colorblind")
+	Settings.set_value("reduced_motion", false)
+	Settings.set_value("colorblind", false)
+	# Fog (a Phase 3 mutator; forced on here).
+	run.board.fog = true
+	await _wait(0.3)
+	await _shot("27_fog")
+	run.board.fog = false
+	# The new card kinds: a trade-off, an evolution and a Legendary, with a synergy.
+	run.stage = 7
+	run.upgrades = {"quick_build": 3, "last_stretch": 1, "greed": 1}
+	_main.screen = _main.Screen.PICK
+	run.pending_levels = 1
+	run.offer.assign(["blizzard_contract", "snowblower", "two_slots"])
+	_main._screens.show_pick(run)
+	await _wait(0.3)
+	await _shot("28_pick_new_cards")
+	Settings.set_value("colorblind", true)
+	_main._screens.show_pick(run)
+	await _wait(0.3)
+	await _shot("29_pick_new_cards_colorblind")
+	Settings.set_value("colorblind", false)
+
+
+## Phase 3: the route map, each event, each boss's intro and its moment, a mutator's intro and
+## the three Endless biomes, in both palettes and with reduced motion.
+func _phase_three(run: Run) -> void:
+	run.upgrades = {"quick_build": 2, "greed": 1, "net": 1}
+	run.endless = false
+	# The clear screen promising an event, then each event.
+	run.stage = 6
+	run.route = 0
+	_main._begin_stage()
+	_main.screen = _main.Screen.CLEAR
+	run.pending_levels = 1
+	_main._screens.show_clear(run, {"total": 960, "captures": 700, "combos": 0, "squeeze": 260, "clean": 0, "lives_gained": 0, "route_pick": false})
+	await _wait(0.3)
+	await _shot("30_clear_event_due")
+	run.fish = 3
+	_main.screen = _main.Screen.EVENT
+	run.event = "trader"
+	run.event_offer.assign(["stun", "survey", "two_slots"])
+	_main._screens.show_event(run)
+	await _wait(0.3)
+	await _shot("31_event_trader")
+	run.event = "gamble"
+	run.event_offer.assign([run._gamble_prize()])
+	_main._screens.show_event(run)
+	await _wait(0.3)
+	await _shot("32_event_gamble")
+	run.event = "elder"
+	run.event_offer.assign([])
+	_main._screens.show_event(run)
+	await _wait(0.3)
+	await _shot("33_event_elder")
+	run.event = ""
+	# The route map after stage 5, both palettes; then the hard route's intro with its mutator.
+	run.stage = 5
+	_main.screen = _main.Screen.ROUTE
+	_main._screens.show_route(run)
+	await _wait(0.3)
+	await _shot("34_route")
+	Settings.set_value("colorblind", true)
+	_main._screens.show_route(run)
+	await _wait(0.3)
+	await _shot("35_route_colorblind")
+	Settings.set_value("colorblind", false)
+	_main._on_route(1)
+	await _wait(0.3)
+	await _shot("36_intro_hard_route")
+	_main._begin_play()
+	await _wait(0.8)
+	await _shot("37_board_hard_route")
+	# The bosses: each intro and its moment.
+	run.upgrades = {}
+	run.route = 0
+	run.stage = 4
+	_main._begin_stage()
+	await _wait(0.3)
+	await _shot("38_boss_bull_intro")
+	_main._begin_play()
+	var bull: Ball = null
+	for ball in run.board.balls:
+		if ball.kind == Ball.Kind.BULL:
+			bull = ball
+	if bull:
+		bull.velocity = Vector2(-absf(bull.velocity.length()), 0.0)
+		_main._field._try_wall(Vector2i(maxi(2, int(bull.position.x) - 6), int(bull.position.y)), false)
+	await _wait(0.5)
+	await _shot("39_boss_bull")
+	run.stage = 8
+	_main._begin_stage()
+	await _wait(0.3)
+	await _shot("40_boss_leopard_intro")
+	_main._begin_play()
+	run.board.leopard_timer = Board.LEOPARD_WARN * 0.5
+	await _wait(0.4)
+	await _shot("41_boss_leopard")
+	run.stage = 12
+	_main._begin_stage()
+	await _wait(0.3)
+	await _shot("42_boss_storm_intro")
+	_main._begin_play()
+	for i in Board.STORM_WALLS:
+		run.board._after_wall(900 + i, {"wall_cells": PackedVector2Array(), "solid": 1, "halves": 2, "ends": []})
+	await _wait(0.6)
+	await _shot("43_storm_warning")
+	Settings.set_value("reduced_motion", true)
+	Settings.set_value("colorblind", true)
+	await _wait(0.3)
+	await _shot("44_storm_warning_reduced_colorblind")
+	Settings.set_value("reduced_motion", false)
+	Settings.set_value("colorblind", false)
+	await _wait(1.2)
+	await _shot("45_storm_sank")
+	# Endless: the three biomes' first intros and boards; the aurora with reduced motion and the
+	# colour-blind palette too.
+	run.endless = true
+	var count := StageTable.count()
+	for biome_start in [count + 1, count + 7, count + 13]:
+		run.stage = biome_start
+		_main._begin_stage()
+		await _wait(0.3)
+		await _shot("46_biome_intro_%s" % run.biome())
+		_main._begin_play()
+		await _wait(1.0)
+		await _shot("47_biome_%s" % run.biome())
+	Settings.set_value("reduced_motion", true)
+	Settings.set_value("colorblind", true)
+	await _wait(0.5)
+	await _shot("48_biome_aurora_reduced_colorblind")
+	Settings.set_value("reduced_motion", false)
+	Settings.set_value("colorblind", false)
+	run.endless = false
+	Palette.biome = ""

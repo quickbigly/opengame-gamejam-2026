@@ -12,6 +12,10 @@ const SOUNDS := [
 	"ui_move", "ui_select", "ui_back", "wall_start", "turn", "blocked", "snap", "capture",
 	"break", "shield", "lock", "split", "freeze", "repel", "level_up", "clear", "game_over",
 	"victory", "pick", "near_miss", "combo", "whistle", "blizzard", "banish", "goal", "plop",
+	"voice_skater", "voice_shy", "voice_chick", "voice_pair", "voice_hopper", "voice_egg",
+	"voice_emperor", "voice_seal", "voice_krill", "leopard_warn", "leopard_surface", "crumble",
+	"fish", "tether_snap", "wind", "net", "ice_block", "swap", "rewind",
+	"voice_bull", "bull_push", "storm_warn", "storm_sink",
 ]
 ## Playback level per effect, in dB. The files peak at -3 dBFS (interface at -6). Set by meter:
 ## after the softening pass (make_sounds.gd's _soften), each effect plays as loud (loudest 50 ms,
@@ -30,6 +34,18 @@ const LEVELS := {
 	# heard by a person.
 	"near_miss": -7.1, "combo": -1.9, "whistle": -7.1, "blizzard": -2.7, "banish": -5.6,
 	"goal": -6.3, "plop": -7.0,
+	# Phase 2, set the same way: voices at -17.5 (between snap and plop), the leopard's warning
+	# and surfacing at -15 and -14.5 (they must be heard), crumble -16, fish by goal (-15),
+	# tether_snap -14.5, wind -17, the actives by freeze (-15.6). Not yet heard by a person.
+	"voice_skater": -10.4, "voice_shy": -10.9, "voice_chick": -8.6, "voice_pair": -10.4,
+	"voice_hopper": -9.6, "voice_egg": -3.5, "voice_emperor": -10.8, "voice_seal": -7.7,
+	"voice_krill": -4.4, "leopard_warn": -2.1, "leopard_surface": -2.0, "crumble": -2.2,
+	"fish": -3.8, "tether_snap": -4.5, "wind": -4.0, "net": -1.5, "ice_block": -3.6,
+	"swap": -5.9, "rewind": -7.1,
+	# Phase 3, set the same way: the Old Bull's voice with the others (-17.5), his shove at -16
+	# (by snap), the Storm's warning and sinking at -15.7 and -16.2 (left at 0 dB, so not raised).
+	# Not yet heard by a person.
+	"voice_bull": -5.4, "bull_push": -0.3, "storm_warn": 0.0, "storm_sink": 0.0,
 }
 ## The effects bus glues overlapping effects with a gentle compressor (only peaks above
 ## SFX_GLUE_DB are touched), and the master has a limiter so a pile-up (a capture, a snap and a
@@ -41,10 +57,12 @@ const MASTER_CEILING_DB := -1.0
 signal played(sound_name: String)
 
 ## Music level per loop, in dB. The menu loop is denser (RMS -13.9 dBFS); the five gameplay
-## tracks all measure about -19 LUFS (RMS -17.8 to -18.7 dBFS), so they share one level.
+## tracks all measure about -19 LUFS (RMS -17.8 to -18.7 dBFS), so they share one level. The boss
+## tracks (RMS -17.4, -15.5 and -19.0) are set to sit with them.
 const MUSIC_LEVELS := {
 	"menu": -14.0, "waddle_parade": -9.0, "aurora": -9.0, "fishing_hole": -9.0,
 	"snowfall_waltz": -9.0, "last_mitten": -9.0,
+	"boss_bull": -9.8, "boss_leopard": -11.8, "boss_storm": -8.7,
 }
 ## The gameplay tracks, in rotation order (Settings' "music_track" options list them in this order).
 ## With the setting on "all", play moves to the next track once the current one has played whole
@@ -170,8 +188,9 @@ func _free_player() -> AudioStreamPlayer:
 	return oldest
 
 
-## Sets the music: "menu", "play" (the rotation or the chosen track) or "" for silence. Does
-## nothing if that's already playing, so a new stage keeps the track going.
+## Sets the music: "menu", "play" (the rotation or the chosen track), any loop in MUSIC_LEVELS by
+## name (a boss's, an Endless biome's) or "" for silence. Does nothing if that's already playing,
+## so a new stage keeps the track going.
 func music(mode: String) -> void:
 	if mode == _mode:
 		return

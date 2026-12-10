@@ -16,9 +16,35 @@ extends RefCounted
 ## never leaves its pen). Walls grow across a hole and fill it like any open cell.
 ## Regions are 4-connected groups of open cells, so two
 ## filled cells that touch only at a corner still separate the open cells beside them.
+##
+## The terrain layer holds one byte per cell (TERRAIN_*): meltwater, slick ice, snowdrifts, thin
+## ice, fish piles and breathing holes. Each is laid in patches on open ice by its own seed, after
+## the pools, igloos and holes, so adding a hazard never moves those. Terrain stays put when a
+## cell fills (a wall on thin ice is still on thin ice). Drifting bergs are filled 3 × 3 blocks
+## that Board moves a cell at a time; a fault line (cracks) is a path across the floe that Board
+## extends, and the floe beyond it can sink into the sea (water, like the rim).
 
 const OPEN := 0
 const FILLED := 1
+
+## Terrain, one byte per cell. A cell has one kind at most.
+const TERRAIN_NONE := 0
+const TERRAIN_POOL := 1
+const TERRAIN_SLICK := 2
+const TERRAIN_DRIFT := 3
+const TERRAIN_THIN := 4
+const TERRAIN_FISH := 5
+const TERRAIN_HOLE := 6
+## Patches of each hazard: radius range (cells, before wobble) and open ice kept around them.
+const PATCHES := {
+	TERRAIN_SLICK: {"radius": Vector2(2.2, 4.0), "clearance": 1.0, "key": "slick"},
+	TERRAIN_DRIFT: {"radius": Vector2(2.0, 3.6), "clearance": 1.0, "key": "drift"},
+	TERRAIN_THIN: {"radius": Vector2(2.4, 4.4), "clearance": 1.0, "key": "thin"},
+	TERRAIN_FISH: {"radius": Vector2(0.9, 1.3), "clearance": 2.0, "key": "fish"},
+}
+## A drifting berg's size, in cells, and the open ice kept around it when it's placed.
+const BERG_SIZE := 3
+const BERG_CLEARANCE := 2
 
 const DEFAULT_WIDTH := 48
 const DEFAULT_HEIGHT := 32
@@ -49,15 +75,30 @@ var _cells := PackedByteArray()
 var _fixed := PackedByteArray()
 ## 1 for water: cells off the floe that don't touch it.
 var _water := PackedByteArray()
-## 1 for meltwater: open ice where no wall can start.
-var _pool := PackedByteArray()
+## 1 for every cell off the floe: the rim, the water, and cells since sunk (a fault, the Storm).
+var _off := PackedByteArray()
+## TERRAIN_* per cell (meltwater is TERRAIN_POOL: open ice where no wall can start).
+var _terrain := PackedByteArray()
+## 1 for cells a drifting berg stands on now (they are FILLED, not fixed).
+var _berg := PackedByteArray()
+## The drifting bergs' top-left cells and size (Board moves them).
+var bergs: Array[Rect2i] = []
+## The fault line (cracks): every cell of its path across the floe, in order, and how many of them
+## have cracked so far. Empty when the floe has none.
+var fault: Array[Vector2i] = []
+var fault_progress := 0
+## Counts every change to the cells (a fill, a re-opened cell, a berg's move, a sinking), so
+## caches can tell the grid changed even when the open count didn't.
+var version := 0
+## Counts changes to the water (the floe's outline), for the sea around it.
+var water_version := 0
 ## 1 for igloo cells (they are FILLED and fixed too).
 var _igloo := PackedByteArray()
 ## The top-left cells of the igloos.
 var igloos: Array[Vector2i] = []
 ## Breathing holes: cell index -> its partner's cell index.
 var _hole_partner := {}
-## Holes whose partner is open ice in the same region, as of open count _links_at.
+## Holes whose partner is open ice in the same region, as of grid version _links_at.
 var _hole_linked := {}
 var _links_at := -1
 var _open_count: int
@@ -66,7 +107,9 @@ var _open_count: int
 ## `pool_count` meltwater pools, `igloo_count` igloos and `hole_pairs` pairs of breathing holes
 ## are placed on open ice, by `pool_seed` (the same seed and shape give the same layout). Fewer
 ## fit on a crowded floe.
-func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shape := FloeShape.OPEN, pool_count := 0, pool_seed := 0, igloo_count := 0, hole_pairs := 0) -> void:
+## `hazards` adds Phase 2 terrain by count: "slick", "drift", "thin" and "fish" patches, "berg"
+## drifting bergs and "cracks" (true: a fault line), each placed by its own seed from `pool_seed`.
+func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shape := FloeShape.OPEN, pool_count := 0, pool_seed := 0, igloo_count := 0, hole_pairs := 0, hazards := {}) -> void:
 	assert(grid_width >= 3 and grid_height >= 3, "a grid needs room for a border and one open cell")
 	width = grid_width
 	height = grid_height
@@ -85,6 +128,7 @@ func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shap
 				ridge[y * width + x] = 1 if kind == FloeShape.RIDGE else 0
 	_cells.resize(count)
 	_water.resize(count)
+	_off.resize(count)
 	_open_count = 0
 	for y in height:
 		for x in width:
@@ -96,6 +140,7 @@ func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shap
 				continue
 			# Off the floe: the rim if it touches the floe, even at a corner; else water.
 			_cells[index] = FILLED
+			_off[index] = 1
 			var shore := false
 			for oy in range(maxi(y - 1, 0), mini(y + 2, height)):
 				for ox in range(maxi(x - 1, 0), mini(x + 2, width)):
@@ -121,11 +166,20 @@ func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shap
 		_place_igloos(igloo_count, pool_seed)
 	_fixed = _cells.duplicate()
 	playable_area = _open_count
-	_pool.resize(count)
+	_terrain.resize(count)
+	_berg.resize(count)
 	if pool_count > 0:
 		_place_pools(pool_count, pool_seed)
 	if hole_pairs > 0:
 		_place_holes(hole_pairs, pool_seed)
+	for kind in [TERRAIN_SLICK, TERRAIN_DRIFT, TERRAIN_THIN, TERRAIN_FISH]:
+		var amount: int = hazards.get(PATCHES[kind]["key"], 0)
+		if amount > 0:
+			_place_patches(kind, amount, pool_seed)
+	if hazards.get("berg", 0) > 0:
+		_place_bergs(hazards["berg"], pool_seed)
+	if hazards.get("cracks", false):
+		_plan_fault(pool_seed)
 
 
 ## Sets up to `count` igloos, each with IGLOO_CLEARANCE of open ice around it, so walls can
@@ -165,6 +219,8 @@ func _place_holes(pairs: int, hole_seed: int) -> void:
 			continue
 		_hole_partner[index_of(a)] = index_of(b)
 		_hole_partner[index_of(b)] = index_of(a)
+		_terrain[index_of(a)] = TERRAIN_HOLE
+		_terrain[index_of(b)] = TERRAIN_HOLE
 		placed += 1
 	_links_at = -1
 
@@ -178,12 +234,12 @@ func _hole_fits(cell: Vector2i) -> bool:
 	return true
 
 
-## Whether every cell of `rect` grown by `margin` is open ice (and, with no_pools, not a pool).
-func _open_around(rect: Rect2i, margin: int, no_pools: bool) -> bool:
+## Whether every cell of `rect` grown by `margin` is open ice (and, with no_terrain, bare ice).
+func _open_around(rect: Rect2i, margin: int, no_terrain: bool) -> bool:
 	for y in range(rect.position.y - margin, rect.end.y + margin):
 		for x in range(rect.position.x - margin, rect.end.x + margin):
 			var cell := Vector2i(x, y)
-			if is_filled(cell) or (no_pools and _pool[index_of(cell)] == 1):
+			if is_filled(cell) or (no_terrain and _terrain[index_of(cell)] != TERRAIN_NONE):
 				return false
 	return true
 
@@ -229,8 +285,104 @@ func _place_pools(count: int, pool_seed: int) -> void:
 		if not clear or cells.size() < 4:
 			continue
 		for index in cells:
-			_pool[index] = 1
+			_terrain[index] = TERRAIN_POOL
 		placed.append({"at": at, "reach": reach})
+
+
+## Lays up to `count` lumpy patches of one hazard on bare open ice (no other terrain), each with
+## its clearance of open ice. Its own seed, so other terrain never moves it.
+func _place_patches(kind: int, count: int, patch_seed: int) -> void:
+	var spec: Dictionary = PATCHES[kind]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([shape, width, height, patch_seed, spec["key"]])
+	var radii: Vector2 = spec["radius"]
+	var clearance: float = spec["clearance"]
+	var placed := 0
+	for attempt in 60 * count:
+		if placed >= count:
+			break
+		var radius := Vector2(rng.randf_range(radii.x, radii.y), rng.randf_range(radii.x, radii.y))
+		var reach := maxf(radius.x, radius.y)
+		var at := Vector2(rng.randf_range(reach + 2.0, width - reach - 2.0), rng.randf_range(reach + 2.0, height - reach - 2.0))
+		var phase := rng.randf() * TAU
+		var cells: Array[int] = []
+		var clear := true
+		for y in range(floori(at.y - reach - clearance), ceili(at.y + reach + clearance) + 1):
+			if not clear:
+				break
+			for x in range(floori(at.x - reach - clearance), ceili(at.x + reach + clearance) + 1):
+				var cell := Vector2i(x, y)
+				var offset := (Vector2(x, y) + Vector2(0.5, 0.5) - at) / radius
+				var edge := 1.0 + 0.15 * sin(3.0 * offset.angle() + phase)
+				var grown := offset.length() <= edge + clearance / minf(radius.x, radius.y)
+				if grown and (is_filled(cell) or _terrain[index_of(cell)] != TERRAIN_NONE):
+					clear = false
+					break
+				if offset.length() <= edge:
+					cells.append(index_of(cell))
+		if not clear or cells.size() < 2:
+			continue
+		for index in cells:
+			_terrain[index] = kind
+		placed += 1
+
+
+## Places up to `count` drifting bergs (BERG_SIZE square, filled) on open ice with room around
+## them. Board moves them.
+func _place_bergs(count: int, berg_seed: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([shape, width, height, berg_seed, "berg"])
+	for attempt in 60 * count:
+		if bergs.size() >= count:
+			break
+		var at := Vector2i(rng.randi_range(3, width - 3 - BERG_SIZE), rng.randi_range(3, height - 3 - BERG_SIZE))
+		var rect := Rect2i(at, Vector2i(BERG_SIZE, BERG_SIZE))
+		if not _open_around(rect, BERG_CLEARANCE, true):
+			continue
+		_set_berg(rect, true)
+		bergs.append(rect)
+
+
+## Plans the fault line: a path down (or across) the floe from rim to rim through its middle
+## third, jogging a cell sideways now and then. Only cells of the floe are on it.
+func _plan_fault(fault_seed: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([shape, width, height, fault_seed, "fault"])
+	var down := rng.randf() < 0.5
+	var along := height if down else width
+	var across := width if down else height
+	var lane := rng.randi_range(across / 3, across * 2 / 3)
+	var path: Array[Vector2i] = []
+	var next_jog := rng.randi_range(3, 6)
+	for step in range(1, along - 1):
+		var cell := Vector2i(lane, step) if down else Vector2i(step, lane)
+		if not is_water(cell) and not (is_fixed(cell) and _touches_water(cell)):
+			path.append(cell)
+		next_jog -= 1
+		if next_jog <= 0:
+			next_jog = rng.randi_range(3, 6)
+			var shift := 1 if rng.randf() < 0.5 else -1
+			lane = clampi(lane + shift, across / 4, across * 3 / 4)
+			var side := Vector2i(lane, step) if down else Vector2i(step, lane)
+			if not is_water(side) and not (is_fixed(side) and _touches_water(side)):
+				path.append(side)
+	# Keep the run from the first open cell to the last: rim to rim across the ice.
+	var first := -1
+	var last := -1
+	for i in path.size():
+		if is_open(path[i]):
+			if first < 0:
+				first = i
+			last = i
+	if first >= 0:
+		fault = path.slice(first, last + 1)
+
+
+func _touches_water(cell: Vector2i) -> bool:
+	for n in _NEIGHBOURS:
+		if is_water(cell + n):
+			return true
+	return false
 
 
 func in_bounds(cell: Vector2i) -> bool:
@@ -259,7 +411,167 @@ func is_water(cell: Vector2i) -> bool:
 
 ## Open meltwater: no wall can start here. A captured pool is snow, no longer a pool.
 func is_pool(cell: Vector2i) -> bool:
-	return in_bounds(cell) and _pool[index_of(cell)] == 1 and _cells[index_of(cell)] == OPEN
+	return in_bounds(cell) and _terrain[index_of(cell)] == TERRAIN_POOL and _cells[index_of(cell)] == OPEN
+
+
+## The cell's terrain (TERRAIN_*), open or filled. Out of bounds is TERRAIN_NONE.
+func terrain_at(cell: Vector2i) -> int:
+	return _terrain[index_of(cell)] if in_bounds(cell) else TERRAIN_NONE
+
+
+## Thin ice, open or under a wall.
+func is_thin(cell: Vector2i) -> bool:
+	return terrain_at(cell) == TERRAIN_THIN
+
+
+## How fast a creature slides on this cell: faster on slick ice, slower in drifts.
+func slide_factor(index: int) -> float:
+	match _terrain[index]:
+		TERRAIN_SLICK:
+			return 1.3
+		TERRAIN_DRIFT:
+			return 0.7
+	return 1.0
+
+
+## Whether the grid has any terrain of this kind (open or not).
+func has_terrain(kind: int) -> bool:
+	return _terrain.has(kind)
+
+
+## Every cell of a terrain kind, open or since filled.
+func terrain_cells(kind: int) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for index in _terrain.size():
+		if _terrain[index] == kind:
+			result.append(Vector2(cell_of(index)))
+	return result
+
+
+## Takes a cell's terrain away (a fish pile once eaten).
+func clear_terrain(cell: Vector2i) -> void:
+	if in_bounds(cell):
+		_terrain[index_of(cell)] = TERRAIN_NONE
+
+
+## A drifting berg's cell (filled while the berg stands on it).
+func is_berg(cell: Vector2i) -> bool:
+	return in_bounds(cell) and _berg[index_of(cell)] == 1
+
+
+## Moves a drifting berg from `from` to `to` (same size): its old cells open, its new ones fill.
+## The open count stays the same.
+func move_berg(index: int, to: Rect2i) -> void:
+	_set_berg(bergs[index], false)
+	_set_berg(to, true)
+	bergs[index] = to
+	version += 1
+
+
+## A berg that can't move any more (snow on every side) becomes part of the snow.
+func freeze_berg(index: int) -> void:
+	var rect := bergs[index]
+	for y in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			_berg[index_of(Vector2i(x, y))] = 0
+	bergs.remove_at(index)
+	version += 1
+
+
+func _set_berg(rect: Rect2i, on: bool) -> void:
+	for y in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			var index := index_of(Vector2i(x, y))
+			_berg[index] = 1 if on else 0
+			if on and _cells[index] == OPEN:
+				_cells[index] = FILLED
+				_open_count -= 1
+			elif not on and _cells[index] == FILLED:
+				_cells[index] = OPEN
+				_open_count += 1
+
+
+## Whether a cell is on the cracked part of the fault line.
+func is_cracked(cell: Vector2i) -> bool:
+	return fault.find(cell) in range(fault_progress)
+
+
+## The fault cells cracked so far.
+func cracked_cells() -> Array[Vector2i]:
+	return fault.slice(0, fault_progress)
+
+
+## Cracks the fault `cells` further. Returns true once it reaches the far rim.
+func extend_fault(cells: int) -> bool:
+	fault_progress = mini(fault.size(), fault_progress + cells)
+	return fault_complete()
+
+
+func fault_complete() -> bool:
+	return not fault.is_empty() and fault_progress >= fault.size()
+
+
+## Sinks open cells into the sea: they become water, filled and fixed like the rim.
+func sink(cells: PackedVector2Array) -> void:
+	for cell in cells:
+		var index := index_of(Vector2i(cell))
+		if _cells[index] == OPEN:
+			_open_count -= 1
+		_cells[index] = FILLED
+		_fixed[index] = FILLED
+		_water[index] = 1
+		_off[index] = 1
+		_terrain[index] = TERRAIN_NONE
+	version += 1
+	water_version += 1
+
+
+## Whether a cell is off the floe: the rim, the water or sunk. Out of bounds is off.
+func is_off(cell: Vector2i) -> bool:
+	return not in_bounds(cell) or _off[index_of(cell)] == 1
+
+
+## The floe's outer ring (the Storm takes it): every cell of the floe, open or snow, beside a cell
+## off it. Never an igloo or a drifting berg.
+func outer_ring() -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for y in height:
+		for x in width:
+			var cell := Vector2i(x, y)
+			var index := y * width + x
+			if _off[index] == 1 or _igloo[index] == 1 or _berg[index] == 1:
+				continue
+			for n in _NEIGHBOURS:
+				if is_off(cell + n):
+					result.append(Vector2(cell))
+					break
+	return result
+
+
+## Thaw: every open meltwater pool spreads a cell onto the bare open ice around it (4-neighbours),
+## except cells in `blocked` (Vector2i -> true: under a creature or a growing wall). Returns the new
+## pool cells.
+func grow_pools(blocked: Dictionary) -> PackedVector2Array:
+	var grown := PackedVector2Array()
+	var seen := {}
+	for index in _terrain.size():
+		if _terrain[index] != TERRAIN_POOL or _cells[index] != OPEN:
+			continue
+		var cell := cell_of(index)
+		for n in _NEIGHBOURS:
+			var next := cell + n
+			if seen.has(next) or blocked.has(next) or not is_open(next):
+				continue
+			var at := index_of(next)
+			if _terrain[at] != TERRAIN_NONE:
+				continue
+			seen[next] = true
+			grown.append(Vector2(next))
+	for c in grown:
+		_terrain[index_of(Vector2i(c))] = TERRAIN_POOL
+	if not grown.is_empty():
+		version += 1
+	return grown
 
 
 ## An igloo cell: solid snow from the start, drawn with an igloo on it.
@@ -291,14 +603,14 @@ func hole_pairs() -> Array[Array]:
 func hole_exit(index: int) -> int:
 	if not _hole_partner.has(index):
 		return -1
-	if _links_at != _open_count:
+	if _links_at != version:
 		_link_holes()
 	return _hole_partner[index] if _hole_linked.has(index) else -1
 
 
 ## Which holes lead somewhere: both ends open and in one region. Redone when the grid changes.
 func _link_holes() -> void:
-	_links_at = _open_count
+	_links_at = version
 	_hole_linked.clear()
 	var labels := find_regions().labels
 	for index: int in _hole_partner:
@@ -309,11 +621,7 @@ func _link_holes() -> void:
 
 ## Every meltwater cell, open or since captured.
 func pool_cells() -> PackedVector2Array:
-	var result := PackedVector2Array()
-	for index in _pool.size():
-		if _pool[index] == 1:
-			result.append(Vector2(cell_of(index)))
-	return result
+	return terrain_cells(TERRAIN_POOL)
 
 
 ## Fills one cell. Returns true if it was open.
@@ -322,7 +630,44 @@ func fill(cell: Vector2i) -> bool:
 		return false
 	_cells[index_of(cell)] = FILLED
 	_open_count -= 1
+	version += 1
 	return true
+
+
+## Opens a filled cell again (a wall on thin ice crumbling). Never the rim, a ridge, water, an
+## igloo or a berg. Returns true if it opened.
+func unfill(cell: Vector2i) -> bool:
+	if not in_bounds(cell) or is_open(cell) or is_fixed(cell) or is_berg(cell):
+		return false
+	_cells[index_of(cell)] = OPEN
+	_open_count += 1
+	version += 1
+	return true
+
+
+## A full copy: every layer, the holes, the bergs and the fault (Board.snapshot).
+func copy() -> Grid:
+	var twin := Grid.new(3, 3)
+	twin.width = width
+	twin.height = height
+	twin.playable_area = playable_area
+	twin.shape = shape
+	twin._cells = _cells.duplicate()
+	twin._fixed = _fixed.duplicate()
+	twin._water = _water.duplicate()
+	twin._off = _off.duplicate()
+	twin._terrain = _terrain.duplicate()
+	twin._igloo = _igloo.duplicate()
+	twin._berg = _berg.duplicate()
+	twin.igloos = igloos.duplicate()
+	twin.bergs = bergs.duplicate()
+	twin.fault = fault.duplicate()
+	twin.fault_progress = fault_progress
+	twin._hole_partner = _hole_partner.duplicate()
+	twin._open_count = _open_count
+	twin.version = version
+	twin.water_version = water_version
+	return twin
 
 
 ## Fills every open cell in the list. Returns how many were open.
@@ -339,10 +684,10 @@ func open_count() -> int:
 
 
 ## The raw layers by index_of(), for code that walks every cell often (the 3D board): cells
-## (OPEN or FILLED), fixed (FILLED where filled from the start), water, pool and igloo (1 where
-## set). Read only: they share storage with the grid until it changes.
+## (OPEN or FILLED), fixed (FILLED where filled from the start), water, terrain (TERRAIN_*), igloo
+## and berg (1 where set). Read only: they share storage with the grid until it changes.
 func layers() -> Array[PackedByteArray]:
-	return [_cells, _fixed, _water, _pool, _igloo]
+	return [_cells, _fixed, _water, _terrain, _igloo, _berg]
 
 
 func filled_fraction() -> float:

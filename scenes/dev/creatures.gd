@@ -4,7 +4,9 @@ extends Node3D
 ## to --out (default user://creatures), then quits.
 ##   dev -Godot --path . res://scenes/dev/creatures.tscn -- --out=C:/some/folder
 
-const KINDS := [Ball.Kind.BASIC, Ball.Kind.SWIFT, Ball.Kind.BIG, Ball.Kind.SPLITTER, Ball.Kind.DRIFTER]
+const KINDS := [Ball.Kind.BASIC, Ball.Kind.SWIFT, Ball.Kind.BIG, Ball.Kind.SPLITTER, Ball.Kind.DRIFTER,
+	Ball.Kind.SKATER, Ball.Kind.SHY, Ball.Kind.CHICK, Ball.Kind.PAIR, Ball.Kind.HOPPER, Ball.Kind.EGG,
+	Ball.Kind.EMPEROR, Ball.Kind.SEAL, Ball.Kind.KRILL]
 const HEADINGS := 8
 const SPACING := 3.6
 

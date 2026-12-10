@@ -7,28 +7,95 @@ extends RefCounted
 ## Past the last stage, Endless keeps adding balls and tightening the limit, and cycles through
 ## the shapes.
 ##
-## "kinds" lists the special balls (Ball.Kind) among "balls"; the rest are Basic.
+## "kinds" lists the special balls (Ball.Kind) among "balls"; the rest are Basic. Two PAIR
+## entries are one mated pair; a KRILL entry is a whole swarm (Ball.KRILL_COUNT tiny ones).
+##
+## Phase 2 hazards (Grid and Board): "slick", "drift", "thin" and "fish" are patch counts, "berg"
+## drifting bergs, "cracks" a fault line, "wind" a steady push, "leopard" a leopard seal under
+## the breathing holes (a stage with one needs "holes").
+##
+## Phase 3: "mutators" lists MUTATORS ids, "boss" names one of BOSSES (stages 4, 8 and 12). Each
+## stage but a boss's comes in two routes (variants): the table's own floe, and a harder one on
+## another shape with one more mutator that pays an extra upgrade pick ("reward": "pick"). Endless
+## stages roll a mutator each from ENDLESS_MUTATORS_FROM, and every ENDLESS_BIOME_STAGES they move
+## to the next biome (BIOMES): its look, music and hazard mix.
 
 const SWIFT := Ball.Kind.SWIFT
 const BIG := Ball.Kind.BIG
 const SPLITTER := Ball.Kind.SPLITTER
 const DRIFTER := Ball.Kind.DRIFTER
+const SKATER := Ball.Kind.SKATER
+const SHY := Ball.Kind.SHY
+const CHICK := Ball.Kind.CHICK
+const PAIR := Ball.Kind.PAIR
+const HOPPER := Ball.Kind.HOPPER
+const EGG := Ball.Kind.EGG
+const EMPEROR := Ball.Kind.EMPEROR
+const SEAL := Ball.Kind.SEAL
+const KRILL := Ball.Kind.KRILL
+const BULL := Ball.Kind.BULL
 
 const STAGES: Array[Dictionary] = [
 	{"balls": 1, "limit": 0.20, "speed": 0.85, "kinds": [], "shape": FloeShape.OPEN, "pools": 0},
-	{"balls": 2, "limit": 0.16, "speed": 0.9, "kinds": [], "shape": FloeShape.OPEN, "pools": 0},
-	{"balls": 2, "limit": 0.12, "speed": 1.0, "kinds": [], "shape": FloeShape.CORNERS, "pools": 0, "igloos": 2},
-	{"balls": 3, "limit": 0.11, "speed": 1.05, "kinds": [SWIFT], "shape": FloeShape.ISLE, "pools": 2},
-	{"balls": 3, "limit": 0.10, "speed": 1.1, "kinds": [SWIFT], "shape": FloeShape.BAY, "pools": 0, "holes": 2},
-	{"balls": 4, "limit": 0.09, "speed": 1.15, "kinds": [BIG], "shape": FloeShape.RAGGED, "pools": 3},
-	{"balls": 4, "limit": 0.08, "speed": 1.2, "kinds": [SWIFT, BIG], "shape": FloeShape.NARROWS, "pools": 0, "igloos": 3},
-	{"balls": 5, "limit": 0.07, "speed": 1.25, "kinds": [SPLITTER], "shape": FloeShape.TWIN, "pools": 3},
-	{"balls": 6, "limit": 0.065, "speed": 1.3, "kinds": [SWIFT, SPLITTER], "shape": FloeShape.SERACS, "pools": 0, "igloos": 2, "holes": 2},
-	{"balls": 6, "limit": 0.06, "speed": 1.35, "kinds": [DRIFTER], "shape": FloeShape.DIAMOND, "pools": 4},
-	{"balls": 7, "limit": 0.055, "speed": 1.4, "kinds": [BIG, DRIFTER], "shape": FloeShape.CRESCENT, "pools": 3, "holes": 1},
-	{"balls": 8, "limit": 0.05, "speed": 1.45, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER], "shape": FloeShape.BERG, "pools": 4},
+	{"balls": 2, "limit": 0.16, "speed": 0.9, "kinds": [EGG], "shape": FloeShape.OPEN, "pools": 0, "drift": 2},
+	{"balls": 2, "limit": 0.12, "speed": 1.0, "kinds": [CHICK], "shape": FloeShape.CORNERS, "pools": 0, "igloos": 2, "fish": 2},
+	{"balls": 6, "limit": 0.08, "speed": 1.2, "kinds": [BULL, SWIFT, SWIFT, CHICK], "shape": FloeShape.ISLE, "pools": 2, "slick": 2, "boss": "bull"},
+	{"balls": 3, "limit": 0.10, "speed": 1.1, "kinds": [SWIFT, SHY], "shape": FloeShape.BAY, "pools": 0, "holes": 2, "fish": 1},
+	{"balls": 4, "limit": 0.09, "speed": 1.15, "kinds": [BIG, SKATER], "shape": FloeShape.RAGGED, "pools": 3, "wind": true},
+	{"balls": 4, "limit": 0.08, "speed": 1.2, "kinds": [SWIFT, BIG, PAIR, PAIR], "shape": FloeShape.NARROWS, "pools": 0, "igloos": 3, "thin": 3},
+	{"balls": 7, "limit": 0.045, "speed": 1.35, "kinds": [SPLITTER, HOPPER, SWIFT], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
+	{"balls": 6, "limit": 0.065, "speed": 1.3, "kinds": [SWIFT, SPLITTER, EMPEROR], "shape": FloeShape.SERACS, "pools": 0, "igloos": 2, "berg": 1, "fish": 1},
+	{"balls": 6, "limit": 0.06, "speed": 1.35, "kinds": [DRIFTER, SEAL], "shape": FloeShape.DIAMOND, "pools": 4, "cracks": true},
+	{"balls": 7, "limit": 0.057, "speed": 1.4, "kinds": [BIG, DRIFTER, KRILL], "shape": FloeShape.CRESCENT, "pools": 3, "holes": 1, "slick": 2},
+	{"balls": 8, "limit": 0.035, "speed": 1.5, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER, HOPPER, SKATER], "shape": FloeShape.BERG, "pools": 4, "wind": true, "fish": 2, "drift": 2, "boss": "storm"},
 ]
 
+## The bosses: name, the win rule the intro gives, what they do and their own music (Audio).
+const BOSSES := {
+	"bull": {"name": "The Old Bull", "music": "boss_bull",
+		"rule": "He won't share: a space with him in it gets three penguins' room, however many are in it.",
+		"text": "A huge old walrus. He shoves a growing wall back a cell instead of breaking it, and rests twice as long."},
+	"leopard": {"name": "The Leopard Seal", "music": "boss_leopard",
+		"rule": "Huddle everyone, or seal every breathing hole to drive it off.",
+		"text": "It hunts under a floe full of breathing holes and surfaces every 3 s, breaking any wall still digging within 4 cells."},
+	"storm": {"name": "The Storm", "music": "boss_storm",
+		"rule": "Huddle everyone before the storm takes the floe.",
+		"text": "Every 3 walls the floe's outer ring flashes, then sinks: a wall still digging there breaks, and the room per penguin shrinks with the floe. It blows over after 3 rings."},
+}
+
+## Stage mutators: a name and what each does, for the intro and the route cards.
+const MUTATORS := {
+	"thaw": {"name": "Thaw", "text": "The meltwater pools spread a cell every 5 walls."},
+	"blizzard": {"name": "Blizzard", "text": "Wind bends every creature's path, and turns every 4 walls."},
+	"midnight": {"name": "Midnight", "text": "Dark: only the lantern at your pointer lights the floe."},
+	"frenzy": {"name": "Feeding Frenzy", "text": "Creatures are 15% faster, and every point pays double experience."},
+}
+const MUTATOR_ORDER: Array[String] = ["thaw", "blizzard", "midnight", "frenzy"]
+## Feeding Frenzy's creature speed and experience.
+const FRENZY_SPEED := 1.15
+const FRENZY_XP := 2.0
+## Endless stages roll a mutator each from this stage on.
+const ENDLESS_MUTATORS_FROM := 14
+
+## Endless biomes, in order, each lasting ENDLESS_BIOME_STAGES stages: a name, the music that plays
+## (Audio), and the hazard mix it cycles through (one entry a stage, by the stage number). Pack ice
+## is the Phase 2 Endless cycle, and the look of the run before Endless.
+const ENDLESS_BIOME_STAGES := 6
+const BIOME_ORDER: Array[String] = ["pack", "glacier", "aurora"]
+const BIOMES := {
+	"pack": {"name": "Pack ice", "music": "waddle_parade", "hazards": [
+		{"leopard": true, "cracks": true, "holes": 2}, {"slick": 2, "drift": 2}, {"wind": true, "fish": 2}, {"thin": 3, "berg": 1}]},
+	"glacier": {"name": "Glacier front", "music": "last_mitten", "hazards": [
+		{"cracks": true, "thin": 2}, {"berg": 2, "drift": 2}, {"wind": true, "thin": 3}, {"cracks": true, "berg": 1}]},
+	"aurora": {"name": "Aurora field", "music": "aurora", "hazards": [
+		{"leopard": true, "holes": 2, "fish": 2}, {"slick": 3}, {"leopard": true, "holes": 2, "wind": true}, {"slick": 2, "fish": 2}]},
+}
+
+## Every hazard key a stage can hold, for first_with and the intro.
+const HAZARDS: Array[String] = ["slick", "drift", "fish", "thin", "wind", "berg", "leopard", "cracks"]
+
+## Endless counts on from these, not from the Storm's own (tuned as a boss) numbers.
+const ENDLESS_BASE := {"limit": 0.043, "speed": 1.45}
 ## Endless: each stage past the last tightens the limit by this factor, down to the floor.
 const ENDLESS_SHRINK := 0.94
 const ENDLESS_FLOOR := 0.025
@@ -39,7 +106,7 @@ const ENDLESS_MAX_SPEED := 1.6
 ## igloos, and every fourth breathing holes too.
 const ENDLESS_MAX_POOLS := 5
 const ENDLESS_MAX_IGLOOS := 4
-const ENDLESS_KIND_CYCLE: Array[int] = [SWIFT, BIG, SPLITTER, DRIFTER]
+const ENDLESS_KIND_CYCLE: Array[int] = [SWIFT, SKATER, BIG, SHY, SPLITTER, CHICK, DRIFTER, HOPPER, EMPEROR, SEAL]
 
 
 ## Stages in a run, before Endless.
@@ -51,9 +118,17 @@ static func is_endless(number: int) -> bool:
 	return number > STAGES.size()
 
 
-## Stage numbers start at 1. Numbers past count() are Endless stages.
-static func stage(number: int) -> Dictionary:
+## For `dev -Balance --stage=8:limit:0.06,balls:6`: stage number -> keys that replace the table's,
+## to try a stage's tuning before setting it.
+static var overrides := {}
+
+
+## Stage numbers start at 1. Numbers past count() are Endless stages. With the run's seed (0 or
+## more), an Endless stage from ENDLESS_MUTATORS_FROM rolls its mutator.
+static func stage(number: int, seed_value := -1) -> Dictionary:
 	if number <= STAGES.size():
+		if overrides.has(number):
+			return STAGES[maxi(number, 1) - 1].merged(overrides[number], true)
 		return STAGES[maxi(number, 1) - 1]
 	var extra := number - STAGES.size()
 	var last: Dictionary = STAGES[STAGES.size() - 1]
@@ -62,17 +137,81 @@ static func stage(number: int) -> Dictionary:
 	for i in extra / 2:
 		kinds.append(ENDLESS_KIND_CYCLE[i % ENDLESS_KIND_CYCLE.size()])
 	kinds.resize(mini(kinds.size(), balls))
-	return {
+	var result := {
 		"balls": balls,
-		"limit": maxf(last["limit"] * pow(ENDLESS_SHRINK, extra), ENDLESS_FLOOR),
-		"speed": minf(last["speed"] + ENDLESS_SPEED_STEP * extra, ENDLESS_MAX_SPEED),
+		"limit": maxf(ENDLESS_BASE["limit"] * pow(ENDLESS_SHRINK, extra), ENDLESS_FLOOR),
+		"speed": minf(ENDLESS_BASE["speed"] + ENDLESS_SPEED_STEP * extra, ENDLESS_MAX_SPEED),
 		"kinds": kinds,
 		# Every shape but the open floe, round and round.
 		"shape": FloeShape.ALL[1 + (extra - 1) % (FloeShape.ALL.size() - 1)],
 		"pools": mini(3 + extra / 4, ENDLESS_MAX_POOLS) if extra % 2 == 1 else 0,
 		"igloos": mini(2 + extra / 8, ENDLESS_MAX_IGLOOS) if extra % 2 == 0 else 0,
-		"holes": 2 if extra % 4 == 0 else 0,
+		"holes": 0,
 	}
+	var mix: Array = BIOMES[biome(number)]["hazards"]
+	result.merge(mix[extra % mix.size()], true)
+	if seed_value >= 0 and number >= ENDLESS_MUTATORS_FROM:
+		result["mutators"] = [roll_mutator(seed_value, number, result, "endless")]
+	return result
+
+
+## The Endless biome a stage is in ("pack", "glacier" or "aurora"), or "" before Endless.
+static func biome(number: int) -> String:
+	if not is_endless(number):
+		return ""
+	var extra := number - STAGES.size()
+	return BIOME_ORDER[((extra - 1) / ENDLESS_BIOME_STAGES) % BIOME_ORDER.size()]
+
+
+## The routes to a stage: the table's floe, and (but for a boss) a harder one on another shape with
+## one more mutator, which pays an extra pick. Each carries "route" (0 or 1). From the run's seed,
+## never the run's own random numbers.
+static func variants(number: int, seed_value: int) -> Array[Dictionary]:
+	var main: Dictionary = stage(number, seed_value).duplicate(true)
+	main["route"] = 0
+	if main.has("boss"):
+		return [main]
+	var hard := main.duplicate(true)
+	hard["route"] = 1
+	hard["reward"] = "pick"
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([seed_value, number, "route"])
+	var shapes: Array[String] = []
+	for shape in FloeShape.ALL:
+		if shape != FloeShape.OPEN and shape != main["shape"]:
+			shapes.append(shape)
+	hard["shape"] = shapes[picker.randi_range(0, shapes.size() - 1)]
+	var mutators: Array = hard.get("mutators", []).duplicate()
+	mutators.append(roll_mutator(seed_value, number, hard, "route"))
+	hard["mutators"] = mutators
+	return [main, hard]
+
+
+## Whether a mutator suits a stage: Thaw needs meltwater, Blizzard a stage without wind, and none is
+## rolled twice.
+static func mutator_fits(id: String, plan: Dictionary) -> bool:
+	if plan.get("mutators", []).has(id):
+		return false
+	match id:
+		"thaw":
+			return plan.get("pools", 0) > 0
+		"blizzard":
+			return not plan.get("wind", false)
+		"midnight":
+			return not plan.get("fog", false)
+	return true
+
+
+## A mutator that suits the stage, from the run's seed, the stage and what it's for ("endless",
+## "route").
+static func roll_mutator(seed_value: int, number: int, plan: Dictionary, purpose: String) -> String:
+	var fits: Array[String] = []
+	for id in MUTATOR_ORDER:
+		if mutator_fits(id, plan):
+			fits.append(id)
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([seed_value, number, purpose, "mutator"])
+	return fits[picker.randi_range(0, fits.size() - 1)]
 
 
 ## Whether this stage is the first with meltwater pools.
@@ -80,14 +219,24 @@ static func first_pools(number: int) -> bool:
 	return first_with(number, "pools")
 
 
-## Whether this stage is the first with any of `key` ("pools", "igloos" or "holes").
+## Whether this stage is the first with any of `key` ("pools", "igloos", "holes" or one of
+## HAZARDS).
 static func first_with(number: int, key: String) -> bool:
-	if stage(number).get(key, 0) == 0:
+	if not stage(number).get(key, 0):
 		return false
 	for earlier in range(1, number):
-		if stage(earlier).get(key, 0) > 0:
+		if stage(earlier).get(key, 0):
 			return false
 	return true
+
+
+## The hazards that appear in this stage but in no earlier one.
+static func new_hazards(number: int) -> Array[String]:
+	var result: Array[String] = []
+	for key in HAZARDS:
+		if first_with(number, key):
+			result.append(key)
+	return result
 
 
 ## Kinds that appear in this stage but in no earlier one.

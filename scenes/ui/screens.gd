@@ -1,6 +1,6 @@
 extends CanvasLayer
-## The menu screens, built in code: title, modes, run history, stage intro, stage clear,
-## upgrade pick, end of run, pause and settings. One screen shows at a time over the field, straight on a veil over the
+## The menu screens, built in code: title, modes, run history, stage intro, stage clear, the
+## event between stages, upgrade pick, the route to the next floe, end of run, pause and settings. One screen shows at a time over the field, straight on a veil over the
 ## sea (no panels; see UiStyle). Mouse, or arrows and Enter; Esc goes back where there's
 ## somewhere to go back to. Exactly one control has focus, and the pointer moves it. Focus
 ## changes and presses make a sound.
@@ -21,6 +21,11 @@ signal settings_pressed
 signal resume_pressed
 signal restart_pressed
 signal settings_closed
+signal route_pressed(index: int)
+signal trade_pressed(index: int)
+signal gamble_pressed
+signal elder_pressed(id: String)
+signal leave_pressed
 
 ## Seconds a destructive button stays armed for its confirming second press.
 const CONFIRM_TIME := 3.0
@@ -39,6 +44,8 @@ var _opened_at := 0.0
 var _clock := 0.0
 ## What the title last showed (main.gd's bests), for coming back to it from Modes.
 var _title_bests := {}
+## What the number keys do with a card (its index), when they don't pick an upgrade.
+var _card_action := Callable()
 
 
 ## The game's name built from blocks of snow like the crews dig: each a square face over a
@@ -151,6 +158,7 @@ func hide_all() -> void:
 		child.queue_free()
 	_cards.clear()
 	_back_action = Callable()
+	_card_action = Callable()
 	_root.visible = false
 
 
@@ -242,22 +250,66 @@ func show_history() -> void:
 	_focus_first(box)
 
 
-func show_intro(run: Run) -> void:
-	var box := _open(560)
-	var heading := _stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]
-	box.add_child(_caps("   ·   ".join(PackedStringArray([heading] + _run_tags(run)))))
+## What each Phase 2 hazard does, for its first stage's intro.
+const HAZARD_TEXT := {
+	"slick": "Slick ice (glinting streaks): creatures slide 30% faster across it.",
+	"drift": "Snowdrifts (dimpled snow): creatures slow to 70% in them, and walls dig through 50% faster.",
+	"fish": "Fish piles: capture one for bonus experience and an active charge.",
+	"thin": "Thin ice (cracked): a wall across it crumbles 3 s after it sets, unless both its ends meet solid snow.",
+	"wind": "Wind: it bends every creature's path the way it blows, and turns every 4 walls.",
+	"berg": "A drifting berg: a block of ice that slides a cell a second and stops walls like snow.",
+	"leopard": "A leopard seal circles under the ice. Bubbles and a \"!\" at a breathing hole: it surfaces there in 1.5 s and breaks any wall being dug nearby.",
+	"cracks": "A fault line: every wall cracks it further. When it crosses the floe, the side with no creatures sinks.",
+}
+
+
+## What is on a floe besides its creatures, as words: its shape, terrain and hazards.
+static func _floe_features(plan: Dictionary, shape: String, pools: int, no_terrain := "") -> Array[String]:
 	var floe: Array[String] = []
-	if run.floe_shape() != FloeShape.OPEN:
-		floe.append(FloeShape.label(run.floe_shape()))
-	for feature in [["pools", "meltwater"], ["igloos", "igloos"], ["holes", "breathing holes"]]:
-		var amount: int = run.pool_count() if feature[0] == "pools" else StageTable.stage(run.stage).get(feature[0], 0)
+	if shape != FloeShape.OPEN:
+		floe.append(FloeShape.label(shape))
+	for feature in [["pools", "meltwater"], ["igloos", "igloos"], ["holes", "breathing holes"], ["slick", "slick ice"],
+			["drift", "drifts"], ["fish", "fish"], ["thin", "thin ice"], ["wind", "wind"], ["berg", "a berg"],
+			["leopard", "a leopard seal"], ["cracks", "a fault line"]]:
+		var amount: int = pools if feature[0] == "pools" else int(plan.get(feature[0], 0))
+		if feature[0] in StageTable.HAZARDS and no_terrain == "all":
+			amount = 0
 		if amount > 0:
 			var words: String = feature[1]
 			floe.append(words if not floe.is_empty() else words[0].to_upper() + words.substr(1))
+	return floe
+
+
+func show_intro(run: Run) -> void:
+	var box := _open(560)
+	var heading := _stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]
+	var tags: Array[String] = [heading]
+	if run.biome() != "":
+		tags.append(StageTable.BIOMES[run.biome()]["name"])
+	var boss := run.boss()
+	if boss != "":
+		tags.append("Boss")
+	box.add_child(_caps("   ·   ".join(PackedStringArray(tags + _run_tags(run)))))
+	if boss != "":
+		box.add_child(_label(StageTable.BOSSES[boss]["name"], 44, Palette.c("text")))
+	var floe := _floe_features(run.plan(), run.floe_shape(), run.pool_count(), run.no_terrain)
 	if not floe.is_empty():
 		box.add_child(_label("  ·  ".join(floe), 17, Palette.c("text_dim")))
-	box.add_child(_creatures(run))
+	box.add_child(_creatures(run.ball_count(), run.ball_kinds()))
+	if boss != "":
+		box.add_child(_tag_line("Win", StageTable.BOSSES[boss]["rule"], Palette.c("good")))
+		box.add_child(_tag_line("Boss", StageTable.BOSSES[boss]["text"], Palette.c("bad")))
+	for id in run.mutators():
+		var mutator: Dictionary = StageTable.MUTATORS[id]
+		box.add_child(_tag_line(mutator["name"], mutator["text"], Palette.c("epic")))
+	if run.plan().get("reward", "") == "pick":
+		box.add_child(_tag_line("Reward", "The hard way: an extra upgrade pick when you clear it.", Palette.c("good")))
+	var biome := run.biome()
+	if biome != "" and (run.stage - StageTable.count() - 1) % StageTable.ENDLESS_BIOME_STAGES == 0:
+		box.add_child(_new_line("%s: new skies, new music, and a new mix of hazards for %d stages." % [StageTable.BIOMES[biome]["name"], StageTable.ENDLESS_BIOME_STAGES]))
 	for kind in StageTable.new_kinds(run.stage):
+		if boss != "" and kind == Ball.Kind.BULL:
+			continue  # the Boss line says it
 		box.add_child(_new_line(Ball.KIND_TEXT[kind]))
 	if StageTable.first_pools(run.stage):
 		box.add_child(_new_line("Meltwater pools: too slushy to start a wall on, but walls dig straight across them."))
@@ -265,6 +317,9 @@ func show_intro(run: Run) -> void:
 		box.add_child(_new_line("Igloos: solid snow. Walls stop against them, like the floe's edge."))
 	if StageTable.first_with(run.stage, "holes"):
 		box.add_child(_new_line("Breathing holes: a penguin that slides onto one pops up out of its twin, if the twin is in the same space."))
+	if run.no_terrain != "all":
+		for hazard in StageTable.new_hazards(run.stage):
+			box.add_child(_new_line(HAZARD_TEXT[hazard]))
 	if not run.goal.is_empty():
 		box.add_child(_tag_line("Goal", run.goal["text"] + ": bonus experience.", Palette.c("good")))
 	box.add_child(_spacer(6))
@@ -308,31 +363,35 @@ func _tag_line(tag_text: String, what: String, tag_color: Color) -> Control:
 	return line
 
 
-## Who's on the ice this stage: each kind's picture and how many.
-func _creatures(run: Run) -> Control:
+## Who's on the ice: each kind's picture and how many, from a stage's ball count and its kinds.
+## `small` draws them smaller (the route cards).
+func _creatures(ball_count: int, kinds_list: Array, small := false) -> Control:
 	var counts := {}
-	var kinds_list: Array = run.ball_kinds()
-	for i in run.ball_count():
+	for i in ball_count:
 		var kind: int = kinds_list[i] if i < kinds_list.size() else Ball.Kind.BASIC
 		counts[kind] = counts.get(kind, 0) + 1
 	var kinds := counts.keys()
 	kinds.sort()
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 28)
+	row.add_theme_constant_override("separation", 12 if small else 28)
+	var tall := 30.0 if small else 56.0
 	for kind in kinds:
 		var item := HBoxContainer.new()
-		item.add_theme_constant_override("separation", 6)
+		item.add_theme_constant_override("separation", 2 if small else 6)
 		var picture := TextureRect.new()
-		var texture := Sprites.icon(Sprites.for_kind(kind)[0], 56.0)
-		if texture.get_width() > 64:
-			texture = Sprites.icon(Sprites.for_kind(kind)[0], 56.0 * 64.0 / texture.get_width())
+		var texture := Sprites.icon(Sprites.for_kind(kind)[0], tall)
+		if texture.get_width() > tall * 1.15:
+			texture = Sprites.icon(Sprites.for_kind(kind)[0], tall * tall * 1.15 / texture.get_width())
 		picture.texture = texture
 		picture.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
-		picture.custom_minimum_size = Vector2(texture.get_width(), 60)
+		picture.custom_minimum_size = Vector2(texture.get_width(), tall + 4.0)
 		picture.tooltip_text = Ball.KIND_LABELS[kind]
+		picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		item.add_child(picture)
-		var count := _label("×%d" % counts[kind], 34, Palette.c("text"))
+		item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var count := _label("×%d" % counts[kind], 20 if small else 34, Palette.c("text"))
+		count.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		count.autowrap_mode = TextServer.AUTOWRAP_OFF
 		count.size_flags_vertical = Control.SIZE_SHRINK_END
 		item.add_child(count)
@@ -356,12 +415,183 @@ func show_clear(run: Run, breakdown: Dictionary, _tips_finished := false) -> voi
 			Audio.play("goal")
 		else:
 			box.add_child(_caps("Goal missed  ·  %s" % breakdown["goal"]))
+	if breakdown.get("route_pick", false):
+		box.add_child(_caps("The hard way  ·  an extra upgrade pick", Palette.c("good")))
+	if run.boss() != "":
+		box.add_child(_caps("%s beaten" % StageTable.BOSSES[run.boss()]["name"], Palette.c("xp")))
 	box.add_child(_spacer(8))
-	if run.pending_levels > 0:
+	if run.event_due():
+		box.add_child(_button("Something on the ice", continue_pressed.emit, true))
+	elif run.pending_levels > 0:
 		box.add_child(_button("Pick upgrade", continue_pressed.emit, true))
 	else:
 		box.add_child(_button("Next stage", continue_pressed.emit, true))
 	_focus_first(box)
+
+
+## The routes to the next stage, one card each: the table's floe and the hard way (or the boss's
+## floe alone). Arrows and Enter, or 1 and 2.
+func show_route(run: Run) -> void:
+	var box := _open(820)
+	var options := run.routes()
+	var next := run.stage + 1
+	var heading := _stage_name(next) if StageTable.is_endless(next) else "Stage %d of %d" % [next, run.stage_count()]
+	box.add_child(_caps("   ·   ".join(PackedStringArray([heading] + _run_tags(run)))))
+	box.add_child(_label("Choose your floe" if options.size() > 1 else "Next floe", 40, Palette.c("text")))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 26)
+	for i in options.size():
+		var card := _route_card(options[i], i, run.no_terrain)
+		row.add_child(card)
+		_cards.append(card)
+	box.add_child(row)
+	_card_action = func(index: int) -> void: route_pressed.emit(index)
+	if options.size() > 1:
+		box.add_child(_caps("The hard way pays an extra upgrade pick"))
+	_focus_later(_cards[0])
+
+
+## One route as a card: what kind of floe, who's on it, its hazards and mutators, and its reward.
+func _route_card(plan: Dictionary, index: int, no_terrain: String) -> Button:
+	var card := Button.new()
+	card.custom_minimum_size = Vector2(360, 300)
+	card.set_meta("route", index)
+	card.pressed.connect(func() -> void: route_pressed.emit(index))
+	_wire_sounds(card, true)
+	var hard: bool = plan.get("route", 0) == 1
+	var boss: String = plan.get("boss", "")
+	var edge_color := Palette.c("bad") if boss != "" else (Palette.c("epic") if hard else Palette.c("common"))
+	var edge := 11 if hard or boss != "" else 3
+	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+		var style := StyleBoxFlat.new()
+		style.skew = Vector2(UiStyle.SKEW * 0.3, 0)
+		style.anti_aliasing = true
+		style.bg_color = Palette.c("ink") if state == "normal" else Palette.c("ink").lerp(Palette.c("background"), 0.6)
+		style.border_color = edge_color
+		style.border_width_top = edge
+		card.add_theme_stylebox_override(state, style)
+	card.add_theme_stylebox_override("focus", UiStyle.slab(Palette.c("focus"), Color.TRANSPARENT, 0, 3, 6.0, UiStyle.SKEW * 0.3))
+	var margin := MarginContainer.new()
+	margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for side in ["left", "right", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 20)
+	margin.add_theme_constant_override("margin_top", 12 + edge)
+	card.add_child(margin)
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 10)
+	margin.add_child(box)
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 10)
+	top.add_child(KeyCap.new(str(index + 1)))
+	var kind_text := "Boss" if boss != "" else ("The hard way" if hard else "The usual floe")
+	var kind_label := _caps(kind_text, edge_color)
+	kind_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(kind_label)
+	box.add_child(top)
+	var title: String = StageTable.BOSSES[boss]["name"] if boss != "" else FloeShape.label(plan["shape"])
+	var name_label := _label(title, 26, Palette.c("text"))
+	name_label.add_theme_font_size_override("font_size", 22)
+	box.add_child(name_label)
+	box.add_child(_creatures(plan["balls"], plan["kinds"], true))
+	var features := _floe_features(plan, plan["shape"], plan.get("pools", 0), no_terrain)
+	if boss == "" and plan["shape"] != FloeShape.OPEN and not features.is_empty():
+		features.remove_at(0)  # the shape is the card's title
+	if not features.is_empty():
+		box.add_child(_label("  ·  ".join(features), 15, Palette.c("text_dim")))
+	for id in plan.get("mutators", []):
+		box.add_child(_caps(StageTable.MUTATORS[id]["name"], Palette.c("epic")))
+	if plan.get("reward", "") == "pick":
+		box.add_child(_caps("Reward  ·  +1 upgrade pick", Palette.c("good")))
+	for child in box.get_children():
+		child.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if child is Label:
+			(child as Label).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			(child as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			child.custom_minimum_size.x = 310
+	return card
+
+
+## The event between stages (Run.event): a trading post, a gamble or an elder. Esc moves on.
+func show_event(run: Run) -> void:
+	var box := _open(900)
+	var leave := func() -> void: leave_pressed.emit()
+	match run.event:
+		"trader":
+			box.add_child(_label("Trading post", 40, Palette.c("xp")))
+			box.add_child(_label("A fishing camp trades upgrades for fish. You have %d fish." % run.fish, 18, Palette.c("text")))
+			var row := HBoxContainer.new()
+			row.alignment = BoxContainer.ALIGNMENT_CENTER
+			row.add_theme_constant_override("separation", 22)
+			for i in run.event_offer.size():
+				var id := run.event_offer[i]
+				var column := VBoxContainer.new()
+				column.add_theme_constant_override("separation", 8)
+				var price := Run.fish_price(id)
+				var card := _card(Upgrades.find(id), run.stacks(id), i, "", Upgrades.change_text(id, run.stacks(id), run), run,
+					func() -> void: trade_pressed.emit(i))
+				card.set_meta("price", price)
+				var afford := run.fish >= price
+				if not afford:
+					card.modulate = Color(1, 1, 1, 0.55)
+				column.add_child(card)
+				_cards.append(card)
+				var price_label := _caps("%d fish%s" % [price, "" if afford else "  ·  too few"], Palette.c("good") if afford else Palette.c("text_dim"))
+				column.add_child(price_label)
+				row.add_child(column)
+			box.add_child(row)
+			_card_action = func(index: int) -> void: trade_pressed.emit(index)
+		"gamble":
+			box.add_child(_label("A gamble", 40, Palette.c("xp")))
+			box.add_child(_label("A walrus offers an Epic upgrade for one of your mittens.", 18, Palette.c("text")))
+			var row := HBoxContainer.new()
+			row.alignment = BoxContainer.ALIGNMENT_CENTER
+			row.add_theme_constant_override("separation", 22)
+			var id := run.event_offer[0]
+			var card := _card(Upgrades.find(id), run.stacks(id), 0, "", Upgrades.change_text(id, run.stacks(id), run), run,
+				func() -> void: gamble_pressed.emit())
+			_cards.append(card)
+			row.add_child(card)
+			box.add_child(row)
+			var under := HBoxContainer.new()
+			under.alignment = BoxContainer.ALIGNMENT_CENTER
+			under.add_theme_constant_override("separation", 14)
+			under.add_child(_caps("Costs a mitten", Palette.c("bad")))
+			under.add_child(_mittens(run.lives, run.max_lives()))
+			box.add_child(under)
+			_card_action = func(_index: int) -> void: gamble_pressed.emit()
+		"elder":
+			box.add_child(_label("The elder", 40, Palette.c("xp")))
+			box.add_child(_label("An old emperor will take back an upgrade you hold, and teach you a level's worth in return: you pick again.", 18, Palette.c("text")))
+			var grid := GridContainer.new()
+			grid.columns = 3
+			grid.add_theme_constant_override("h_separation", 14)
+			grid.add_theme_constant_override("v_separation", 10)
+			for upgrade in Upgrades.ALL:
+				var id: String = upgrade["id"]
+				if not run.has(id):
+					continue
+				var owned := run.stacks(id)
+				var button := _button(upgrade["name"] + ("  ×%d" % owned if owned > 1 else ""), elder_pressed.emit.bind(id), false, 270)
+				button.set_meta("upgrade", id)
+				grid.add_child(button)
+			var center := CenterContainer.new()
+			center.add_child(grid)
+			box.add_child(center)
+	box.add_child(_spacer(4))
+	var leave_button := _button("Move on", leave)
+	box.add_child(leave_button)
+	_back_action = leave
+	if not _cards.is_empty():
+		_focus_later(_cards[0])
+	else:
+		var first: Control = null
+		for node in box.find_children("*", "Button", true, false):
+			first = node
+			break
+		_focus_later(first if first else leave_button)
 
 
 func show_pick(run: Run) -> void:
@@ -371,15 +601,21 @@ func show_pick(run: Run) -> void:
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 22)
-	var held := run.active()
+	var held := run.actives()
 	for i in run.offer.size():
 		var replaces := ""
-		if Upgrades.is_active(run.offer[i]) and held != "" and held != run.offer[i]:
-			replaces = Upgrades.find(held)["name"]
+		var id := run.offer[i]
+		if Upgrades.is_active(id) and not run.has(id) and held.size() >= run.active_slots():
+			replaces = Upgrades.find(held[0])["name"]  # the oldest goes when the slots are full
+		if Upgrades.is_evolution(id):
+			var names: Array[String] = []
+			for need in Upgrades.find(id)["needs"]:
+				names.append(Upgrades.find(need)["name"])
+			replaces = " and ".join(names)
 		var column := VBoxContainer.new()
 		column.add_theme_constant_override("separation", 8)
 		var change := Upgrades.change_text(run.offer[i], run.stacks(run.offer[i]), run)
-		var card := _card(Upgrades.find(run.offer[i]), run.stacks(run.offer[i]), i, replaces, change)
+		var card := _card(Upgrades.find(run.offer[i]), run.stacks(run.offer[i]), i, replaces, change, run)
 		column.add_child(card)
 		_cards.append(card)
 		if run.banishes_left > 0:
@@ -453,7 +689,7 @@ func _build_view(run: Run) -> Control:
 		if owned <= 0:
 			continue
 		var text: String = upgrade["name"] + ("  ×%d" % owned if owned > 1 else "")
-		grid.add_child(_caps(text, Palette.c(["common", "rare", "epic"][upgrade["rarity"]])))
+		grid.add_child(_caps(text, _rarity_color(upgrade["rarity"])))
 	var center := CenterContainer.new()
 	center.add_child(grid)
 	return center
@@ -636,6 +872,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_1: index = 0
 		KEY_2: index = 1
 		KEY_3: index = 2
+	if _card_action.is_valid():
+		if index >= 0 and index < _cards.size():
+			get_viewport().set_input_as_handled()
+			_card_action.call(index)
+		return
+	match event.keycode:
 		KEY_R:
 			get_viewport().set_input_as_handled()
 			Audio.play("ui_select")
@@ -783,23 +1025,35 @@ func _wire_sounds(control: Control, press_sound: bool) -> void:
 		(control as BaseButton).pressed.connect(func() -> void: Audio.play("ui_select"))
 
 
+## A rarity's colour: Common, Rare, Epic, Trade-off (the colour-blind palette's vermilion) and
+## Legendary.
+static func _rarity_color(rarity: int) -> Color:
+	return Palette.c(["common", "rare", "epic", "trade", "legendary"][rarity])
+
+
 ## An upgrade as a leaning slab of ice: its key, name and what it does, how many are owned as
-## pips, and what it replaces. Rarity shows as the colour and thickness of the top edge.
-func _card(upgrade: Dictionary, owned: int, index: int, replaces := "", change := "") -> Button:
+## pips, and what it replaces. Rarity shows as the colour and thickness of the top edge; a
+## Trade-off, Legendary or Evolution card also names itself in a strip at the top, a trade-off
+## states its cost on a line of its own, and a card names the held upgrades it pairs with.
+func _card(upgrade: Dictionary, owned: int, index: int, replaces := "", change := "", run: Run = null, action := Callable()) -> Button:
 	var card := Button.new()
 	card.custom_minimum_size = Vector2(250, 230)
 	card.set_meta("upgrade", upgrade["id"])
-	card.pressed.connect(func() -> void: pick_pressed.emit(index))
+	if action.is_valid():
+		card.pressed.connect(action)
+	else:
+		card.pressed.connect(func() -> void: pick_pressed.emit(index))
 	_wire_sounds(card, false)
 	var rarity: int = upgrade["rarity"]
-	var rarity_color := Palette.c(["common", "rare", "epic"][rarity])
+	var rarity_color := _rarity_color(rarity)
+	var edge: int = [3, 7, 11, 7, 11][rarity]
 	for state in ["normal", "hover", "pressed", "hover_pressed"]:
 		var style := StyleBoxFlat.new()
 		style.skew = Vector2(UiStyle.SKEW * 0.3, 0)
 		style.anti_aliasing = true
 		style.bg_color = Palette.c("ink") if state == "normal" else Palette.c("ink").lerp(Palette.c("background"), 0.6)
 		style.border_color = rarity_color
-		style.border_width_top = 3 + 4 * rarity
+		style.border_width_top = edge
 		card.add_theme_stylebox_override(state, style)
 	card.add_theme_stylebox_override("focus", UiStyle.slab(Palette.c("focus"), Color.TRANSPARENT, 0, 3, 6.0, UiStyle.SKEW * 0.3))
 	var margin := MarginContainer.new()
@@ -807,17 +1061,42 @@ func _card(upgrade: Dictionary, owned: int, index: int, replaces := "", change :
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for side in ["left", "right", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 20)
-	margin.add_theme_constant_override("margin_top", 20 + 4 * rarity)
+	margin.add_theme_constant_override("margin_top", 12 + edge)
 	card.add_child(margin)
 	var box := VBoxContainer.new()
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_theme_constant_override("separation", 10)
 	margin.add_child(box)
-	box.add_child(KeyCap.new(str(index + 1)))
+	var strip := ""
+	match rarity:
+		Upgrades.Rarity.TRADE: strip = "Trade-off"
+		Upgrades.Rarity.LEGENDARY: strip = "Legendary"
+	if upgrade.has("needs"):
+		strip = "Evolution"
+	if strip == "":
+		box.add_child(KeyCap.new(str(index + 1)))
+	else:
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 10)
+		top.add_child(KeyCap.new(str(index + 1)))
+		var strip_label := _caps(strip, rarity_color)
+		strip_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		top.add_child(strip_label)
+		box.add_child(top)
 	var name_label := _label(upgrade["name"], 26, Palette.c("text"))
 	name_label.add_theme_font_size_override("font_size", 20)
 	box.add_child(name_label)
 	box.add_child(_label(upgrade["text"], 16, Palette.c("text")))
+	if upgrade.get("cost") is String:
+		# A trade-off's price, marked as one in words as well as colour.
+		box.add_child(_label("Cost: " + upgrade["cost"], 16, Palette.c("trade")))
+	if run:
+		var pairs: Array[String] = []
+		for other in Upgrades.pairs_of(upgrade["id"]):
+			if run.has(other):
+				pairs.append(Upgrades.find(other)["name"])
+		if not pairs.is_empty():
+			box.add_child(_caps("Pairs with " + ", ".join(pairs), Palette.c("good")))
 	if change != "":
 		box.add_child(_label(change, 14, Palette.c("xp")))
 	if upgrade["max"] > 1 and upgrade["max"] < 99:
@@ -833,7 +1112,10 @@ func _card(upgrade: Dictionary, owned: int, index: int, replaces := "", change :
 	for child in box.get_children():
 		child.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		if child is Label:
+			# Long lines (an evolution's ingredients, a synergy) wrap inside the card.
 			(child as Label).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			(child as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			child.custom_minimum_size.x = 210
 	return card
 
 
@@ -952,6 +1234,10 @@ func _collect_controls(node: Node, found: Array) -> void:
 				entry["setting"] = control.get_meta("setting")
 			if control.has_meta("banish"):
 				entry["banish"] = control.get_meta("banish")
+			if control.has_meta("route"):
+				entry["route"] = control.get_meta("route")
+			if control.has_meta("price"):
+				entry["price"] = control.get_meta("price")
 			if child is LineEdit:
 				entry["text"] = (child as LineEdit).text
 			if child is BaseButton:

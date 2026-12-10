@@ -75,6 +75,14 @@ const GULL_GREY := Color("#c3ced8")
 const GULL_TIP := Color("#2a2f3a")
 const BEAK := Color("#f2c14e")
 const EYE := Color("#0c1018")
+## The glacier front's cliffs (how far behind the floe they stand, and their ice) and the aurora's
+## ribbons.
+const GLACIER_GAP := 12.0
+const GLACIER_FACE := Color("#cfe6f2")
+const GLACIER_DEEP := Color("#6fa6c8")
+const GLACIER_SNOW := Color("#f7fbfd")
+const AURORA_GREEN := Color("#6dffb8")
+const AURORA_VIOLET := Color("#b78cff")
 
 ## Shore distance fields by grid shape and size, made once each.
 static var _shores := {}
@@ -98,6 +106,12 @@ var _floe_key := ""
 
 ## Which half of the floes sync() moves this frame.
 var _parity := 0
+## The Endless biome shown (Palette.biome): the glacier front's ice cliffs behind the floe, the
+## aurora field's glowing ribbons on the water; pack ice is the plain sea. Built on first use.
+var _biome := ""
+var _glacier: Node3D
+var _aurora: Node3D
+var _aurora_materials: Array[ShaderMaterial] = []
 
 
 func _ready() -> void:
@@ -138,11 +152,128 @@ func sync(now: float, reduced: bool, target: Vector3) -> void:
 		for seal: Array in floe["seals"]:
 			var lift := pow(maxf(0.0, sin(t * 0.3 + float(seal[1]))), 4.0)
 			(seal[0] as Node3D).rotation.z = 0.08 + 0.45 * lift
+	set_biome(Palette.biome)
+	if _aurora and _aurora.visible:
+		# The ribbons breathe slowly; held at their middle brightness under reduced motion.
+		for i in _aurora_materials.size():
+			var color: Color = AURORA_GREEN if i != 1 else AURORA_VIOLET
+			color.a = 0.5 + (0.0 if reduced else 0.18 * sin(now * 0.4 + i * 1.3))
+			_aurora_materials[i].set_shader_parameter("albedo", color)
 	_sync_fish(t)
 	_sync_gulls(now, reduced)
 	_snow.visible = not reduced
 	_snow_material.set_shader_parameter("time", t)
 	_snow_material.set_shader_parameter("fall_centre", Vector2(target.x, target.z))
+
+
+# --- Biomes -----------------------------------------------------------------------------------
+
+## Shows a biome's scenery ("", "pack", "glacier" or "aurora"). The glacier's cliffs stand where
+## some pack floes drift, so those hide while it shows.
+func set_biome(id: String) -> void:
+	if id == _biome:
+		return
+	_biome = id
+	if id == "glacier" and _glacier == null:
+		_build_glacier()
+	if id == "aurora" and _aurora == null:
+		_build_aurora()
+	if _glacier:
+		_glacier.visible = id == "glacier"
+	if _aurora:
+		_aurora.visible = id == "aurora"
+	for floe in _floes:
+		var home: Vector2 = floe["home"]
+		(floe["node"] as Node3D).visible = id != "glacier" or not _behind_floe(home, 6.0)
+
+
+## Whether a sea point is in the band behind the floe (its far sides, low x or low z), within
+## `margin` of where the glacier stands.
+static func _behind_floe(at: Vector2, margin: float) -> bool:
+	return at.x < -GLACIER_GAP + margin or at.y < -GLACIER_GAP + margin
+
+
+## The glacier front: a wall of ice cliffs along the floe's far sides, jagged and banded.
+func _build_glacier() -> void:
+	_glacier = Node3D.new()
+	add_child(_glacier)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = _cached("glacier", func() -> ArrayMesh:
+		var b := Creature.Builder.new()
+		var rng := RandomNumberGenerator.new()
+		rng.seed = LAYOUT_SEED + 7
+		for side in 2:
+			var along := -70.0
+			while along < 110.0:
+				var w := rng.randf_range(3.0, 7.0)
+				var h := rng.randf_range(4.0, 10.0)
+				var deep := rng.randf_range(4.0, 7.0)
+				var at := along + w * 0.5
+				var out := -GLACIER_GAP - deep * 0.5 - rng.randf_range(0.0, 2.5)
+				var centre := Vector3(at, LEVEL + h * 0.5, out) if side == 0 else Vector3(out, LEVEL + h * 0.5, at)
+				var size := Vector3(w, h, deep) if side == 0 else Vector3(deep, h, w)
+				b.box(centre, size, GLACIER_FACE.lerp(GLACIER_DEEP, rng.randf() * 0.5))
+				# A snow cap and a blue band of old ice on each block.
+				b.box(centre + Vector3(0.0, h * 0.5 + 0.25, 0.0), size * Vector3(0.95, 0.0, 0.95) + Vector3(0.0, 0.5, 0.0), GLACIER_SNOW)
+				b.box(centre - Vector3(0.0, h * 0.2, 0.0), size * Vector3(1.02, 0.12, 1.02), GLACIER_DEEP)
+				along += w + rng.randf_range(-0.6, 0.4)
+		return b.mesh())
+	mesh.material_override = _lit_material()
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_glacier.add_child(mesh)
+
+
+## The aurora field: long ribbons of green and violet light lying on the water round the floe.
+func _build_aurora() -> void:
+	_aurora = Node3D.new()
+	add_child(_aurora)
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(1, 1, 1, 0))
+	gradient.set_color(1, Color(1, 1, 1, 0))
+	gradient.add_point(0.5, Color(1, 1, 1, 1))
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.fill_from = Vector2(0.0, 0.0)
+	texture.fill_to = Vector2(0.0, 1.0)
+	texture.width = 4
+	texture.height = 64
+	var ribbons := [[AURORA_GREEN, 9.0, 0.0], [AURORA_VIOLET, 15.0, 1.7], [AURORA_GREEN, 22.0, 3.1]]
+	for ribbon in ribbons:
+		var material := Materials.picture(texture, Color(ribbon[0], 0.5))
+		_aurora_materials.append(material)
+		var mesh := MeshInstance3D.new()
+		mesh.mesh = _ribbon_mesh(ribbon[1], ribbon[2])
+		mesh.material_override = material
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_aurora.add_child(mesh)
+
+
+## One ribbon: a band about 3 cells wide that winds round the floe `away` cells out; its UV.y runs
+## across it, for the soft-edged texture.
+static func _ribbon_mesh(away: float, phase: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var centre := FLOE * 0.5
+	var steps := 96
+	var points: Array[Vector3] = []
+	var outs: Array[Vector3] = []
+	for i in steps + 1:
+		var a := TAU * i / steps
+		var r := Vector2(FLOE.x * 0.5 + away, FLOE.y * 0.5 + away) * (1.0 + 0.08 * sin(a * 3.0 + phase))
+		var p := centre + Vector2(cos(a), sin(a)) * r
+		var n := Vector2(cos(a), sin(a))
+		var width := 1.5 + 0.8 * sin(a * 5.0 + phase * 2.0)
+		points.append(Vector3(p.x, LEVEL + 0.04, p.y))
+		outs.append(Vector3(n.x, 0.0, n.y) * width)
+	for i in steps:
+		var a0 := points[i] - outs[i]
+		var a1 := points[i] + outs[i]
+		var b0 := points[i + 1] - outs[i + 1]
+		var b1 := points[i + 1] + outs[i + 1]
+		for v in [[a0, 0.0], [a1, 1.0], [b1, 1.0], [a0, 0.0], [b1, 1.0], [b0, 0.0]]:
+			st.set_uv(Vector2(0.5, v[1]))
+			st.add_vertex(v[0])
+	return st.commit()
 
 
 # --- Layout -----------------------------------------------------------------------------------
@@ -228,7 +359,7 @@ func set_floe(grid: Grid) -> void:
 	if grid == null:
 		grid = Grid.new(int(FLOE.x), int(FLOE.y))
 	_grid = grid
-	var key := "%s %d %d" % [grid.shape, grid.width, grid.height]
+	var key := "%s %d %d %d" % [grid.shape, grid.width, grid.height, grid.water_version]
 	if key == _floe_key:
 		return
 	_floe_key = key
@@ -257,7 +388,7 @@ func on_floe(at: Vector2) -> bool:
 ## How far each cell around the grid is from the floe, in cells (0 or less on it), one texel a
 ## cell with SHORE_MARGIN cells all round. Cached by shape and size.
 static func shore_texture(grid: Grid) -> ImageTexture:
-	var key := "%s %d %d" % [grid.shape, grid.width, grid.height]
+	var key := "%s %d %d %d" % [grid.shape, grid.width, grid.height, grid.water_version]
 	if _shores.has(key):
 		return _shores[key]
 	var w := grid.width + SHORE_MARGIN * 2

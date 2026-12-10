@@ -4,8 +4,12 @@ extends RefCounted
 ## Builds each stage's Board with the upgrades applied and scores the Board's events.
 ##
 ## Flow: start_stage() -> feed every board event to handle_event() -> when the board clears,
-## finish_stage() -> while pending_levels > 0: open_offer(), then reroll() or pick() ->
-## advance() -> start_stage() ...
+## finish_stage() -> if event_due(): open_event(), then trade(), gamble(), consult_elder() or
+## close_event() -> while pending_levels > 0: open_offer(), then reroll() or pick() ->
+## routes() to choose the next floe -> advance(route) -> start_stage() ...
+##
+## The stage's plan (StageTable.variants for the stage and the route taken) says what is on the
+## floe, its mutators and its boss; plan() is what every rule here reads.
 
 const START_LIVES := 3
 ## Clearing a stage gives lives up to this many (plus one per Spare).
@@ -29,6 +33,28 @@ const STREAK_MAX := 2.0
 ## A met stage goal pays this share of the current level's experience. (A whole bonus pick, the
 ## first idea, lifted the average bot's Normal wins by 10 points, and half a level by 8.)
 const GOAL_XP_SHARE := 0.25
+## Close Shave: points (before the stage and Fish Tax multipliers) for each near miss.
+const CLOSE_SHAVE_POINTS := 600
+## Bounty: the named wall's capture points are multiplied by BOUNTY_TIMES (at least as if it took
+## BOUNTY_FLOOR cells). Tripled, at 30, measured +0.2 stages.
+const BOUNTY_FLOOR := 40
+const BOUNTY_TIMES := 5
+## A fish pile caught pays this share of the current level's experience (and an active charge).
+const FISH_XP_SHARE := 0.1
+## Events between stages, after every EVENT_EVERY clears (never after the last stage): a trading
+## post (an upgrade for fish caught), a gamble (a mitten for an Epic upgrade) or an elder (give up
+## an upgrade for a level's experience). The trading post's prices in fish, by rarity.
+const EVENT_EVERY := 3
+const EVENTS: Array[String] = ["trader", "gamble", "elder"]
+const TRADER_CARDS := 3
+const FISH_PRICES := [1, 2, 3, 1, 3]
+## The kinds of wall Bounty names: id -> text.
+const BOUNTIES := {
+	"triple": "A wall that packs 3 spaces",
+	"long": "A wall 24 cells long or more",
+	"lock": "A wall that huddles a creature",
+	"big": "A wall that packs 120 cells or more",
+}
 
 ## How hard the run is. limit and speed scale the stage table's huddle limit and creature speed;
 ## lives is how many mittens the run starts with and cap how many a clear tops up to.
@@ -66,6 +92,15 @@ var shape_override := ""
 var pools_override := -1
 ## One entry per stage played: {stage, cleared, time, walls, lives_lost, points, upgrades}.
 var history: Array[Dictionary] = []
+## The route taken to this stage (0: the table's floe, 1: the harder one; StageTable.variants).
+var route := 0
+## Fish piles caught this run, not yet spent at a trading post.
+var fish := 0
+## The event open between stages ("" for none, else one of EVENTS), what it offers (the trading
+## post's upgrades, or the gamble's one), and every event so far: {stage, kind, took}.
+var event := ""
+var event_offer: Array[String] = []
+var events: Array[Dictionary] = []
 ## Upgrade ids banished from this run's pool, and banishes left.
 var banished: Array[String] = []
 var banishes_left := BANISHES
@@ -76,6 +111,11 @@ var bonus_rerolls := 0
 ## This stage's optional goal (StageGoals), or {}; and how many goals the run has met.
 var goal := {}
 var goals_met := 0
+## Bounty: this stage's named kind of wall (a BOUNTIES id, or ""), and whether one was built.
+var bounty := ""
+var bounty_paid := false
+## For the field: whether the last finished wall paid the bounty.
+var last_bounty := false
 
 # This stage so far.
 var stage_points := 0
@@ -85,6 +125,10 @@ var lives_lost := 0
 ## The most spaces one wall packed this stage, and the walls a ball knocked a half of.
 var best_regions := 0
 var _knocked := {}
+## Walls (by id) that locked a pen this stage, for Bounty.
+var _locked_by := {}
+var _plan := {}
+var _plan_key := []
 
 
 ## For `dev -Balance --tune`: difficulty numbers (limit, speed, lives, cap) every run uses
@@ -146,12 +190,45 @@ func is_endless_stage() -> bool:
 	return StageTable.is_endless(stage)
 
 
+## The stage's plan as played: its variant for the route taken (StageTable.variants).
+func plan() -> Dictionary:
+	if _plan_key != [stage, route]:
+		var options := StageTable.variants(stage, run_seed)
+		_plan = options[clampi(route, 0, options.size() - 1)]
+		_plan_key = [stage, route]
+	return _plan
+
+
+## The routes to the next stage, to choose between before advance().
+func routes() -> Array[Dictionary]:
+	return StageTable.variants(stage + 1, run_seed)
+
+
+## The stage's mutators (StageTable.MUTATORS ids).
+func mutators() -> Array:
+	return plan().get("mutators", [])
+
+
+func has_mutator(id: String) -> bool:
+	return mutators().has(id)
+
+
+## The stage's boss (a StageTable.BOSSES id), or "".
+func boss() -> String:
+	return plan().get("boss", "")
+
+
+## The Endless biome the stage is in, or "" before Endless.
+func biome() -> String:
+	return StageTable.biome(stage)
+
+
 func stage_multiplier() -> float:
 	return 1.0 + STAGE_MULTIPLIER_STEP * stage
 
 
 func point_multiplier() -> float:
-	return stage_multiplier() * (1.0 + 0.15 * stacks("greed"))
+	return stage_multiplier() * (1.0 + 0.15 * stacks("greed")) * (1.75 if has("blizzard_contract") else 1.0)
 
 
 ## Clearing a stage tops lives up to this many.
@@ -160,7 +237,7 @@ func max_lives() -> int:
 
 
 func xp_multiplier() -> float:
-	return 1.0 + 0.2 * stacks("study")
+	return (1.0 + 0.2 * stacks("study")) * (StageTable.FRENZY_XP if has_mutator("frenzy") else 1.0)
 
 
 func xp_needed(for_level := -1) -> float:
@@ -169,48 +246,82 @@ func xp_needed(for_level := -1) -> float:
 
 
 func pen_limit() -> float:
-	return StageTable.stage(stage)["limit"] * tuning()["limit"] * pow(1.08, stacks("loose_fit"))
+	return plan()["limit"] * tuning()["limit"] * pow(1.08, stacks("loose_fit")) * (1.3 if has("heavy_shovels") else 1.0)
 
 
 func ball_count() -> int:
-	return StageTable.stage(stage)["balls"]
+	return plan()["balls"]
 
 
 ## The stage's ball speed, as a multiple of the base speed.
 func ball_speed() -> float:
-	return StageTable.stage(stage)["speed"] * tuning()["speed"]
+	return plan()["speed"] * tuning()["speed"] * (1.1 if has("blizzard_contract") else 1.0) * (StageTable.FRENZY_SPEED if has_mutator("frenzy") else 1.0)
 
 
 func ball_kinds() -> Array:
-	return StageTable.stage(stage)["kinds"]
+	return plan()["kinds"]
 
 
 ## The stage's floe shape (a FloeShape id).
 func floe_shape() -> String:
-	return shape_override if shape_override != "" else StageTable.stage(stage)["shape"]
+	return shape_override if shape_override != "" else plan()["shape"]
 
 
 ## How many meltwater pools the stage's floe has.
 func pool_count() -> int:
-	return pools_override if pools_override >= 0 else StageTable.stage(stage).get("pools", 0)
+	return pools_override if pools_override >= 0 else plan().get("pools", 0)
 
 
+## The first held active (the Q key), or "".
 func active() -> String:
 	return Upgrades.held_active(upgrades)
 
 
+## Every held active, oldest first: Q, then E with Second Pocket.
+func actives() -> Array[String]:
+	return Upgrades.held_actives(upgrades)
+
+
+## How many actives the run can hold.
+func active_slots() -> int:
+	return 2 if has("two_slots") else 1
+
+
+## The stage's hazards for Grid: patches of slick ice, drifts, thin ice and fish, bergs, cracks.
+func hazards() -> Dictionary:
+	var stage_plan := plan()
+	var result := {}
+	for key in ["slick", "drift", "thin", "fish", "berg", "cracks"]:
+		if stage_plan.has(key) and no_terrain != "all":
+			result[key] = stage_plan[key]
+	return result
+
+
+## Walls an active takes to refill: its cost, one fewer with Second Pocket (never under 1).
+func active_cost(id: String) -> int:
+	return maxi(1, int(Upgrades.find(id)["cost"]) - (1 if has("two_slots") else 0))
+
+
 ## Builds the board for the current stage with every upgrade applied.
 func start_stage() -> Board:
-	var plan := StageTable.stage(stage)
-	var igloos: int = 0 if no_terrain in ["igloos", "all"] else plan.get("igloos", 0)
-	var holes: int = 0 if no_terrain in ["holes", "all"] else plan.get("holes", 0)
-	var grid := Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, floe_shape(), pool_count(), run_seed * 31 + stage, igloos, holes)
+	var stage_plan := plan()
+	var igloos: int = 0 if no_terrain in ["igloos", "all"] else stage_plan.get("igloos", 0)
+	var holes: int = 0 if no_terrain in ["holes", "all"] else stage_plan.get("holes", 0)
+	var grid := Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, floe_shape(), pool_count(), run_seed * 31 + stage, igloos, holes, hazards())
 	board = Board.new(pen_limit(), lives, grid)
+	board.hazard_seed = hash([run_seed, stage, "hazards"])
 	board.wall_speed = Board.WALL_SPEED * pow(1.2, stacks("quick_build"))
 	board.max_walls = 2 if has("twin_crews") else 1
 	if has("twin_crews"):
 		board.wall_speed *= 1.5
+	if has("heavy_shovels"):
+		board.wall_speed *= 0.85
+	if has("reinforced"):
+		board.wall_speed *= 1.2
 	board.last_stretch = 5.0 if has("last_stretch") else 0.0
+	if has("snowblower"):
+		board.wall_speed *= 2.5
+		board.last_stretch = 8.0
 	board.stun_time = 1.0 if has("stun") else 0.0
 	board.close_calls = 1 if has("close_call") else 0
 	board.auto_lock = 0.35 if has("auto_lock") else 0.0
@@ -218,13 +329,38 @@ func start_stage() -> Board:
 	board.crossbeam = has("crossbeam")
 	board.head_start = 2.0 * stacks("long_handles")
 	board.infinite_lives = is_zen()
-	board.active = active()
-	if board.active != "":
-		board.active_cost = Upgrades.find(board.active)["cost"]
+	board.slow_tip = has("slow_tip")
+	board.reinforced = has("reinforced")
+	board.huddle_instinct = has("huddle_instinct")
+	board.fish_scent = has("fish_scent")
+	board.domino = has("domino")
+	board.crowd_warmth = has("crowd_warmth")
+	board.unbreakable_walls = 1 if has("igloo") else 0
+	board.diagonal_walls = has("diagonal_walls")
+	var held := actives()
+	if held.size() > 0:
+		board.active = held[0]
+		board.active_cost = active_cost(held[0])
 		board.active_charge = board.active_cost  # every stage starts with it ready
+	if held.size() > 1:
+		board.second_active = held[1]
+		board.second_cost = active_cost(held[1])
+		board.second_charge = board.second_cost
+	board.leopard = stage_plan.get("leopard", false) and no_terrain != "all"
+	board.fog = stage_plan.get("fog", false) or has_mutator("midnight")
+	board.thaw = has_mutator("thaw")
+	board.boss = boss()
+	if board.boss == "leopard":
+		board.leopard_every = Board.BOSS_LEOPARD_EVERY
+		board.leopard_reach = Board.BOSS_LEOPARD_REACH
+	if (stage_plan.get("wind", false) and no_terrain != "all") or has_mutator("blizzard"):
+		board.start_wind()
 	var speed := Ball.DEFAULT_SPEED * ball_speed() * pow(0.92, stacks("thick_air"))
 	var radius := Ball.DEFAULT_RADIUS * pow(0.9, stacks("shrink"))
 	board.spawn_balls(ball_count(), rng, speed, radius, ball_kinds())
+	if has("drowsy"):
+		for ball in board.balls:
+			ball.drowsy = true
 	board.take_events()
 	stage_points = 0
 	capture_points = 0
@@ -232,8 +368,35 @@ func start_stage() -> Board:
 	lives_lost = 0
 	best_regions = 0
 	_knocked.clear()
+	_locked_by.clear()
 	goal = StageGoals.roll(run_seed, stage, ball_count())
+	bounty = roll_bounty(run_seed, stage) if has("bounty") else ""
+	bounty_paid = false
+	last_bounty = false
 	return board
+
+
+## The kind of wall Bounty names for a stage, from the run's seed and the stage (never the run's
+## own random numbers).
+static func roll_bounty(seed_value: int, stage_number: int) -> String:
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([seed_value, stage_number, "bounty"])
+	var ids := BOUNTIES.keys()
+	return ids[picker.randi_range(0, ids.size() - 1)]
+
+
+## Whether a finished wall is the kind Bounty names.
+func _is_bounty(event: Dictionary) -> bool:
+	match bounty:
+		"triple":
+			return event["regions"] >= 3
+		"long":
+			return event.get("length", 0) >= 24
+		"lock":
+			return _locked_by.has(event["wall_id"])
+		"big":
+			return event["cells"] >= 120
+	return false
 
 
 func handle_event(event: Dictionary) -> void:
@@ -245,20 +408,42 @@ func handle_event(event: Dictionary) -> void:
 			if event.get("solid", 1) > 0 and not knocked:
 				streak += 1
 			_score_wall(event["cells"], event["regions"])
+			last_bounty = false
+			if bounty != "" and not bounty_paid and not event.get("block", false) and event.get("solid", 1) > 0 and _is_bounty(event):
+				bounty_paid = true
+				last_bounty = true
+				capture_points += _award(maxi(event["cells"], BOUNTY_FLOOR) * CELL_POINTS * (BOUNTY_TIMES - 1))
+		"pen_locked":
+			if event.get("wall_id", -1) >= 0:
+				_locked_by[event["wall_id"]] = true
+		"near_miss":
+			if has("close_shave"):
+				_award(CLOSE_SHAVE_POINTS)
+		"fish_caught":
+			fish += event["piles"]
+			_gain_xp(xp_needed() * FISH_XP_SHARE * event["piles"])
+		"tether_snapped":
+			if event["costs_life"]:
+				_lost_life()
 		"half_broken":
 			_knocked[event["wall_id"]] = true
 			streak = 0
 			if event["costs_life"]:
-				lives_lost += 1
-				if has("insurance"):
-					bonus_rerolls += 1
-					if lives_lost == 1:
-						pending_levels += 1  # the stage's first: a bonus pick at the clear
+				_lost_life()
 		"half_shielded":
 			_knocked[event["wall_id"]] = true
 			streak = 0
 	if board:
 		lives = board.lives
+
+
+## A mitten lost (a broken wall, a snapped tether), and what Mitten Insurance pays for it.
+func _lost_life() -> void:
+	lives_lost += 1
+	if has("insurance"):
+		bonus_rerolls += 1
+		if lives_lost == 1:
+			pending_levels += 1  # the stage's first: a bonus pick at the clear
 
 
 ## Hot Streak's bonus on this wall's capture points: +10% for each wall in the streak before it.
@@ -321,6 +506,9 @@ func finish_stage() -> Dictionary:
 	if goal_done:
 		goals_met += 1
 		_gain_xp(xp_needed() * GOAL_XP_SHARE)
+	var route_pick: bool = plan().get("reward", "") == "pick"
+	if route_pick:
+		pending_levels += 1  # the harder route's reward
 	_record_stage(true)
 	return {
 		"captures": capture_points,
@@ -331,6 +519,7 @@ func finish_stage() -> Dictionary:
 		"lives_gained": lives_gained,
 		"goal": goal.get("text", ""),
 		"goal_met": goal_done,
+		"route_pick": route_pick,
 	}
 
 
@@ -374,6 +563,9 @@ func _record_stage(cleared: bool) -> void:
 		"shape": board.grid.shape,
 		"goal": goal.get("id", ""),
 		"goal_met": cleared and goal_met(),
+		"route": route,
+		"boss": boss(),
+		"mutators": mutators().duplicate(),
 	})
 
 
@@ -391,11 +583,130 @@ func summary(victory: bool) -> Dictionary:
 		"level": level,
 		"upgrades": upgrades.duplicate(),
 		"stages": history.duplicate(),
+		"events": events.duplicate(true),
+		"fish": fish,
 	}
 
 
-func advance() -> void:
+## On to the next stage, by `route` (an index into routes()).
+func advance(next_route := 0) -> void:
 	stage += 1
+	route = next_route
+
+
+# --- Events between stages ----------------------------------------------------------------------
+
+## Whether an event waits after this clear: every EVENT_EVERY stages, never after the last one, and
+## once per stage.
+func event_due() -> bool:
+	if stage % EVENT_EVERY != 0 or is_final_stage():
+		return false
+	for entry in events:
+		if entry["stage"] == stage:
+			return false
+	return not available_events().is_empty()
+
+
+## The events that make sense now: a gamble needs a mitten to spare and an Epic to win, an elder an
+## upgrade to give up.
+func available_events() -> Array[String]:
+	var result: Array[String] = ["trader"]
+	if lives >= 2 and not _gamble_prize().is_empty():
+		result.append("gamble")
+	if not upgrades.is_empty():
+		result.append("elder")
+	return result
+
+
+## A random number source for this stage's event, from the run's seed (never `rng`, so the upgrade
+## offers stay what they were).
+func _event_rng(purpose: String) -> RandomNumberGenerator:
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([run_seed, stage, "event", purpose])
+	return picker
+
+
+## Opens this stage's event: which one, and what it offers.
+func open_event() -> void:
+	var kinds := available_events()
+	event = kinds[_event_rng("kind").randi_range(0, kinds.size() - 1)]
+	event_offer.clear()
+	match event:
+		"trader":
+			event_offer = Upgrades.roll(_event_rng("trader"), upgrades, TRADER_CARDS, banished, stage)
+		"gamble":
+			event_offer = [_gamble_prize()]
+	events.append({"stage": stage, "kind": event, "took": ""})
+
+
+## The Epic the gamble offers (never an evolution), or "".
+func _gamble_prize() -> String:
+	var epics: Array[String] = []
+	for upgrade in Upgrades.available(upgrades, banished, stage):
+		if upgrade["rarity"] == Upgrades.Rarity.EPIC and not upgrade.has("needs"):
+			epics.append(upgrade["id"])
+	if epics.is_empty():
+		return ""
+	return epics[_event_rng("gamble").randi_range(0, epics.size() - 1)]
+
+
+## What an upgrade costs at the trading post, in fish.
+static func fish_price(id: String) -> int:
+	return FISH_PRICES[Upgrades.find(id)["rarity"]]
+
+
+## Buys the trading post's card `index` with fish. False if there's no such card or too few fish.
+func trade(index: int) -> bool:
+	if event != "trader" or index < 0 or index >= event_offer.size():
+		return false
+	var id := event_offer[index]
+	if fish < fish_price(id):
+		return false
+	fish -= fish_price(id)
+	_take(id)
+	_close_event(id)
+	return true
+
+
+## Takes the gamble: a mitten for its Epic. False if it isn't open or this is the last mitten.
+func gamble() -> bool:
+	if event != "gamble" or event_offer.is_empty() or lives < 2:
+		return false
+	lives -= 1
+	if board:
+		board.lives = lives
+	var id := event_offer[0]
+	_take(id)
+	_close_event(id)
+	return true
+
+
+## Gives an upgrade (one stack) back to the elder, for a whole level's experience.
+func consult_elder(id: String) -> bool:
+	if event != "elder" or not has(id):
+		return false
+	upgrades[id] -= 1
+	if upgrades[id] <= 0:
+		upgrades.erase(id)
+	var held := actives()
+	while held.size() > active_slots():
+		upgrades.erase(held.pop_front())  # gave up Second Pocket: the older active goes with it
+	_gain_xp(xp_needed())
+	_close_event(id)
+	return true
+
+
+## Leaves the event without taking anything.
+func close_event() -> void:
+	_close_event("")
+
+
+func _close_event(took: String) -> void:
+	if event == "":
+		return
+	events[events.size() - 1]["took"] = took
+	event = ""
+	event_offer.clear()
 
 
 func rerolls_per_offer() -> int:
@@ -405,14 +716,14 @@ func rerolls_per_offer() -> int:
 func open_offer() -> void:
 	rerolls_left = rerolls_per_offer() + bonus_rerolls
 	bonus_rerolls = 0
-	offer = Upgrades.roll(rng, upgrades, OFFER_SIZE, banished)
+	offer = Upgrades.roll(rng, upgrades, OFFER_SIZE, banished, stage)
 
 
 func reroll() -> bool:
 	if rerolls_left <= 0:
 		return false
 	rerolls_left -= 1
-	offer = Upgrades.roll(rng, upgrades, OFFER_SIZE, banished)
+	offer = Upgrades.roll(rng, upgrades, OFFER_SIZE, banished, stage)
 	return true
 
 
@@ -423,7 +734,7 @@ func banish(index: int) -> bool:
 		return false
 	banishes_left -= 1
 	banished.append(offer[index])
-	var replacement := Upgrades.roll(rng, upgrades, 1, banished + Array(offer))
+	var replacement := Upgrades.roll(rng, upgrades, 1, banished + Array(offer), stage)
 	if replacement.is_empty():
 		offer.remove_at(index)
 	else:
@@ -435,19 +746,27 @@ func pick(index: int) -> String:
 	if index < 0 or index >= offer.size():
 		return ""
 	var id := offer[index]
-	if Upgrades.is_active(id):
-		var held := active()
-		if held != "" and held != id:
-			upgrades.erase(held)  # one active slot: the new one replaces it
-	upgrades[id] = stacks(id) + 1
+	_take(id)
+	pending_levels = maxi(0, pending_levels - 1)
+	offer.clear()
+	return id
 
+
+## Adds one stack of an upgrade: a new active replaces the oldest when the slots are full, an
+## evolution replaces its ingredients, and Spare gives its mitten at once.
+func _take(id: String) -> void:
+	if Upgrades.is_active(id) and not has(id):
+		var held := actives()
+		while held.size() >= active_slots():
+			upgrades.erase(held.pop_front())  # the slots are full: the new one replaces the oldest
+	var needs: Dictionary = Upgrades.find(id).get("needs", {})
+	for need in needs:
+		upgrades.erase(need)  # an evolution replaces its ingredients
+	upgrades[id] = stacks(id) + 1
 	if id == "spare":
 		lives += 1
 		if board:
 			board.lives = lives  # shown in the HUD until the next stage starts
-	pending_levels = maxi(0, pending_levels - 1)
-	offer.clear()
-	return id
 
 
 ## 12345 -> "12,345"

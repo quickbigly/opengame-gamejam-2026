@@ -171,26 +171,32 @@ func _build_cells(board: Board) -> void:
 	var filled := layers[0]
 	var fixed := layers[1]
 	var water := layers[2]
-	var pool := layers[3]
+	var terrain := layers[3]
 	var igloo := layers[4]
+	var berg := layers[5]
 	var labels := board.regions.labels
 	var show_grid := 1.0 if Settings.value("show_grid") else 0.0
 	_cells_material.set_shader_parameter("top", Palette.c("grid_line"))
 	_cells_material.set_shader_parameter("rim", Palette.c("filled_rim"))
 	_cells_material.set_shader_parameter("rim_locked", Palette.c("good"))
+	for key in ["slick", "drift", "thin", "thin_line", "fish"]:
+		_cells_material.set_shader_parameter(key, Palette.c(key))
 
 	var locked := {}
 	for pen in board.pens:
 		if field._shows_locked(pen.locked):
 			locked[pen.region] = true
 	_locked_cells.clear()
-	_pools = pool.duplicate()
+	_pools.resize(count)
+	for i in count:
+		_pools[i] = 1 if terrain[i] == Grid.TERRAIN_POOL else 0
 	var c_open := Palette.c("open")
 	var c_pool := Palette.c("pool")
 	var c_hole := Palette.c("hole")
 	var c_filled := Palette.c("filled")
 	var c_border := Palette.c("filled").darkened(0.15)
 	var c_pen := Palette.c("pen_locked")
+	var c_berg := Palette.c("berg")
 	var buffer := PackedFloat32Array()
 	buffer.resize(count * STRIDE)
 	for i in count:
@@ -201,6 +207,7 @@ func _build_cells(board: Board) -> void:
 		var color := c_open
 		var rims := 0
 		var in_pen := 0.0
+		var ground := 0.0
 		if water[i] == 1:
 			side = 0.0
 			height = 0.0
@@ -210,15 +217,20 @@ func _build_cells(board: Board) -> void:
 			var border := fixed[i] == Grid.FILLED and igloo[i] == 0
 			height = IsoProjection.BORDER_HEIGHT if border else IsoProjection.BLOCK_HEIGHT
 			color = c_border if border else c_filled
+			if berg[i] == 1:
+				# A drifting berg: taller than snow, glassy blue-white.
+				height = IsoProjection.BORDER_HEIGHT * 1.25
+				color = c_berg
 		else:
-			if pool[i] == 1:
+			ground = terrain[i] if terrain[i] > Grid.TERRAIN_POOL and terrain[i] < Grid.TERRAIN_HOLE else 0.0
+			if _pools[i] == 1:
 				color = c_pool
 			elif grid.is_hole(Vector2i(x, y)):
 				color = c_hole
 			var region := labels[i]
 			if locked.has(region):
 				in_pen = 1.0
-				color = c_pen.lerp(c_pool, 0.45) if pool[i] == 1 else c_pen
+				color = c_pen.lerp(c_pool, 0.45) if _pools[i] == 1 else c_pen
 				if not _locked_cells.has(region):
 					_locked_cells[region] = PackedInt32Array()
 				(_locked_cells[region] as PackedInt32Array).append(i)
@@ -245,6 +257,7 @@ func _build_cells(board: Board) -> void:
 		buffer[o + 16] = rims
 		buffer[o + 17] = in_pen
 		buffer[o + 18] = show_grid if height == IsoProjection.TILE_HEIGHT else 0.0
+		buffer[o + 19] = ground
 	_rest_buffer = buffer
 	_grid_width = w
 	_show_grid = show_grid
@@ -406,12 +419,20 @@ func _sync_halves(board: Board) -> void:
 		var rect := half.rect()
 		var target := maxf(half.target_length(board.grid), 0.01)
 		var height := IsoProjection.BLOCK_HEIGHT * lerpf(HALF_START, 1.0, clampf(half.length / target, 0.0, 1.0))
-		mesh.transform = Transform3D(Basis.from_scale(Vector3(rect.size.x, height, rect.size.y)),
-			Vector3(rect.get_center().x, height * 0.5, rect.get_center().y))
+		if half.is_diagonal():
+			# A bar turned along its diagonal, from the origin's centre to the tip.
+			var way := Vector2(half.direction).normalized()
+			var reach := half.length * sqrt(2.0)
+			var middle := Vector2(half.origin) + Vector2(0.5, 0.5) + way * reach * 0.5
+			var turn := Basis(Vector3.UP, atan2(-way.y, way.x))
+			mesh.transform = Transform3D(turn * Basis.from_scale(Vector3(reach + 0.9, height, 0.9)), Vector3(middle.x, height * 0.5, middle.y))
+		else:
+			mesh.transform = Transform3D(Basis.from_scale(Vector3(rect.size.x, height, rect.size.y)),
+				Vector3(rect.get_center().x, height * 0.5, rect.get_center().y))
 		var material := mesh.material_override as ShaderMaterial
 		material.set_shader_parameter("albedo", field._half_color(half))
 		material.set_shader_parameter("stripe", Palette.c("stripe"))
-		material.set_shader_parameter("dir", Vector2(half.direction))
+		material.set_shader_parameter("dir", Vector2(half.direction).normalized())
 		material.set_shader_parameter("scroll", scroll)
 	_sync_crews(board)
 
@@ -496,8 +517,8 @@ func _snow_around(grid: Grid, cell: Vector2i, reach: int) -> bool:
 	for dy in range(-reach, reach + 1):
 		for dx in range(-reach, reach + 1):
 			var near := cell + Vector2i(dx, dy)
-			if not grid.is_filled(near) or grid.is_water(near):
-				return false
+			if not grid.is_filled(near) or grid.is_water(near) or grid.is_berg(near):
+				return false  # never on a drifting berg, which moves off
 	return true
 
 
@@ -565,7 +586,7 @@ func _sync_balls(board: Board) -> void:
 		creature.position = Vector3(ball.position.x, IsoProjection.TILE_HEIGHT, ball.position.y)
 		creature.scale = Vector3.ONE * ball.radius * CREATURE_SIZE
 		creature.face(ball.velocity, 0.0 if frozen else dt, fresh or reduced)
-		var still := frozen or reduced
+		var still := frozen or reduced or ball.is_still()
 		creature.animate(now, dt, ball.velocity.length() * ball.pace / (ball.radius * CREATURE_SIZE), still)
 		var locked: bool = field._shows_locked(ball.locked)
 		var tint := Color(0.78, 0.95, 0.85) if locked else Color.WHITE

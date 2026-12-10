@@ -16,12 +16,14 @@ A penguin-wrangling arcade puzzler with roguelite upgrades, made in Godot for th
 ```bat
 dev -Setup        :: fetch Godot and the web templates, import the project
 dev               :: play in a window
+dev --stage=8 --route=1 :: start at a stage (--seed=N --shape=<id> --pools=N; --route=1 takes the hard floe)
 dev -Test         :: headless tests (exit code 1 on any failure)
 dev -Balance      :: balance report: seeded bot runs at four skill tiers (--runs=N --out=docs/balance.md --real)
-dev -Balance --strength :: how much each upgrade helps, on paired seeds (--out=docs/upgrade-strength.md)
+dev -Balance --strength :: how much each upgrade helps, on paired seeds (--only=id,id --out=docs/upgrade-strength.md)
 dev -Balance --difficulty=relaxed :: the same at another difficulty (docs/balance-relaxed.md)
 dev -Balance --tune=limit:1.4,lives:5 :: try difficulty numbers (limit, speed, lives, cap) before setting them
-dev -Balance --no-terrain :: stages without igloos and breathing holes (=igloos or =holes for one)
+dev -Balance --stage=8:limit:0.05,balls:7 :: try one stage's numbers before setting them in StageTable
+dev -Balance --no-terrain :: stages without igloos, breathing holes or hazards (=igloos or =holes for one)
 dev -Sounds       :: regenerate the synthesised sound effects and music in audio\
 dev -Shots --out=C:\temp\shots :: screenshot tour of every screen
 dev -Web          :: export the web build to build\web, with receipt.json (file hashes)

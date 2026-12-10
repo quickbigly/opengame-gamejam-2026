@@ -109,8 +109,8 @@ Add each to `Upgrades.ALL`, apply it in `Run.start_stage()` or the scoring, then
 
 ### 2.1 Groundwork (M)
 
-- [ ] A terrain layer in `Grid`: one byte per cell (none, slick, drift, thin, fish, hole). Pools move into it, and the iso board's MultiMesh custom data reads it. Every hazard below builds on this.
-- [ ] `Board.snapshot()` and `Board.restore()`: a full copy of the grid, balls, halves and timers. Rewind (2.5) and replays (7.4) both need it, and tests can use it.
+- [x] A terrain layer in `Grid`: one byte per cell (none, slick, drift, thin, fish, hole). Pools move into it, and the iso board's MultiMesh custom data reads it. Every hazard below builds on this.
+- [x] `Board.snapshot()` and `Board.restore()`: a full copy of the grid, balls, halves and timers. Rewind (2.5) and replays (7.4) both need it, and tests can use it.
 
 ### 2.2 New creatures
 
@@ -123,71 +123,71 @@ Each one needs:
 
 Build them in this order (cheapest habit first):
 
-- [ ] **Speed skater** (S). Each bounce raises its pace by 0.1, up to 1.4×, and it eases back over 3 s.
-- [ ] **Shy penguin** (S). It bends its heading away from the cursor when the cursor is within 6 cells. The bot treats the cursor as fixed.
-- [ ] **Curious chick** (S). It bends toward the tip of the nearest growing half within 8 cells.
-- [ ] **Mated pair** (M). Two penguins joined by a tether of up to 6 cells. A new pen rule says both must be in the same pen. A wall that would cut the tether stops short, as at a filled cell.
-- [ ] **Rockhopper** (M). It jumps finished walls that are one cell thick, so it needs a thickness check against the grid, and it can never land in snow. It's the counter to Reinforced (2.4).
-- [ ] **Egg** (M). It never moves and counts as 1 in its pen. A growing half that reaches it stops, like at a filled cell, instead of breaking.
-- [ ] **Emperor** (M). Penguins within 8 cells bend their heading toward it at 0.3 rad/s.
-- [ ] **Elephant seal** (M). It sleeps until a wall sets within 3 cells, then charges in a straight line at 1.6× until it bounces, then sleeps again.
-- [ ] **Krill swarm** (L). Eight tiny balls, each worth 0.25, spawned together and spreading out. Check frame time with 8 extra creatures on stage 12.
-- [ ] **Leopard seal** (L, a hazard, not a creature you huddle). It circles under the floe and surfaces at breathing holes after a 1.5 s bubble warning, breaking any growing half within 2 cells. It never counts toward pens and is drawn under the ice.
+- [x] **Speed skater** (S). Each bounce raises its pace by 0.1, up to 1.4×, and it eases back over 3 s.
+- [x] **Shy penguin** (S). It bends its heading away from the cursor when the cursor is within 6 cells. The bot treats the cursor as fixed.
+- [x] **Curious chick** (S). It bends toward the tip of the nearest growing half within 8 cells.
+- [x] **Mated pair** (M). Two penguins joined by a tether of up to 6 cells. A new pen rule says both must be in the same pen. A wall that would cut the tether stops short, as at a filled cell.
+- [x] **Rockhopper** (M). It jumps finished walls that are one cell thick, so it needs a thickness check against the grid, and it can never land in snow. It's the counter to Reinforced (2.4).
+- [x] **Egg** (M). It never moves and counts as 1 in its pen. A growing half that reaches it stops, like at a filled cell, instead of breaking.
+- [x] **Emperor** (M). Penguins within 8 cells bend their heading toward it at 0.3 rad/s.
+- [x] **Elephant seal** (M). It sleeps until a wall sets within 3 cells, then charges in a straight line at 1.6× until it bounces, then sleeps again.
+- [x] **Krill swarm** (L). Eight tiny balls, each worth 0.25, spawned together and spreading out. Check frame time with 8 extra creatures on stage 12.
+- [x] **Leopard seal** (L, a hazard, not a creature you huddle). It circles under the floe and surfaces at breathing holes after a 1.5 s bubble warning, breaking any growing half within 2 cells. It never counts toward pens and is drawn under the ice.
 
 ### 2.3 Hazards, on the terrain layer
 
-- [ ] **Slick ice** (S). Creatures move 1.3× faster on it.
-- [ ] **Snowdrifts** (S). Creatures move 0.7× slower on it, and walls dig across it 1.5× faster.
-- [ ] **Fish piles** (M). Capturing a region with fish in it pays bonus XP and one active charge, with an event for the effect and the sound.
-- [ ] **Thin ice** (M). A wall dug across it crumbles 3 s after setting unless both ends meet filled cells that aren't thin. Crumbling refills the cells as open ice and re-measures the pens.
-- [ ] **Wind** (M). A steady push on every creature's heading (0.15 rad/s toward the wind), changing direction every 4 walls. Blowing snow shows the direction, and the HUD shows an arrow.
-- [ ] **Drifting berg** (M). A 3 × 3 solid block that slides at 1 cell per second across open ice and bounces off filled cells. Creatures bounce off it, and a growing half it reaches stops there. It counts as filled for regions only where it sits.
-- [ ] **Cracks** (L). Each finished wall extends a fault line by 3 cells. When it reaches the edge, the cut-off side with no creatures in it falls into the sea and the floe shrinks. The pen limit stays a share of the floe's original area.
-- [ ] **Fog** (M). Vision only within an 8-cell lantern radius around the cursor; the HUD and the pen meters stay readable. This is a stage mutator only (3.1), never on by default.
+- [x] **Slick ice** (S). Creatures move 1.3× faster on it.
+- [x] **Snowdrifts** (S). Creatures move 0.7× slower on it, and walls dig across it 1.5× faster.
+- [x] **Fish piles** (M). Capturing a region with fish in it pays bonus XP and one active charge, with an event for the effect and the sound.
+- [x] **Thin ice** (M). A wall dug across it crumbles 3 s after setting unless both ends meet filled cells that aren't thin. Crumbling refills the cells as open ice and re-measures the pens.
+- [x] **Wind** (M). A steady push on every creature's heading (0.15 rad/s toward the wind), changing direction every 4 walls. Blowing snow shows the direction, and the HUD shows an arrow.
+- [x] **Drifting berg** (M). A 3 × 3 solid block that slides at 1 cell per second across open ice and bounces off filled cells. Creatures bounce off it, and a growing half it reaches stops there. It counts as filled for regions only where it sits.
+- [x] **Cracks** (L). Each finished wall extends a fault line by 3 cells. When it reaches the edge, the cut-off side with no creatures in it falls into the sea and the floe shrinks. The pen limit stays a share of the floe's original area.
+- [x] **Fog** (M). Vision only within an 8-cell lantern radius around the cursor; the HUD and the pen meters stay readable. This is a stage mutator only (3.1), never on by default.
 
 ### 2.4 More upgrades (S each unless marked)
 
-- [ ] Slow Tip, Reinforced, Drowsy, Huddle Instinct, Domino, Crowd Warmth, Close Shave (it pays on `near_miss` from 1.2) and Igloo.
-- [ ] Survey (M). The preview draws each creature's path for 1 s, using the bot's prediction code.
-- [ ] Fish Scent (M) and Bounty (M).
-- [ ] **Synergy tags.** Each upgrade lists the upgrades it pairs with, and a card shows "pairs with X" when you hold X.
-- [ ] **Trade-off upgrades** (M). A new rarity strip with a cost line in the vermilion of the colour-blind palette. Start with Blizzard Contract: +50% points, creatures 10% faster.
-- [ ] **Evolutions** (M). When an evolution's ingredients are all held, it joins the offer at Epic weight. Taking it replaces the ingredients. Start with Snowblower: 3 Sharper Shovels plus Final Push becomes walls that dig 2.5× faster and finish instantly within 8 cells.
-- [ ] **Legendary tier** (L). 2% weight from stage 6, at most one per run. Start with Two Active Slots (see 2.5), then Diagonal Walls (halves grow on diagonals; needs new wall geometry, capture and bot support).
+- [x] Slow Tip, Reinforced, Drowsy, Huddle Instinct, Domino, Crowd Warmth, Close Shave (it pays on `near_miss` from 1.2) and Igloo.
+- [x] Survey (M). The preview draws each creature's path for 1 s, using the bot's prediction code.
+- [x] Fish Scent (M) and Bounty (M).
+- [x] **Synergy tags.** Each upgrade lists the upgrades it pairs with, and a card shows "pairs with X" when you hold X.
+- [x] **Trade-off upgrades** (M). A new rarity strip with a cost line in the vermilion of the colour-blind palette. Start with Blizzard Contract: +50% points, creatures 10% faster.
+- [x] **Evolutions** (M). When an evolution's ingredients are all held, it joins the offer at Epic weight. Taking it replaces the ingredients. Start with Snowblower: 3 Sharper Shovels plus Final Push becomes walls that dig 2.5× faster and finish instantly within 8 cells.
+- [x] **Legendary tier** (L). 2% weight from stage 6, at most one per run. Start with Two Active Slots (see 2.5), then Diagonal Walls (halves grow on diagonals; needs new wall geometry, capture and bot support).
 
 ### 2.5 More actives
 
-- [ ] **Net** (S). The creature nearest the cursor stops until the next wall finishes.
-- [ ] **Ice Block** (M). Places a 6-cell straight segment at the cursor in the current wall direction, set instantly. It's refused on a creature, like a wall start.
-- [ ] **Swap** (M). The two creatures nearest the cursor trade places; a press, then a second press to confirm.
-- [ ] **Rewind** (L). `Board.restore()` back to a snapshot taken every 0.5 s, 3 s ago. Mittens lost in that window come back. Recharges in 8 walls.
-- [ ] **Two active slots** (M). Q and E. The HUD shows two charge bars, and `Run.active()` becomes a list.
+- [x] **Net** (S). The creature nearest the cursor stops until the next wall finishes.
+- [x] **Ice Block** (M). Places a 6-cell straight segment at the cursor in the current wall direction, set instantly. It's refused on a creature, like a wall start.
+- [x] **Swap** (M). The two creatures nearest the cursor trade places; a press, then a second press to confirm.
+- [x] **Rewind** (L). `Board.restore()` back to a snapshot taken every 0.5 s, 3 s ago. Mittens lost in that window come back. Recharges in 8 walls.
+- [x] **Two active slots** (M). Q and E. The HUD shows two charge bars, and `Run.active()` becomes a list.
 
 ### Gate
 
-- [ ] All of the "Done means" checks.
-- [ ] A strength report for every new upgrade and active.
-- [ ] The balance report with the new creatures and hazards placed in the stage table, retuned so Normal win rates sit where they did after Phase 1.
+- [x] All of the "Done means" checks.
+- [x] A strength report for every new upgrade and active.
+- [x] The balance report with the new creatures and hazards placed in the stage table, retuned so Normal win rates sit where they did after Phase 1.
 
 ## Phase 3: Run structure
 
-- [ ] **Stage mutators** (M). A `mutators` key on a stage dictionary: Thaw (pools grow by a cell every 5 walls), Blizzard (wind), Midnight (fog) and Feeding Frenzy (creatures ×1.15, XP ×2). The intro names them, and endless stages roll one each from stage 14.
-- [ ] **Events between stages** (M). A screen after some clears:
+- [x] **Stage mutators** (M). A `mutators` key on a stage dictionary: Thaw (pools grow by a cell every 5 walls), Blizzard (wind), Midnight (fog) and Feeding Frenzy (creatures ×1.15, XP ×2). The intro names them, and endless stages roll one each from stage 14.
+- [x] **Events between stages** (M). A screen after some clears:
   - A trading post: spend fish from fish piles on one of three upgrades.
   - A gamble: give a mitten for an epic upgrade.
   - An elder: remove one upgrade and get its XP back.
   - One event every 3 stages, chosen from a derived seed.
-- [ ] **Route map** (M). After each clear, choose between two next floes, each card showing its shape, creatures, hazards, mutator and reward. The harder one pays an extra pick. `StageTable` gives two variants for each stage, and the bot takes the easier one.
-- [ ] **Boss stages** (L each), at stages 4, 8 and 12, each with its own intro, music and win rule:
-  - Stage 4, the Old Bull: a walrus that counts as 3, pushes growing halves back a cell when it bumps them (no mitten lost) and rests twice as long.
+- [x] **Route map** (M). After each clear, choose between two next floes, each card showing its shape, creatures, hazards, mutator and reward. The harder one pays an extra pick. `StageTable` gives two variants for each stage, and the bot takes the easier one.
+- [x] **Boss stages** (L each), at stages 4, 8 and 12, each with its own intro, music and win rule:
+  - Stage 4, the Old Bull: a walrus that counts as 3, pushes growing halves back a cell when it bumps them (no mitten lost) and rests twice as long. (Built: he won't share, so a space with him in it gets his room only. "Huddles alone" could leave him and a penguin in a space too small to split, which stalled the bot.)
   - Stage 8, the Leopard Seal (from 2.2), circling a floe full of breathing holes.
-  - Stage 12, the Storm: the floe loses its outer ring of cells every 4 walls, with a warning flash first.
-- [ ] **Endless biomes** (L). Every 6 endless stages, the palette, sea scenery, hazard mix and music change: pack ice, then the glacier front, then the aurora field, then repeat.
+  - Stage 12, the Storm: the floe loses its outer ring of cells every 4 walls, with a warning flash first. (Built: every 3 walls, 1 s warning, at most 3 rings, and the room per penguin shrinks with the floe; a smaller floe alone made the stage easier.)
+- [x] **Endless biomes** (L). Every 6 endless stages, the palette, sea scenery, hazard mix and music change: pack ice, then the glacier front, then the aurora field, then repeat.
 
 ### Gate
 
-- [ ] The bot plays route choices, events and bosses without stalls.
-- [ ] Each boss is cleared by the average tier in 60–85% of its attempts.
+- [x] The bot plays route choices, events and bosses without stalls.
+- [x] Each boss is cleared by the average tier in 60–85% of its attempts.
 - [ ] The owner plays a full run with every boss.
 
 ## Phase 4: Between runs

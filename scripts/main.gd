@@ -1,7 +1,8 @@
 extends Node
-## Runs the game's flow: title -> stage intro -> play -> stage clear -> upgrade picks -> next
-## stage, ending in victory after the last stage (with the offer to go on into Endless) or
-## game over. Play pauses with Esc or P, or when the window loses focus. Settings open from the
+## Runs the game's flow: title -> stage intro -> play -> stage clear -> an event (every third
+## clear) -> upgrade picks -> the route to the next floe -> its intro, ending in victory after the
+## last stage (with the offer to go on into Endless) or game over. Bosses and Endless biomes bring
+## their own music, and a biome its own look (Palette.biome). Play pauses with Esc or P, or when the window loses focus. Settings open from the
 ## title or the pause screen. Each finished run is appended to RUN_LOG, so real runs can be
 ## compared with the balance bot's (`dev -Balance --real`).
 ##
@@ -9,8 +10,9 @@ extends Node
 ##   --seed=N    seed for the run
 ##   --stage=N   start the run at stage N (for testing; past the last stage is Endless)
 ##   --shape=ID  play every stage on this floe shape (for testing; a FloeShape id)
+##   --route=N   take route N (0 or 1) to the starting stage (for testing)
 
-enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER }
+enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE }
 
 const SAVE_PATH := "user://save.cfg"
 ## Written by `dev -Web` and `dev -WebTest` before exporting: the commit the build came from.
@@ -29,6 +31,7 @@ var _seed := 0
 var _start_stage := 1
 var _shape_override := ""
 var _pools_override := -1
+var _start_route := 0
 ## Best score and stage per difficulty, from standard runs: {difficulty: {score, stage}}. The
 ## Normal one lives in save.cfg's [best] section (as it always has), the others in
 ## [best_<difficulty>]. Today's Daily Floe best is in [daily], keyed by date.
@@ -56,6 +59,7 @@ func _ready() -> void:
 			"stage": _start_stage = clampi(parts[1].to_int(), 1, 99)
 			"shape": _shape_override = parts[1] if FloeShape.is_shape(parts[1]) else ""
 			"pools": _pools_override = clampi(parts[1].to_int(), 0, 8)
+			"route": _start_route = clampi(parts[1].to_int(), 0, 1)
 	if TestHooks.start_stage > 0:
 		_start_stage = TestHooks.start_stage
 
@@ -85,6 +89,11 @@ func _ready() -> void:
 	_screens.settings_closed.connect(_close_settings)
 	_screens.resume_pressed.connect(_resume)
 	_screens.restart_pressed.connect(func() -> void: _start_run(_last_mode, _last_seed))
+	_screens.route_pressed.connect(_on_route)
+	_screens.trade_pressed.connect(func(index: int) -> void: _event_done(run.trade(index) if _in_event() else false))
+	_screens.gamble_pressed.connect(func() -> void: _event_done(run.gamble() if _in_event() else false))
+	_screens.elder_pressed.connect(func(id: String) -> void: _event_done(run.consult_elder(id) if _in_event() else false))
+	_screens.leave_pressed.connect(_leave_event)
 
 	_load_best()
 	_show_title()
@@ -94,7 +103,7 @@ func _ready() -> void:
 ## On the web, mirrors a short summary to window.boxedIn whenever it changes, so a browser test
 ## can see where the game is in any build. Test builds also get the full state (test_state()).
 func _summary_state() -> Dictionary:
-	var state := {"build": _build_id, "screen": Screen.keys()[screen], "vertical": _field.vertical,
+	var state := {"build": _build_id, "screen": Screen.keys()[screen], "vertical": _field.vertical, "diagonal": _field.diagonal,
 		"settings": _in_settings}
 	if run:
 		state.merge({"stage": run.stage, "lives": run.board.lives if run.board else run.lives,
@@ -168,6 +177,7 @@ func _notification(what: int) -> void:
 func _show_title() -> void:
 	screen = Screen.TITLE
 	run = null
+	Palette.biome = ""
 	_tutorial = null
 	_in_settings = false
 	Audio.duck(false)
@@ -214,6 +224,7 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 	_last_seed = run_seed if mode == "seeded" else -1
 	run = Run.new(run_seed, difficulty, mode)
 	run.stage = _start_stage
+	run.route = _start_route
 	run.endless = StageTable.is_endless(_start_stage)
 	run.shape_override = _shape_override
 	run.pools_override = _pools_override
@@ -226,7 +237,8 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 
 func _begin_stage() -> void:
 	screen = Screen.INTRO
-	Audio.music("play")
+	Palette.biome = run.biome()
+	Audio.music(stage_music(run))
 	_field.show_board(run.start_stage(), run)
 	if _advisor:
 		_advisor.begin(run.board)
@@ -242,6 +254,15 @@ func _begin_play() -> void:
 	_screens.hide_all()
 	_field.running = true
 	_field.input_enabled = true
+
+
+## The music for a stage: its boss's, its Endless biome's, or the play rotation.
+static func stage_music(for_run: Run) -> String:
+	if for_run.boss() != "":
+		return StageTable.BOSSES[for_run.boss()]["music"]
+	if for_run.biome() != "":
+		return StageTable.BIOMES[for_run.biome()]["music"]
+	return "play"
 
 
 func _pause() -> void:
@@ -300,13 +321,46 @@ func _tutorial_event(type: String) -> void:
 
 
 func _after_clear() -> void:
-	if run.pending_levels > 0:
+	if run.event_due():
+		screen = Screen.EVENT
+		run.open_event()
+		Audio.play("goal")
+		_screens.show_event(run)
+	elif run.pending_levels > 0:
 		screen = Screen.PICK
 		run.open_offer()
 		_screens.show_pick(run)
 	else:
-		run.advance()
-		_begin_stage()
+		screen = Screen.ROUTE
+		_screens.show_route(run)
+
+
+func _on_route(index: int) -> void:
+	if screen != Screen.ROUTE or index < 0 or index >= run.routes().size():
+		return
+	run.advance(index)
+	_begin_stage()
+
+
+func _in_event() -> bool:
+	return screen == Screen.EVENT and run != null and run.event != ""
+
+
+## A choice at the event: taken (on to the picks or the route), or refused with a bump.
+func _event_done(taken: bool) -> void:
+	if not taken:
+		Audio.play("blocked")
+		return
+	Audio.play("pick")
+	_after_clear()
+
+
+func _leave_event() -> void:
+	if not _in_event():
+		return
+	Audio.play("ui_back")
+	run.close_event()
+	_after_clear()
 
 
 func _on_pick(index: int) -> void:
@@ -436,7 +490,9 @@ func test_state() -> Dictionary:
 			"banishes_left": run.banishes_left, "banished": run.banished.duplicate(), "endless": run.endless, "xp": int(run.xp),
 			"xp_needed": int(run.xp_needed()), "pending_levels": run.pending_levels,
 			"upgrades": run.upgrades.duplicate(), "offer": run.offer.duplicate(),
-			"rerolls_left": run.rerolls_left}
+			"rerolls_left": run.rerolls_left, "route": run.route, "fish": run.fish, "event": run.event,
+			"event_offer": run.event_offer.duplicate(), "mutators": run.mutators().duplicate(), "boss": run.boss(),
+			"biome": run.biome()}
 	var board := _field.board as Board
 	if board and run:
 		var rows: Array[String] = []
@@ -466,6 +522,12 @@ func test_state() -> Dictionary:
 			"wall_speed": board.wall_speed, "walls_started": board.walls_started,
 			"crossbeam": board.crossbeam, "active": board.active, "active_ready": board.active_ready(),
 			"active_charge": board.active_charge, "active_cost": board.active_cost,
+			"second_active": board.second_active, "second_ready": board.active_ready(1),
+			"second_charge": board.second_charge, "second_cost": board.second_cost,
+			"diagonal_walls": board.diagonal_walls, "wind": [snappedf(board.wind.x, 0.01), snappedf(board.wind.y, 0.01)],
+			"leopard": board.leopard_phase if board.leopard else "", "fog": board.fog,
+			"crumbling": board.crumbling().size(), "tethers": board.tethers().size(),
+			"thaw": board.thaw, "boss": board.boss, "storm_at": snappedf(board.storm_at, 0.01),
 			"frozen": board.is_frozen(), "shield_hits": board.shield_hits, "head_start": board.head_start,
 			"infinite_lives": board.infinite_lives, "blizzard": snappedf(board.blizzard_left(), 0.01),
 			"rows": rows, "balls": balls, "halves": halves, "pens": pens}

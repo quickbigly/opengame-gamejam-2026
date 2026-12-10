@@ -1,5 +1,5 @@
 extends "res://scripts/dev/make_sounds.gd"
-## Writes the five gameplay music tracks to res://audio/music_<track>.wav, in the same format as
+## Writes the five gameplay music tracks and the three boss tracks to res://audio/music_<track>.wav, in the same format as
 ## the menu loop: 16-bit mono WAV at 22050 Hz with a smpl loop point. Built from the synth blocks
 ## in make_sounds.gd, plus a few more instruments and a loop-wrapped reverb. Seeded, and always
 ## renders every track in the same order, so a rerun writes the same files. Audio rotates through
@@ -17,6 +17,10 @@ func _initialize() -> void:
 		"aurora": _aurora,
 		"fishing_hole": _fishing_hole,
 		"last_mitten": _last_mitten,
+		# Phase 3, after the rest so they keep their notes: one for each boss.
+		"boss_bull": _boss_bull,
+		"boss_leopard": _boss_leopard,
+		"boss_storm": _boss_storm,
 	}
 	print("file                         length    peak dBFS   RMS dBFS")
 	for track_name in tracks:
@@ -436,4 +440,150 @@ func _last_mitten() -> PackedFloat32Array:
 	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.12, d))
 	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f * 2.0, 0.06, d))
 	_reverb(cur, 0.28, 0.9, 0.8)
+	return cur
+
+
+# --- 6. The Old Bull ----------------------------------------------------------------------------
+## Stage 4's boss. A heavy galumphing march in D minor at 96 BPM: tuba on every beat, a kick and
+## a floor tom stomping with him, a reed lead with a brass-like double, and a string pad on the
+## second pass. 16 bars, 40 s.
+
+func _boss_bull() -> PackedFloat32Array:
+	var beat := 60.0 / 96.0
+	var bar := beat * 4.0
+	# [bass, chord notes...]
+	var Dm := [38, 57, 62, 65]
+	var Bb := [34, 58, 62, 65]
+	var Gm := [43, 58, 62, 67]
+	var A := [45, 57, 61, 64]
+	var chords := [Dm, Dm, Bb, A, Dm, Gm, Bb, A]
+	var tune := [
+		[[62, 1], [62, .5], [65, .5], [69, 1.5], [67, .5]],
+		[[65, 1], [64, 1], [62, 2]],
+		[[70, 1.5], [69, .5], [67, 1], [65, 1]],
+		[[64, 1], [61, 1], [57, 2]],
+		[[62, 1], [65, 1], [69, 1], [74, 1]],
+		[[72, 1.5], [70, .5], [67, 2]],
+		[[70, 1], [69, 1], [67, .5], [65, .5], [62, 1]],
+		[[61, 2], [64, 1], [57, 1]],
+	]
+	cur = _buffer(bar * 16)
+	for i in 16:
+		var c: Array = chords[i % 8]
+		var at := i * bar
+		var second := i >= 8
+		for k in 4:
+			_tuba(cur, at + k * beat, _midi(c[0] + (12 if k == 2 else 0)), 0.34 if k % 2 == 0 else 0.26, beat * 0.5)
+			_kick(cur, at + k * beat, 0.42 if k % 2 == 0 else 0.3)
+		for k in [1, 3]:
+			_tone(cur, at + k * beat, 0.35, 140.0, 80.0, 0.3, "sine", 0.002, 9.0, 0.04, true)  # floor tom
+			for n in range(1, 4):
+				_pizz(cur, at + (k + 0.5) * beat, _midi(c[n] - 12), 0.05)
+		for e in 8:
+			_shaker(cur, at + e * beat * 0.5, 0.03)
+		if second:
+			for n in range(1, 4):
+				_string_pad(cur, at, _midi(c[n] - 12), 0.05, bar + 0.4)
+	_play_bars(tune, 0.0, beat, func(t, f, d): _lead(cur, t, f * 0.5, 0.2, d))
+	_play_bars(tune, 8 * bar, beat, func(t, f, d): _lead(cur, t, f * 0.5, 0.18, d))
+	_play_bars(tune, 8 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.08, d))
+	_reverb(cur, 0.22, 0.9, 0.78)
+	return cur
+
+
+# --- 7. The Leopard Seal ------------------------------------------------------------------------
+## Stage 8's boss. Something hunting under the ice: E minor with a flat second (Phrygian) at
+## 120 BPM. A low drone, a pizzicato ostinato in eighths, ticking hats, marimba stabs, and a glass
+## lead that leans on the flat second. 16 bars, 32 s.
+
+func _boss_leopard() -> PackedFloat32Array:
+	var beat := 60.0 / 120.0
+	var bar := beat * 4.0
+	var roots := [40, 40, 41, 40, 40, 43, 41, 40]
+	var ostinato := [52, 55, 53, 55, 52, 59, 53, 55]
+	var tune := [
+		[[-1, 2], [76, 1], [77, 1]],
+		[[76, 3], [-1, 1]],
+		[[-1, 1], [79, .5], [77, .5], [76, 1], [74, 1]],
+		[[71, 3], [-1, 1]],
+		[[-1, 2], [83, 1], [84, 1]],
+		[[83, 1.5], [79, .5], [77, 2]],
+		[[76, 1], [77, 1], [79, 1], [77, 1]],
+		[[76, 4]],
+	]
+	cur = _buffer(bar * 16)
+	for i in 16:
+		var at := i * bar
+		var root: int = roots[i % 8]
+		var second := i >= 8
+		_tone(cur, at, bar + 0.6, _midi(root - 12), _midi(root - 12), 0.22, "warm", 0.3, 0.0, 0.6, true)
+		for e in 8:
+			_pizz(cur, at + e * beat * 0.5, _midi(ostinato[e] + (root - 40)), 0.09 if e % 2 == 0 else 0.06)
+			_hat(cur, at + e * beat * 0.5, 0.04 if e % 2 == 1 else 0.025)
+		_kick(cur, at, 0.35)
+		if i % 2 == 1:
+			_kick(cur, at + 2.5 * beat, 0.28)
+		if second:
+			_snare(cur, at + 3.0 * beat, 0.12)
+			_marimba(cur, at + 1.5 * beat, _midi(root + 24), 0.1)
+			_marimba(cur, at + 1.5 * beat, _midi(root + 25), 0.06)
+	_play_bars(tune, 4 * bar, beat, func(t, f, d): _glass(cur, t, f, 0.12, d))
+	_play_bars(tune, 12 * bar, beat, func(t, f, d): _glass(cur, t, f, 0.13, d))
+	_reverb(cur, 0.3, 1.0, 0.82)
+	return cur
+
+
+# --- 8. The Storm --------------------------------------------------------------------------------
+## Stage 12's boss, the finale. C minor at 150 BPM, driving: sixteenth plucks, a kick on every beat,
+## snare on two and four with fills, a reed bass in eighths, a wind of filtered noise rising over
+## each four bars, and a lead with a high double on the second pass. 24 bars, 38 s.
+
+func _boss_storm() -> PackedFloat32Array:
+	var beat := 60.0 / 150.0
+	var bar := beat * 4.0
+	var step := beat / 4.0
+	var Cm := [36, 60, 63, 67, 72]
+	var Ab := [32, 60, 63, 68, 72]
+	var Eb := [39, 58, 63, 67, 70]
+	var Bb := [34, 58, 62, 65, 70]
+	var G := [43, 59, 62, 67, 71]
+	var chords := [Cm, Ab, Eb, Bb, Cm, Ab, Bb, G]
+	var tune := [
+		[[72, 1], [75, 1], [79, 1.5], [77, .5]],
+		[[75, 1], [72, 1], [68, 2]],
+		[[70, 1], [75, 1], [79, 1], [82, 1]],
+		[[79, 2], [77, 1], [74, 1]],
+		[[72, .5], [75, .5], [79, 1], [84, 1.5], [82, .5]],
+		[[80, 1], [79, 1], [75, 2]],
+		[[77, 1], [79, 1], [80, .5], [79, .5], [77, 1]],
+		[[74, 2], [71, 1], [67, 1]],
+	]
+	var arp := [1, 2, 3, 4, 3, 2, 3, 4, 1, 2, 3, 4, 3, 4, 3, 2]
+	cur = _buffer(bar * 24)
+	for i in 24:
+		var c: Array = chords[i % 8]
+		var at := i * bar
+		var section := i / 8
+		for e in 8:
+			_voice(cur, at + e * beat * 0.5, beat * 0.4, _midi(c[0] + (12 if e % 4 == 2 else 0)), 0.22, "reed", 0.005, 4.0, 0.03)
+		for s in 16:
+			_pluck(cur, at + s * step, _midi(c[arp[s]]), 0.06 if s % 4 == 0 else 0.04, 0.25, true)
+		for k in 4:
+			_kick(cur, at + k * beat, 0.42)
+		for k in [1, 3]:
+			_snare(cur, at + k * beat, 0.2)
+		for e in 8:
+			_hat(cur, at + e * beat * 0.5, 0.05 if e % 2 == 1 else 0.03)
+		if i % 4 == 3:
+			for s in [12, 13, 14, 15]:
+				_snare(cur, at + s * step, 0.07 + 0.03 * (s - 12))
+		if i % 4 == 0:
+			_noise(cur, at, bar * 4.0, 0.06, 400.0, 3000.0, 200.0, bar * 3.0, 0.0, bar * 0.8, true)
+		if section > 0:
+			for n in range(1, 4):
+				_string_pad(cur, at, _midi(c[n] - 12), 0.04, bar + 0.3)
+	_play_bars(tune, 8 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.15, d))
+	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.13, d))
+	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f * 2.0, 0.05, d))
+	_reverb(cur, 0.25, 0.85, 0.78)
 	return cur

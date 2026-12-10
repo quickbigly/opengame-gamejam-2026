@@ -35,9 +35,16 @@ uniform float cloth_length = 0.78;
 uniform bool cells = false;
 uniform vec4 rim : source_color = vec4(0.0, 0.0, 0.0, 1.0);
 uniform vec4 rim_locked : source_color = vec4(0.0, 0.0, 0.0, 1.0);
+// Terrain on open floor tiles (INSTANCE_CUSTOM.a, Grid.TERRAIN_*): each its colour and pattern.
+uniform vec4 slick : source_color = vec4(1.0);
+uniform vec4 drift : source_color = vec4(1.0);
+uniform vec4 thin : source_color = vec4(0.5);
+uniform vec4 thin_line : source_color = vec4(0.0, 0.0, 0.0, 1.0);
+uniform vec4 fish : source_color = vec4(1.0);
 varying vec3 world;
 varying float up;
-// r: which sides get a rim (1 -x, 2 +x, 4 -z, 8 +z); g: 1 in a locked pen; b: 1 to draw grid lines.
+// r: which sides get a rim (1 -x, 2 +x, 4 -z, 8 +z); g: 1 in a locked pen; b: 1 to draw grid lines;
+// a: the tile's terrain (2 slick, 3 drift, 4 thin, 5 fish; 0 and 1 draw nothing more).
 varying flat vec4 marks;
 
 // Half a grid line's width, and a rim's width, in cells.
@@ -80,6 +87,26 @@ float line(float d, float half_width, float fw) {
 vec3 floor_marks(vec3 c) {
 	vec2 f = fract(world.xz);
 	vec2 fw = max(fwidth(world.xz), vec2(0.0001));
+	int terrain = int(marks.a + 0.5);
+	if (terrain == 2) {
+		// Slick ice: glassy, with long diagonal glints.
+		c = mix(c, slick.rgb, 0.6);
+		float s = abs(fract((world.x - world.z) * 0.9) - 0.5);
+		c = mix(c, vec3(1.0), line(s, 0.05, fw.x * 0.9 * 1.4) * 0.85);
+	} else if (terrain == 3) {
+		// A snowdrift: soft white with a dimpled surface.
+		c = mix(c, drift.rgb, 0.75);
+		vec2 g = fract(world.xz * 2.0 + vec2(0.25 * step(0.5, fract(world.z)), 0.0)) - 0.5;
+		c = mix(c, top.rgb, line(length(g), 0.1, fw.x * 2.0) * 0.7);
+	} else if (terrain == 4) {
+		// Thin ice: darker, with wandering cracks.
+		c = mix(c, thin.rgb, 0.55);
+		float k = abs(fract(world.x * 0.8 + sin(world.z * 2.3) * 0.4) - 0.5);
+		float k2 = abs(fract(world.z * 0.7 + sin(world.x * 1.9) * 0.4) - 0.5);
+		c = mix(c, thin_line.rgb, max(line(k, 0.03, fw.x * 0.8), line(k2, 0.025, fw.y * 0.7)) * 0.9);
+	} else if (terrain == 5) {
+		c = mix(c, fish.rgb, 0.18);
+	}
 	if (marks.b > 0.5) {
 		vec2 e = min(f, 1.0 - f);
 		c = mix(c, top.rgb, max(line(e.x, GRID_HALF, fw.x), line(e.y, GRID_HALF, fw.y)));

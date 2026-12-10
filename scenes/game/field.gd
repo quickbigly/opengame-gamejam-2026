@@ -51,6 +51,12 @@ const PAN_SPEED := 700.0
 ## The keyboard cursor (Settings' "Arrow keys aim") keeps this far inside the window; the view
 ## pans to follow it past that.
 const CURSOR_MARGIN := 90.0
+## Survey's path preview: how far ahead, how often it's worked out, how fine its steps.
+const SURVEY_AHEAD := 1.0
+const SURVEY_EVERY := 0.1
+const SURVEY_DT := 1.0 / 60.0
+## Fog: how far the lantern round the pointer reaches, in cells.
+const FOG_RADIUS := 8.0
 
 var board: Board
 ## The run the board belongs to, for the HUD. Null on the title screen.
@@ -60,6 +66,8 @@ var running := false
 ## Whether clicks and keys build walls.
 var input_enabled := false
 var vertical := false
+## With Diagonal Walls, 1 or 2 when the next wall runs on a diagonal (Board.wall_directions).
+var diagonal := 0
 var hover_cell := Vector2i(-1, -1)
 ## Where the last mouse event put the pointer, in viewport pixels. Read from events, not the OS
 ## cursor, so pushed events (scenes/dev/film.gd) aim exactly like a real mouse.
@@ -122,6 +130,12 @@ var key_cell := Vector2i(-1, -1)
 var _key_aiming := false
 ## What the HUD layer last drew (see _hud_key).
 var _hud_drawn := ""
+## Survey: each free creature's path over the next second, worked out every SURVEY_EVERY seconds.
+var _survey: Array[PackedVector2Array] = []
+var _survey_at := -1.0
+## Fish piles on the floe (their cells), cached per grid version.
+var _fish_cells := PackedVector2Array()
+var _fish_key := ""
 ## The camera as plain math: how the 3D board maps to the canvas, and back for picking.
 var iso: IsoProjection
 ## The 3D board (iso_board.gd): draws the floor, cells, walls and creatures under this node.
@@ -207,6 +221,8 @@ func _ease_final_zoom() -> void:
 func _process(delta: float) -> void:
 	stepped_seconds = 0.0
 	var stepped: bool = board and running and run and TestHooks.stepped
+	if board:
+		board.cursor = _pointer_cells() if input_enabled else Vector2(-1, -1)
 	if stepped:
 		# Test builds only: the page decides how far the board moves (TestHooks).
 		# Steps keep counting after the board ends, so the end-of-stage delay waits for them too.
@@ -261,7 +277,7 @@ func _process(delta: float) -> void:
 func _cells_signature() -> String:
 	if board == null:
 		return "none %s" % get_viewport_rect().size
-	return "%d %d %d %s %s %s %s" % [board.get_instance_id(), board.grid.open_count(), board.locked_count(),
+	return "%d %d %d %d %s %s %s %s" % [board.get_instance_id(), board.grid.version, board.grid.open_count(), board.locked_count(),
 		board.pens.size(), Settings.value("show_grid"), Palette.colorblind, get_viewport_rect().size]
 
 
@@ -331,6 +347,7 @@ func _on_event(event: Dictionary) -> void:
 			var step: int = LOCK_STEPS[mini(_locks_this_stage, LOCK_STEPS.size() - 1)]
 			_locks_this_stage += 1
 			Audio.play("lock", pow(2.0, step / 12.0))
+			_play_voice(event["region"])
 			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, 70.0, 0.7, Palette.c("good"))
 		"dove":
 			Audio.play("plop")
@@ -352,9 +369,101 @@ func _on_event(event: Dictionary) -> void:
 					Audio.play("blizzard")
 					_float("Blizzard!", _to_screen(event["at"]) + Vector2(0, -20), Palette.c("text"), 20)
 					_floor_ring(event["at"], 10.0, 420.0, 0.8, Palette.c("text"), 3.0)
+				"net", "ice_block", "swap", "rewind":
+					pass  # their own events (netted, ice_block, swapped, rewound) play them
 				_:
 					Audio.play("repel")
 					_floor_ring(event["at"], 10.0, 320.0, 0.6, Palette.c("text"), 4.0)
+		"half_stopped":
+			Audio.play("snap", 0.85, -4.0)
+			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 4.0, 22.0, 0.3, Palette.c("tether") if event["by"] == "tether" else Palette.c("text"))
+		"rock_hop":
+			Audio.play("voice_hopper", _rng.randf_range(0.95, 1.08))
+			_floor_ring(event["to"], 4.0, 24.0, 0.3, Palette.c("ball_mark"))
+		"seal_woke":
+			Audio.play("voice_seal")
+			_float("Seal awake!", _to_screen(event["position"]) + Vector2(0, -30), Palette.c("xp"), 16)
+			_floor_ring(event["position"], 6.0, 50.0, 0.4, Palette.c("xp"))
+		"tether_snapped":
+			Audio.play("tether_snap")
+			var snap_at := _to_screen(event["position"])
+			_float("Tether snapped!" if not event["costs_life"] else "Tether snapped: -1 mitten", snap_at + Vector2(0, -24), Palette.c("bad"), 18)
+			if event["costs_life"]:
+				_flash = maxf(_flash, 0.7)
+				_shake = SHAKE_BREAK * 0.6
+			_burst(snap_at, Palette.c("tether"), 14, 120.0)
+		"fish_caught":
+			Audio.play("fish")
+			var fish_at := _to_screen(event["at"])
+			var piles: int = event["piles"]
+			_float("Fish ×%d: +%d charge" % [piles, piles] if board.active != "" else "Fish ×%d" % piles, fish_at + Vector2(0, -20), Palette.c("fish"), 18)
+			_burst(fish_at, Palette.c("fish"), 12, 110.0)
+		"wall_cracking":
+			Audio.play("crumble", 1.35, -8.0)
+			_float("Thin ice: it will crumble", _wall_point(event["wall_id"]) + Vector2(0, -30), Palette.c("bad"), 16)
+		"wall_crumbled":
+			Audio.play("crumble")
+			var cells: PackedVector2Array = event["cells"]
+			if not cells.is_empty():
+				_shards(_cells_bounds(cells))
+		"fault_grew":
+			Audio.play("crumble", 0.7, -10.0)
+		"floe_sank":
+			Audio.play("crumble", 0.6)
+			var sunk: PackedVector2Array = event["cells"]
+			_float("The floe split!", _to_screen(_cells_bounds(sunk).get_center()), Palette.c("text"), 22)
+			_shake = SHAKE_BREAK * 0.8
+		"wind_changed":
+			Audio.play("wind")
+			_float("The wind turns", _field_rect().get_center() + Vector2(0, -60), Palette.c("text"), 18)
+		"leopard_warning":
+			Audio.play("leopard_warn")
+		"leopard_surfaced":
+			Audio.play("leopard_surface")
+			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, board.leopard_reach * iso.scale * 1.2, 0.5, Palette.c("bad"), 3.0)
+			_shake = maxf(_shake, SHAKE_BREAK * 0.5)
+		"berg_frozen":
+			Audio.play("snap", 0.7)
+		"netted":
+			Audio.play("net")
+			_floor_ring(event["position"], 30.0, 6.0, 0.35, Palette.c("net"), 3.0)
+		"ice_block":
+			Audio.play("ice_block")
+			_snaps.append({"cells": _cells_bounds(event["cells"]), "t0": _now})
+		"swap_armed":
+			Audio.play("swap", 0.8, -6.0)
+		"swapped":
+			Audio.play("swap")
+			_floor_ring(event["a"], 4.0, 30.0, 0.35, Palette.c("xp"))
+			_floor_ring(event["b"], 4.0, 30.0, 0.35, Palette.c("xp"))
+		"rewound":
+			Audio.play("rewind")
+			_float("Rewind!", _field_rect().get_center() + Vector2(0, -60), Palette.c("frozen"), 24)
+			_sweep.clear()
+			_snaps.clear()
+			_meter_key = ""
+		"bull_pushed":
+			Audio.play("bull_push", _rng.randf_range(0.95, 1.04))
+			var push_at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
+			_float("Shoved back!", push_at + Vector2(0, -20), Palette.c("xp"), 16)
+			_floor_ring(event["at"], 6.0, 60.0, 0.4, Palette.c("ball_mark"), 3.0)
+			_shake = maxf(_shake, SHAKE_BREAK * 0.3)
+		"leopard_left":
+			Audio.play("leopard_surface", 0.8, -6.0)
+			_float("The leopard seal swims off", _field_rect().get_center() + Vector2(0, -60), Palette.c("good"), 22)
+		"pools_thawed":
+			Audio.play("plop", 0.75)
+			_float("The ice thaws", _field_rect().get_center() + Vector2(0, -60), Palette.c("text"), 18)
+			for cell in event["cells"]:
+				if hash(Vector2i(cell)) % 3 == 0:
+					_ripples.append(cell)
+		"storm_warning":
+			Audio.play("storm_warn")
+			_float("Storm! Clear the edge", _field_rect().get_center() + Vector2(0, -60), Palette.c("bad"), 22)
+		"storm_sank":
+			Audio.play("storm_sink")
+			_shake = maxf(_shake, SHAKE_BREAK * 0.8)
+			_float("The edge sinks", _field_rect().get_center() + Vector2(0, -60), Palette.c("text"), 20)
 		"near_miss":
 			Audio.play("near_miss", _rng.randf_range(0.96, 1.06))
 			_float("Close!", _to_screen(event["at"]) + Vector2(0, -18), Palette.c("xp"), 17)
@@ -397,9 +506,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_H:
 			Settings.set_value("show_controls", not Settings.value("show_controls"))
 			get_viewport().set_input_as_handled()
-		elif event.keycode == KEY_Q:
+		elif event.keycode == KEY_Q or event.keycode == KEY_E:
+			# Q fires the first active, E the second (Second Pocket).
+			var slot := 0 if event.keycode == KEY_Q else 1
 			var at := Vector2(key_cell) + Vector2(0.5, 0.5) if _keys_aim() else _cells_at(_mouse())
-			if not board.use_active(at) and board.active != "":
+			if not board.use_active(at, slot, vertical) and board.slot_id(slot) != "":
 				Audio.play("blocked")
 			get_viewport().set_input_as_handled()
 
@@ -540,22 +651,44 @@ func _mouse() -> Vector2:
 	return get_global_transform_with_canvas().affine_inverse() * _pointer
 
 
+## Space: the next wall turns. With Diagonal Walls it cycles across, down, then the diagonals.
 func _turn() -> void:
-	vertical = not vertical
-	Audio.play("turn", 1.12 if vertical else 1.0)
+	if board and board.diagonal_walls:
+		var order := [[false, 0], [true, 0], [false, 1], [false, 2]]
+		var at := 0
+		for i in order.size():
+			if order[i][0] == vertical and order[i][1] == diagonal:
+				at = i
+		var next: Array = order[(at + 1) % order.size()]
+		vertical = next[0]
+		diagonal = next[1]
+	else:
+		vertical = not vertical
+		diagonal = 0
+	Audio.play("turn", 1.12 if vertical or diagonal != 0 else 1.0)
 	turned.emit()
+
+
+## The pointer (or the keyboard cursor) on the board, in cells; (-1, -1) off it.
+func _pointer_cells() -> Vector2:
+	if _keys_aim():
+		return Vector2(key_cell) + Vector2(0.5, 0.5)
+	var at := _cells_at(_mouse())
+	if board and board.grid.in_bounds(Vector2i(at.floor())):
+		return at
+	return Vector2(-1, -1)
 
 
 func _try_wall(cell: Vector2i, cross: bool) -> void:
 	var blocker := board.start_blocker(cell)
-	if board.start_wall(cell, vertical, cross):
+	if board.start_wall(cell, vertical, cross, diagonal if board.diagonal_walls else 0):
 		return
 	if board.grid.in_bounds(cell) and board.state == Board.State.PLAYING:
 		Audio.play("blocked")
 		_floor_ring(Vector2(cell) + Vector2(0.5, 0.5), 4.0, 18.0, 0.25, Palette.c("bad"))
 		# Say why, at most twice a second: a refused click otherwise does nothing a player can read.
 		var why: String = {"busy": "Wall still building", "ball": "A penguin is in the way", "wall": "A wall is in the way",
-			"pool": "Too slushy: start on solid ice"}.get(blocker, "")
+			"pool": "Too slushy: start on solid ice", "tether": "A mated pair's tether is in the way"}.get(blocker, "")
 		if why != "" and _now - _last_refusal > 0.5:
 			_last_refusal = _now
 			_float(why, _cell_center(cell) + Vector2(0, -14), Palette.c("text"), 15)
@@ -710,12 +843,22 @@ func _draw() -> void:
 		return
 	_draw_ripples()
 	_draw_holes()
+	_draw_fish()
+	_draw_fault()
+	_draw_leopard()
 	if input_enabled:
 		_draw_preview()
+		_draw_survey()
 	_draw_halves()
+	_draw_storm()
+	_draw_crumbling()
 	_draw_snaps()
 	_draw_balls()
+	_draw_tethers()
+	_draw_wind()
 	_draw_rings_and_particles()
+	if board.fog:
+		_draw_fog()
 	if run:
 		if not TestHooks.planted("no_meter") and not menu_open:
 			_draw_pen_meters()
@@ -805,9 +948,13 @@ func _draw_preview() -> void:
 		_draw_cells_rect(cell_rect, Color(color, color.a * 2.5), 2.0)
 		return
 	var cross := board.crossbeam and Input.is_key_pressed(KEY_SHIFT)
-	for direction in Board.wall_directions(vertical, cross):
+	for direction in Board.wall_directions(vertical, cross, 0 if cross or not board.diagonal_walls else diagonal):
 		var half := WallHalf.new(0, hover_cell, direction)
 		half.length = half.target_length(board.grid)
+		if half.is_diagonal():
+			for box in half.boxes().slice(1):
+				_draw_cells_rect(box, color)
+			continue
 		# Each half without its origin cell, which is painted once below.
 		var back_side: Side = {Vector2i.RIGHT: SIDE_LEFT, Vector2i.LEFT: SIDE_RIGHT, Vector2i.DOWN: SIDE_TOP, Vector2i.UP: SIDE_BOTTOM}[direction]
 		_draw_cells_rect(half.rect().grow_side(back_side, -1.0), color)
@@ -824,6 +971,8 @@ func _shows_direction() -> bool:
 ## drawn on screen.
 func _draw_direction_icon(centre: Vector2, color: Color, ci: CanvasItem = self) -> void:
 	var along := iso.axis(vertical)
+	if diagonal != 0 and board and board.diagonal_walls:
+		along = (iso.axis(false) + iso.axis(true) * (1.0 if diagonal == 1 else -1.0)).normalized()
 	var long := along * 9.0
 	var short := along.orthogonal() * 3.0
 	ci.draw_line(centre - long, centre + long, color, 3.0)
@@ -841,23 +990,24 @@ func _draw_halves() -> void:
 	_danger_count = 0
 	for half in board.halves:
 		var danger := _in_danger(half) and not TestHooks.planted("no_danger_cue")
+		var outline := half.boxes()  # one box for a straight half, each cell's for a diagonal
 		if danger:
 			_danger_count += 1
 			# A thick outline that pulses (steady under reduced motion).
 			var beat := 1.0 if _reduced() else 0.55 + 0.45 * sin(_now * 18.0)
-			_draw_cells_rect(half.rect().grow(0.25), Color(Palette.c("bad"), beat), 3.0, IsoProjection.BLOCK_HEIGHT)
-		if board.shield_hits > 0:
-			_draw_cells_rect(half.rect().grow(0.1), Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
+			for box in outline:
+				_draw_cells_rect(box.grow(0.25), Color(Palette.c("bad"), beat), 3.0, IsoProjection.BLOCK_HEIGHT)
+		if board.shield_hits > 0 or board.is_unbreakable(half.wall_id):
+			for box in outline:
+				_draw_cells_rect(box.grow(0.1), Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
 
 
 ## Whether a free ball is within DANGER_CELLS of a growing half (its edge, not its centre).
 func _in_danger(half: WallHalf) -> bool:
-	var rect := half.rect()
 	for ball in board.balls:
-		if ball.locked:
+		if ball.locked or ball.kind == Ball.Kind.EGG:
 			continue
-		var nearest := ball.position.clamp(rect.position, rect.end)
-		if ball.position.distance_to(nearest) - ball.radius < DANGER_CELLS:
+		if half.gap_to(ball.position, ball.radius) < DANGER_CELLS:
 			return true
 	return false
 
@@ -868,6 +1018,246 @@ func _draw_snaps() -> void:
 		var k: float = (_now - snap["t0"]) / SNAP_TIME
 		var color := Color(1, 1, 1, 0.85 * (1.0 - k) * (1.0 - k))
 		_draw_cells_rect((snap["cells"] as Rect2).grow(0.1 * (1.0 - k)), color, -1.0, IsoProjection.BLOCK_HEIGHT)
+
+
+# --- Phase 2 marks ------------------------------------------------------------------------------
+# Each mark has a shape as well as a colour, and holds still under reduced motion.
+
+
+## The voice of the most unusual creature in a pen that just locked (none for plain ones).
+func _play_voice(region: int) -> void:
+	var best := -1
+	for ball in board.balls:
+		if board.regions.region_at(ball.cell()) == region and ball.kind >= Ball.Kind.SKATER:
+			best = maxi(best, ball.kind)
+	if best >= 0:
+		Audio.play("voice_" + Ball.KIND_NAMES[best].to_lower(), 1.0, -4.0)
+
+
+## A small fish on each fish-pile cell still open.
+func _draw_fish() -> void:
+	var fish_key := "%d %d" % [board.grid.get_instance_id(), board.grid.version]
+	if _fish_key != fish_key:
+		_fish_key = fish_key
+		_fish_cells = board.grid.terrain_cells(Grid.TERRAIN_FISH)
+	if _fish_cells.is_empty():
+		return
+	var body := Palette.c("fish")
+	var edge := Palette.c("ink")
+	var size := clampf(iso.scale * 0.28, 2.0, 9.0)
+	for c in _fish_cells:
+		if not board.grid.is_open(Vector2i(c)):
+			continue
+		var at := _to_screen(c + Vector2(0.5, 0.5))
+		var flip := 1.0 if int(c.x + c.y) % 2 == 0 else -1.0
+		var tail := at + Vector2(-size * 1.3 * flip, 0.0)
+		draw_colored_polygon(PackedVector2Array([tail, tail + Vector2(-size * 0.7 * flip, -size * 0.6), tail + Vector2(-size * 0.7 * flip, size * 0.6)]), body)
+		draw_set_transform(at, 0.0, Vector2(1.0, 0.55))
+		draw_circle(Vector2.ZERO, size * 1.25, edge)
+		draw_circle(Vector2.ZERO, size, body)
+		draw_set_transform(Vector2.ZERO)
+		draw_circle(at + Vector2(size * 0.5 * flip, -size * 0.12), maxf(1.0, size * 0.18), edge)
+
+
+## The fault line (Cracks): the cracked part as a dark jagged line, the rest of its course faint
+## and dotted, so its way across the floe can be read before it gets there.
+func _draw_fault() -> void:
+	var fault := board.grid.fault
+	if fault.is_empty():
+		return
+	var crack := Palette.c("crack")
+	var cracked := board.grid.cracked_cells()
+	var done := cracked.size()
+	for i in fault.size() - 1:
+		var a := _to_screen(Vector2(fault[i]) + Vector2(0.5, 0.5) + Vector2(0.18, -0.12) * (1.0 if i % 2 == 0 else -1.0))
+		var b := _to_screen(Vector2(fault[i + 1]) + Vector2(0.5, 0.5) + Vector2(0.18, -0.12) * (1.0 if i % 2 == 1 else -1.0))
+		if i + 1 < done:
+			draw_line(a, b, crack, 3.0)
+		elif i % 2 == 0:
+			draw_line(a, a.lerp(b, 0.5), Color(crack, 0.35), 2.0)
+
+
+## The leopard seal: a long dark shape under the ice, and bubbles with a "!" at the hole it's
+## coming up through (still circles under reduced motion).
+func _draw_leopard() -> void:
+	if not board.leopard or board.state != Board.State.PLAYING:
+		return
+	var shade := Palette.c("leopard")
+	if board.leopard_phase == "warning":
+		var centre := Vector2(board.leopard_cell) + Vector2(0.5, 0.5)
+		var k := 1.0 - board.leopard_timer / Board.LEOPARD_WARN
+		for i in 3:
+			var t := 0.3 * i if _reduced() else fposmod(_now * 1.6 + i * 0.33, 1.0)
+			var r := 0.15 + 0.35 * t
+			var points := PackedVector2Array()
+			for j in 13:
+				points.append(_to_screen(centre + Vector2.from_angle(j * TAU / 12.0) * r))
+			_draw_strip(points, Color(Palette.c("ball_mark"), 0.9 - t * 0.6), 2.0)
+		# The danger zone, filling in as it comes up.
+		_draw_floor_ring(centre, board.leopard_reach + 0.5, Color(Palette.c("bad"), 0.35 + 0.55 * k), true)
+		var mark := _to_screen(centre) + Vector2(0, -22)
+		draw_string_outline(UiStyle.heading(), mark + Vector2(-20, 0), "!", HORIZONTAL_ALIGNMENT_CENTER, 40, 24, 5, Palette.c("ink"))
+		draw_string(UiStyle.heading(), mark + Vector2(-20, 0), "!", HORIZONTAL_ALIGNMENT_CENTER, 40, 24, Palette.c("bad"))
+		return
+	var at := board.leopard_position()
+	var heading := Vector2.from_angle(board.time * 0.7 + PI * 0.5)
+	var points := PackedVector2Array()
+	for j in 16:
+		var a := j * TAU / 16.0
+		var local := Vector2(cos(a) * 1.8, sin(a) * 0.55)
+		points.append(_to_screen(at + local.rotated(heading.angle())))
+	draw_colored_polygon(points, shade)
+	# Its front flippers, so it reads as an animal and not a puddle.
+	for side in [1.0, -1.0]:
+		var root := at + heading * 0.5
+		var tip := root + heading.rotated(side * 2.2) * 1.0
+		draw_line(_to_screen(root), _to_screen(tip), shade, maxf(2.0, iso.scale * 0.25))
+
+
+## Walls on thin ice that will crumble: an X on each cell and the seconds left.
+func _draw_crumbling() -> void:
+	for entry in board.crumbling():
+		var bad := Palette.c("bad")
+		var cells: PackedVector2Array = entry["cells"]
+		for c in cells:
+			var a := _to_screen(c + Vector2(0.2, 0.2), IsoProjection.BLOCK_HEIGHT)
+			var b := _to_screen(c + Vector2(0.8, 0.8), IsoProjection.BLOCK_HEIGHT)
+			var d := _to_screen(c + Vector2(0.8, 0.2), IsoProjection.BLOCK_HEIGHT)
+			var e := _to_screen(c + Vector2(0.2, 0.8), IsoProjection.BLOCK_HEIGHT)
+			draw_line(a, b, bad, 2.0)
+			draw_line(d, e, bad, 2.0)
+		if cells.is_empty():
+			continue
+		var left := maxf(0.0, entry["at"] - board.time)
+		var centre := _to_screen(_cells_bounds(cells).get_center(), IsoProjection.BLOCK_HEIGHT) + Vector2(-30, -10)
+		draw_string_outline(UiStyle.heading(), centre, "%.0f" % ceilf(left), HORIZONTAL_ALIGNMENT_CENTER, 60, 18, 5, Palette.c("ink"))
+		draw_string(UiStyle.heading(), centre, "%.0f" % ceilf(left), HORIZONTAL_ALIGNMENT_CENTER, 60, 18, bad)
+
+
+## Each mated pair's tether as a dashed rope (red once it's pulled tight); a sleeping seal's
+## "Zz"; a netted creature's net; Swap's two picks joined by a dashed line.
+## The Storm's warning: every cell of the ring about to sink, hatched and outlined, flashing (held
+## steady under reduced motion), so it reads without colour or motion.
+func _draw_storm() -> void:
+	if board.storm_at < 0.0 or board.state != Board.State.PLAYING:
+		return
+	var bad := Palette.c("bad")
+	var pulse := 0.6 if _reduced() else 0.35 + 0.3 * absf(sin(_now * 9.0))
+	for c in board.storm_cells:
+		var rect := Rect2(c, Vector2.ONE)
+		_draw_cells_rect(rect, Color(bad, pulse * 0.45))
+		_draw_cells_rect(rect.grow(-0.08), Color(bad, pulse + 0.2), 1.5)
+		draw_line(_to_screen(c + Vector2(0.2, 0.2)), _to_screen(c + Vector2(0.8, 0.8)), Color(Palette.c("ink"), 0.6), 1.5)
+
+
+func _draw_tethers() -> void:
+	var rope := Palette.c("tether")
+	for line in board.tethers():
+		var a: Vector2 = line[0]
+		var b: Vector2 = line[1]
+		var tight := a.distance_to(b) > Board.TETHER * 0.9
+		_draw_dashed(a, b, Palette.c("bad") if tight else rope, 2.5)
+	var heading := UiStyle.heading()
+	for ball in board.balls:
+		if ball.kind == Ball.Kind.SEAL and not ball.awake and not ball.locked:
+			var bob := 0.0 if _reduced() else sin(_now * 2.0 + ball.position.x) * 3.0
+			var at := _to_screen(ball.position) + Vector2(4, -ball.radius * iso.scale * 3.2 + bob)
+			draw_string_outline(heading, at, "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 5, Palette.c("ink"))
+			draw_string(heading, at, "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Palette.c("text"))
+		if ball.netted:
+			var r := ball.radius + 0.35
+			_draw_floor_ring(ball.position, r, Palette.c("net"), false)
+			for k in 3:
+				var off := (k - 1) * r * 0.6
+				draw_line(_to_screen(ball.position + Vector2(-r * 0.8, off)), _to_screen(ball.position + Vector2(r * 0.8, off)), Color(Palette.c("net"), 0.8), 1.5)
+				draw_line(_to_screen(ball.position + Vector2(off, -r * 0.8)), _to_screen(ball.position + Vector2(off, r * 0.8)), Color(Palette.c("net"), 0.8), 1.5)
+	var pair := board.swap_pair()
+	if pair.size() == 2:
+		for ball in pair:
+			_draw_floor_ring(ball.position, ball.radius + 0.4, Palette.c("xp"), true)
+		_draw_dashed(pair[0].position, pair[1].position, Palette.c("xp"), 2.0)
+
+
+## A dashed line on the ice from a to b (in cells).
+func _draw_dashed(a: Vector2, b: Vector2, color: Color, width: float) -> void:
+	var length := a.distance_to(b)
+	var dashes := maxi(1, int(length / 0.5))
+	for i in range(0, dashes, 2):
+		var t0 := float(i) / dashes
+		var t1 := minf(1.0, float(i + 1) / dashes)
+		draw_line(_to_screen(a.lerp(b, t0)), _to_screen(a.lerp(b, t1)), color, width)
+
+
+## Blowing snow along the wind: short streaks drifting downwind (standing still under reduced
+## motion, still pointing the way).
+func _draw_wind() -> void:
+	if not board.wind_on:
+		return
+	var way := board.wind
+	var color := Color(Palette.c("ball_mark"), 0.55)
+	var span := Vector2(board.grid.width, board.grid.height)
+	for i in 28:
+		var seed_at := Vector2(fposmod(i * 7.31, 1.0), fposmod(i * 3.77 + 0.13, 1.0))
+		var drift := Vector2.ZERO if _reduced() else way * _now * (5.0 + (i % 4))
+		var at := Vector2(fposmod(seed_at.x * span.x + drift.x, span.x), fposmod(seed_at.y * span.y + drift.y, span.y))
+		draw_line(_to_screen(at), _to_screen(at + way * 1.4), color, 1.5)
+		# An arrowhead on every fourth, so the way reads from a still frame too.
+		if i % 4 == 0:
+			var tip := _to_screen(at + way * 1.4)
+			var back := (_to_screen(at) - tip).normalized() * 6.0
+			draw_line(tip, tip + back.rotated(0.5), color, 1.5)
+			draw_line(tip, tip + back.rotated(-0.5), color, 1.5)
+
+
+## Survey: where each free creature slides in the next second, as a dotted path. The bot's
+## prediction code steps copies of them (Board.interact, then Ball.step).
+func _draw_survey() -> void:
+	if run == null or not run.has("survey") or board.state != Board.State.PLAYING:
+		return
+	if _now - _survey_at >= SURVEY_EVERY or _now < _survey_at:
+		_survey_at = _now
+		_survey.clear()
+		var clones: Array[Ball] = []
+		for ball in board.balls:
+			clones.append(ball.copy())
+		var ctx := board.context()
+		var frozen := board.freeze_left()
+		for ball in clones:
+			_survey.append(PackedVector2Array([ball.position]))
+		for step in int(SURVEY_AHEAD / SURVEY_DT):
+			if frozen > 0.0:
+				frozen -= SURVEY_DT
+			else:
+				Board.interact(clones, ctx, SURVEY_DT)
+				for ball in clones:
+					ball.step(board.grid, SURVEY_DT)
+			if step % 4 == 3:
+				for i in clones.size():
+					_survey[i].append(clones[i].position)
+	var color := Color(Palette.c("ball_mark"), 0.85)
+	for i in mini(_survey.size(), board.balls.size()):
+		if board.balls[i].locked or board.balls[i].is_still():
+			continue
+		var path := _survey[i]
+		for j in range(1, path.size()):
+			draw_circle(_to_screen(path[j]), 2.0 if j < path.size() - 1 else 3.5, Color(color, 1.0 - 0.6 * j / path.size()))
+
+
+## Fog: dark beyond FOG_RADIUS of the pointer, with a soft edge. The HUD and the meters are
+## drawn over it.
+func _draw_fog() -> void:
+	var centre := board.cursor if board.cursor.x >= 0.0 else Vector2(board.grid.width, board.grid.height) * 0.5
+	var fog := Palette.c("fog")
+	var clear := Color(fog, 0.0)
+	var far := 400.0
+	for i in 48:
+		var a0 := Vector2.from_angle(i * TAU / 48.0)
+		var a1 := Vector2.from_angle((i + 1) * TAU / 48.0)
+		var inner := [_to_screen(centre + a0 * (FOG_RADIUS - 1.5)), _to_screen(centre + a1 * (FOG_RADIUS - 1.5))]
+		var edge := [_to_screen(centre + a0 * FOG_RADIUS), _to_screen(centre + a1 * FOG_RADIUS)]
+		var outer := [_to_screen(centre + a0 * far), _to_screen(centre + a1 * far)]
+		draw_polygon(PackedVector2Array([inner[0], inner[1], edge[1], edge[0]]), PackedColorArray([clear, clear, fog, fog]))
+		draw_colored_polygon(PackedVector2Array([edge[0], edge[1], outer[1], outer[0]]), fog)
 
 
 ## Marks on the ice under the creatures. The 3D board draws each creature (its shape is its
@@ -888,6 +1278,10 @@ func _draw_balls() -> void:
 					draw_circle(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22))
 			Ball.Kind.BIG:
 				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
+			Ball.Kind.BULL:
+				# A double ring: he counts as 3 and won't share.
+				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
+				_draw_floor_ring(ball.position, ball.radius + 0.75, Color(mark, 0.95), false)
 		if frozen:
 			_draw_floor_ring(ball.position, ball.radius + 0.15, Color(Palette.c("frozen"), 0.9), false)
 
@@ -1089,11 +1483,15 @@ func _draw_xp_bar() -> void:
 func _hud_key() -> String:
 	if board == null or run == null:
 		return ""
-	return "%s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %s %d %s %s %s %s" % [get_viewport_rect().size, board.lives, run.max_lives(),
+	return "%s %s %s %s %d %s %s %s %s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %s %d %s %s %s %s %s %s" % [
+		diagonal, board.second_active, board.second_charge, board.second_cost, int(board.active_ready(1)),
+		board.wind.snapped(Vector2(0.01, 0.01)) if board.wind_on else Vector2.ZERO, run.bounty, "%s%s" % [run.bounty_paid, board.swap_armed()],
+		get_viewport_rect().size, board.lives, run.max_lives(),
 		board.shield_hits, board.close_calls, board.locked_count(), board.balls.size(), run.stage, run.score,
 		menu_open, Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
 		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage(),
-		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor")]
+		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor"),
+		_boss_line()[0], run.mutators()]
 
 
 func _draw_hud_layer() -> void:
@@ -1160,10 +1558,57 @@ func _draw_hud(ci: CanvasItem) -> void:
 		var mark: String = {"met": "Goal met  ·  ", "failed": "Goal missed  ·  "}.get(goal_state, "Goal  ·  ")
 		var goal_text: String = mark + run.goal["text"]
 		UiStyle.draw_caps(ci, Vector2(right - 420.0, 66), goal_text, goal_color, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	# Bounty: the kind of wall it names, then "paid" in words once built.
+	if run.bounty != "" and not menu_open:
+		var paid := run.bounty_paid
+		var bounty_text: String = ("Bounty paid  ·  " if paid else "Bounty ×%d  ·  " % Run.BOUNTY_TIMES) + Run.BOUNTIES[run.bounty]
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 84), bounty_text, Palette.c("good") if paid else c_dim, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	# The boss and the stage's mutators, under the bounty: what the boss is up to, in words.
+	if not menu_open:
+		var boss_line := _boss_line()
+		if boss_line[0] != "":
+			UiStyle.draw_caps(ci, Vector2(right - 420.0, 102), boss_line[0], boss_line[1], 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+		var names: Array[String] = []
+		for id in run.mutators():
+			names.append(StageTable.MUTATORS[id]["name"])
+		if not names.is_empty():
+			UiStyle.draw_caps(ci, Vector2(right - 420.0, 120), "  ·  ".join(names), Palette.c("epic"), 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	# Wind: an arrow the way it blows, as drawn, under the huddle count.
+	if board.wind_on:
+		var centre := Vector2(view.x * 0.5 + 30.0, 64.0)
+		var way := (_to_screen(Vector2(10, 10) + board.wind) - _to_screen(Vector2(10, 10))).normalized()
+		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 50.0, 70.0), "Wind", c_dim)
+		ci.draw_line(centre - way * 12.0, centre + way * 12.0, c_text, 3.0)
+		ci.draw_line(centre + way * 12.0, centre + way * 12.0 - way.rotated(0.55) * 8.0, c_text, 3.0)
+		ci.draw_line(centre + way * 12.0, centre + way * 12.0 - way.rotated(-0.55) * 8.0, c_text, 3.0)
 
 	if not menu_open:
 		_draw_controls(ci)
 		_draw_active(ci)
+
+
+## The HUD's boss line: [text, colour]; text "" when there's no boss.
+func _boss_line() -> Array:
+	match board.boss:
+		"bull":
+			return ["The Old Bull won't share his room", Palette.c("text_dim")]
+		"leopard":
+			if not board.leopard:
+				return ["The leopard seal has gone", Palette.c("good")]
+			var open := 0
+			for pair in board.grid.hole_pairs():
+				for cell: Vector2i in pair:
+					if board.grid.is_hole(cell):
+						open += 1
+			return ["Leopard seal  ·  %d holes open" % open, Palette.c("text_dim")]
+		"storm":
+			if board.storm_at >= 0.0:
+				return ["Storm  ·  the edge sinks now", Palette.c("bad")]
+			var left := board.storm_walls_left()
+			if left < 0:
+				return ["The storm has blown over", Palette.c("good")]
+			return ["Storm  ·  the edge sinks in %d wall%s" % [left, "" if left == 1 else "s"], Palette.c("text_dim")]
+	return ["", Color.WHITE]
 
 
 ## Bottom left: each control as its keys and a word, built up from the bottom. With the
@@ -1184,6 +1629,8 @@ func _draw_controls(ci: CanvasItem) -> void:
 		lines = [[["Arrows"], "aim"], [["Enter"], "build"], [["Space"], "turn"]]
 	if board.crossbeam:
 		lines.append([["Shift", "+", "Enter" if keys else "Click"], "cross"])
+	if board.diagonal_walls:
+		lines[lines.size() - (2 if board.crossbeam else 1)][1] = "turn, diagonals"
 	lines.append([["Wheel", " ", "WASD", " ", "C"], "view"])
 	lines.append([["Esc"], "pause"])
 	lines.append([["H"], "hide"])
@@ -1201,23 +1648,30 @@ func _draw_controls(ci: CanvasItem) -> void:
 		y += 28.0
 
 
-## Bottom right: the active ability, its charge as pips and its key, all green when ready.
+## Bottom right: each held active (two with Second Pocket), its charge as pips and its key (Q,
+## then E above it), all green when ready.
 func _draw_active(ci: CanvasItem) -> void:
-	if board.active == "":
-		return
 	var view := _hud_view()
-	var ready := board.active_ready()
-	var accent := Palette.c("good") if ready else Palette.c("xp")
 	var right := view.x - HUD_MARGIN
 	var bottom := view.y - HUD_MARGIN
-	var key_width := UiStyle.key_width("Q", 14)
-	UiStyle.draw_key(ci, Vector2(right - key_width, bottom - 26.0), "Q", 1.0, Palette.c("good") if ready else Color.TRANSPARENT, 14)
-	var segments := maxi(1, board.active_cost)
-	var pip := Vector2(14, 9)
-	var pips_width := segments * (pip.x + 4.0) - 4.0
-	UiStyle.draw_pips(ci, Vector2(right - key_width - 12.0 - pips_width, bottom - 17.0), board.active_charge, segments, accent, pip)
-	var active_name: String = Upgrades.find(board.active)["name"]
-	UiStyle.draw_caps(ci, Vector2(right - 300.0, bottom - 36.0), active_name, Palette.c("good") if ready else Palette.c("text_dim"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	for slot in 2:
+		var id := board.slot_id(slot)
+		if id == "":
+			continue
+		var ready := board.active_ready(slot)
+		var accent := Palette.c("good") if ready else Palette.c("xp")
+		var key := "Q" if slot == 0 else "E"
+		var key_width := UiStyle.key_width(key, 14)
+		UiStyle.draw_key(ci, Vector2(right - key_width, bottom - 26.0), key, 1.0, Palette.c("good") if ready else Color.TRANSPARENT, 14)
+		var segments := maxi(1, board.slot_cost(slot))
+		var pip := Vector2(14, 9)
+		var pips_width := segments * (pip.x + 4.0) - 4.0
+		UiStyle.draw_pips(ci, Vector2(right - key_width - 12.0 - pips_width, bottom - 17.0), board.slot_charge(slot), segments, accent, pip)
+		var active_name: String = Upgrades.find(id)["name"]
+		if id == "swap" and board.swap_armed():
+			active_name += "  ·  press again"
+		UiStyle.draw_caps(ci, Vector2(right - 300.0, bottom - 36.0), active_name, Palette.c("good") if ready else Palette.c("text_dim"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+		bottom -= 58.0
 
 
 func _draw_floaters() -> void:

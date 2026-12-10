@@ -57,6 +57,16 @@ func _initialize() -> void:
 		# Added with the feature plan, after the first 19 so those stay byte-identical.
 		"near_miss": _near_miss, "combo": _combo, "whistle": _whistle, "blizzard": _blizzard,
 		"banish": _banish, "goal": _goal, "plop": _plop,
+		# Phase 2, after the rest so they stay byte-identical: a voice for each new creature,
+		# the hazards and the new actives.
+		"voice_skater": _voice_skater, "voice_shy": _voice_shy, "voice_chick": _voice_chick,
+		"voice_pair": _voice_pair, "voice_hopper": _voice_hopper, "voice_egg": _voice_egg,
+		"voice_emperor": _voice_emperor, "voice_seal": _voice_seal, "voice_krill": _voice_krill,
+		"leopard_warn": _leopard_warn, "leopard_surface": _leopard_surface, "crumble": _crumble,
+		"fish": _fish, "tether_snap": _tether_snap, "wind": _wind, "net": _net,
+		"ice_block": _ice_block, "swap": _swap, "rewind": _rewind,
+		# Phase 3, after the rest so they stay byte-identical: the Old Bull and the Storm.
+		"voice_bull": _voice_bull, "bull_push": _bull_push, "storm_warn": _storm_warn, "storm_sink": _storm_sink,
 	}
 	_attack_floor = MIN_ATTACK
 	for sound_name in sounds:
@@ -782,6 +792,214 @@ func _plop() -> PackedFloat32Array:
 	_sweep(b, 0.0, 0.08, 900.0, 300.0, 0.5, "sine", 0.004, 30.0, 0.02, 0.6)
 	_noise(b, 0.0, 0.06, 0.3, 900.0, 500.0, 200.0, 0.004, 40.0)
 	_sweep(b, 0.12, 0.06, 500.0, 1100.0, 0.18, "sine", 0.005, 30.0, 0.02, 1.0)
+	return b
+
+
+# --- Phase 2: voices ---------------------------------------------------------------------------
+
+
+## Speed skater: a quick rising honk over the hiss of a blade.
+func _voice_skater() -> PackedFloat32Array:
+	var b := _buffer(0.45)
+	_noise(b, 0.0, 0.3, 0.3, 2400.0, 3200.0, 1200.0, 0.02, 4.0, 0.06)
+	_honk(b, 0.04, 0.18, 480.0, 640.0, 0.45)
+	return b
+
+
+## Shy penguin: a soft little coo that trails off.
+func _voice_shy() -> PackedFloat32Array:
+	var b := _buffer(0.5)
+	_sweep(b, 0.0, 0.35, _midi(74.0), _midi(69.0), 0.35, "sine", 0.04, 3.0, 0.1, 1.0, 5.0, 0.2)
+	return b
+
+
+## Curious chick: two quick peeps, the second higher.
+func _voice_chick() -> PackedFloat32Array:
+	var b := _buffer(0.3)
+	_peep(b, 0.0, 1700.0, 0.35, 0.06)
+	_peep(b, 0.1, 2100.0, 0.32, 0.07)
+	return b
+
+
+## Mated pair: two honks a third apart, together.
+func _voice_pair() -> PackedFloat32Array:
+	var b := _buffer(0.45)
+	_honk(b, 0.0, 0.25, 420.0, 380.0, 0.4)
+	_honk(b, 0.03, 0.25, 530.0, 480.0, 0.32)
+	return b
+
+
+## Rockhopper: a raspy "rawk" as it jumps.
+func _voice_hopper() -> PackedFloat32Array:
+	var b := _buffer(0.35)
+	_honk(b, 0.0, 0.16, 620.0, 470.0, 0.5)
+	_crunch(b, 0.0, 0.14, 0.4, 1500.0, 2600.0, 600.0, 0.004, 12.0)
+	_pat(b, 0.2, 0.4)
+	return b
+
+
+## Egg: a tiny tap from inside the shell, twice.
+func _voice_egg() -> PackedFloat32Array:
+	var b := _buffer(0.3)
+	for i in 2:
+		_tone(b, i * 0.11, 0.05, 1400.0, 1100.0, 0.35, "sine", 0.001, 70.0)
+		_noise(b, i * 0.11, 0.02, 0.2, 3000.0, 2000.0, 900.0, 0.001, 150.0)
+	return b
+
+
+## Emperor: a long, deep, trumpeting call with a slow wobble.
+func _voice_emperor() -> PackedFloat32Array:
+	var b := _buffer(0.9)
+	_sweep(b, 0.0, 0.7, 260.0, 300.0, 0.55, "reed", 0.05, 1.2, 0.15, 1.0, 5.5, 0.35)
+	_sweep(b, 0.0, 0.7, 520.0, 600.0, 0.12, "sine", 0.05, 1.5, 0.15, 1.0, 5.5, 0.35)
+	_reverb(b, 0.15, 0.8, 0.75, 0.4, false)
+	return b
+
+
+## Elephant seal: a low, gurgling snort.
+func _voice_seal() -> PackedFloat32Array:
+	var b := _buffer(0.7)
+	_sweep(b, 0.0, 0.55, 95.0, 70.0, 0.7, "reed", 0.03, 1.5, 0.12, 1.0, 22.0, 1.2)
+	_noise(b, 0.0, 0.5, 0.2, 600.0, 300.0, 90.0, 0.03, 2.0, 0.1)
+	return b
+
+
+## Krill: a scurry of tiny clicks.
+func _voice_krill() -> PackedFloat32Array:
+	var b := _buffer(0.35)
+	for i in 7:
+		_tone(b, i * 0.04, 0.02, 2200.0 + i * 120.0, 1800.0, 0.2, "sine", 0.001, 120.0)
+	return b
+
+
+# --- Phase 2: hazards and actives -------------------------------------------------------------
+
+
+## The leopard seal's warning: bubbles rising up a breathing hole, faster and faster.
+func _leopard_warn() -> PackedFloat32Array:
+	var b := _buffer(1.0)
+	var at := 0.0
+	for i in 8:
+		_sweep(b, at, 0.05, 350.0 + i * 40.0, 900.0 + i * 60.0, 0.3, "sine", 0.004, 30.0, 0.02, 1.0)
+		at += 0.15 - i * 0.014
+	_tone(b, 0.0, 0.9, 70.0, 75.0, 0.25, "sine", 0.2, 0.0, 0.2)
+	return b
+
+
+## The leopard seal comes up: a splash and a growl.
+func _leopard_surface() -> PackedFloat32Array:
+	var b := _buffer(0.8)
+	_noise(b, 0.0, 0.4, 0.8, 2400.0, 700.0, 200.0, 0.004, 6.0, 0.08)
+	_sweep(b, 0.05, 0.5, 120.0, 90.0, 0.5, "reed", 0.02, 2.0, 0.1, 1.0, 26.0, 1.0)
+	_saturate(b, 1.3)
+	return b
+
+
+## Thin ice gives way: a crackle, then the wall slumps into slush.
+func _crumble() -> PackedFloat32Array:
+	var b := _buffer(0.7)
+	_crunch(b, 0.0, 0.3, 0.9, 2500.0, 2000.0, 400.0, 0.003, 7.0)
+	_noise(b, 0.12, 0.45, 0.6, 900.0, 300.0, 120.0, 0.02, 5.0, 0.1)
+	_tone(b, 0.12, 0.3, 110.0, 60.0, 0.35, "sine", 0.004, 9.0)
+	return b
+
+
+## Fish caught: a wet flop and two bright notes.
+func _fish() -> PackedFloat32Array:
+	var b := _buffer(0.7)
+	_sweep(b, 0.0, 0.06, 700.0, 250.0, 0.45, "sine", 0.003, 40.0, 0.02)
+	_noise(b, 0.0, 0.08, 0.3, 1500.0, 700.0, 250.0, 0.003, 40.0)
+	_kalimba(b, 0.1, _midi(79.0), 0.3, 0.45)
+	_kalimba(b, 0.16, _midi(84.0), 0.25, 0.4)
+	return b
+
+
+## A tether snaps: a twang dropping away, and an indignant honk.
+func _tether_snap() -> PackedFloat32Array:
+	var b := _buffer(0.6)
+	_sweep(b, 0.0, 0.3, 520.0, 160.0, 0.5, "string", 0.002, 8.0, 0.05, 0.5)
+	_noise(b, 0.0, 0.02, 0.4, 3000.0, 2000.0, 800.0, 0.001, 150.0)
+	_honk(b, 0.18, 0.2, 560.0, 420.0, 0.35)
+	return b
+
+
+## The wind turns: a gust that rises and falls away.
+func _wind() -> PackedFloat32Array:
+	var b := _buffer(1.1)
+	_noise(b, 0.0, 1.0, 0.6, 250.0, 900.0, 100.0, 0.35, 0.0, 0.5)
+	_sweep(b, 0.0, 0.9, 200.0, 320.0, 0.08, "tri", 0.3, 0.0, 0.4, 1.0, 2.5, 0.5)
+	return b
+
+
+## Net: a quick throw and the net settling with a soft thump.
+func _net() -> PackedFloat32Array:
+	var b := _buffer(0.45)
+	_noise(b, 0.0, 0.15, 0.45, 800.0, 2400.0, 300.0, 0.02, 0.0, 0.04)
+	_pat(b, 0.16, 0.6)
+	_tone(b, 0.16, 0.12, 240.0, 180.0, 0.3, "sine", 0.004, 20.0)
+	return b
+
+
+## Ice Block: a heavy clunk and an icy chime.
+func _ice_block() -> PackedFloat32Array:
+	var b := _buffer(0.7)
+	_tone(b, 0.0, 0.25, 130.0, 70.0, 0.8, "sine", 0.002, 14.0)
+	_crunch(b, 0.0, 0.06, 0.6, 2500.0, 2500.0, 600.0, 0.002, 50.0)
+	_bell(b, 0.03, _midi(88.0), 0.15, 0.6)
+	return b
+
+
+## Swap: two swishes passing each other, one up and one down.
+func _swap() -> PackedFloat32Array:
+	var b := _buffer(0.45)
+	_sweep(b, 0.0, 0.25, 400.0, 900.0, 0.3, "sine", 0.02, 3.0, 0.05)
+	_sweep(b, 0.0, 0.25, 900.0, 400.0, 0.3, "sine", 0.02, 3.0, 0.05)
+	_noise(b, 0.0, 0.25, 0.2, 1200.0, 2000.0, 400.0, 0.02, 0.0, 0.06)
+	return b
+
+
+## Rewind: a whirring tape run backwards, falling then rising.
+func _rewind() -> PackedFloat32Array:
+	var b := _buffer(0.9)
+	_sweep(b, 0.0, 0.4, 900.0, 300.0, 0.35, "tri", 0.02, 0.0, 0.05, 1.0, 18.0, 0.8)
+	_sweep(b, 0.38, 0.4, 300.0, 1000.0, 0.35, "tri", 0.02, 0.0, 0.1, 1.0, 18.0, 0.8)
+	_noise(b, 0.0, 0.8, 0.12, 1500.0, 2500.0, 500.0, 0.05, 0.0, 0.1)
+	return b
+
+
+## The Old Bull: a deep, rumbling bellow that rises and sags.
+func _voice_bull() -> PackedFloat32Array:
+	var b := _buffer(1.0)
+	_sweep(b, 0.0, 0.8, 70.0, 95.0, 0.7, "reed", 0.06, 1.0, 0.2, 1.0, 18.0, 1.4)
+	_sweep(b, 0.05, 0.7, 140.0, 180.0, 0.18, "reed", 0.06, 1.2, 0.2)
+	_noise(b, 0.0, 0.8, 0.15, 500.0, 260.0, 80.0, 0.05, 1.5, 0.2)
+	return b
+
+
+## The Old Bull shoves a wall: a heavy body thump and snow scraping back.
+func _bull_push() -> PackedFloat32Array:
+	var b := _buffer(0.6)
+	_tone(b, 0.0, 0.3, 90.0, 50.0, 0.9, "sine", 0.004, 10.0)
+	_noise(b, 0.02, 0.35, 0.45, 1400.0, 500.0, 150.0, 0.01, 7.0, 0.08)
+	_sweep(b, 0.08, 0.3, 120.0, 85.0, 0.35, "reed", 0.02, 4.0, 0.06)
+	return b
+
+
+## The Storm warns: a gale rising fast, with a low drone under it.
+func _storm_warn() -> PackedFloat32Array:
+	var b := _buffer(1.5)
+	_noise(b, 0.0, 1.4, 0.7, 300.0, 2200.0, 150.0, 0.6, 0.0, 0.3)
+	_sweep(b, 0.0, 1.4, 55.0, 75.0, 0.4, "tri", 0.4, 0.0, 0.3, 1.0, 3.0, 0.4)
+	_sweep(b, 0.3, 1.1, 300.0, 520.0, 0.08, "sine", 0.3, 0.0, 0.3, 1.0, 6.0, 0.6)
+	return b
+
+
+## The Storm takes the edge: ice breaking off and a heavy splash.
+func _storm_sink() -> PackedFloat32Array:
+	var b := _buffer(1.1)
+	_crunch(b, 0.0, 0.35, 0.9, 2200.0, 1800.0, 300.0, 0.004, 6.0)
+	_tone(b, 0.05, 0.4, 80.0, 40.0, 0.7, "sine", 0.004, 6.0)
+	_noise(b, 0.2, 0.8, 0.6, 1800.0, 500.0, 150.0, 0.01, 4.0, 0.2)
 	return b
 
 

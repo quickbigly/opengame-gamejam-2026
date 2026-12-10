@@ -50,12 +50,20 @@ static func of_kind(ball_kind: Ball.Kind, phase := 0.0) -> Creature:
 	match ball_kind:
 		Ball.Kind.BIG:
 			creature._build_walrus()
+		Ball.Kind.BULL:
+			creature._build_walrus(true)
 		Ball.Kind.SPLITTER:
 			creature._build_snowball()
 		Ball.Kind.DRIFTER:
 			creature._build_tuber()
+		Ball.Kind.EGG:
+			creature._build_egg()
+		Ball.Kind.SEAL:
+			creature._build_seal()
+		Ball.Kind.KRILL:
+			creature._build_krill()
 		_:
-			creature._build_bird(ball_kind == Ball.Kind.SWIFT)
+			creature._build_bird(ball_kind)
 	return creature
 
 
@@ -90,9 +98,17 @@ func animate(now: float, dt: float, speed: float, still: bool) -> void:
 	var t := now + _phase
 	var pace := ball.pace if ball else 1.0
 	match kind:
-		Ball.Kind.BIG:
-			# The galumph fades out as it slows to rest; resting, it lies nose down.
-			var w := t * 5.0
+		Ball.Kind.EGG:
+			pass  # an egg never moves
+		Ball.Kind.KRILL:
+			# A quick shrimp flick: the tail curls and the body bobs.
+			_body.rotation = Vector3.ZERO if still else Vector3(0.0, sin(t * 14.0) * 0.25, 0.0)
+			_body.position.y = 0.0 if still else absf(sin(t * 9.0)) * 0.12
+		Ball.Kind.BIG, Ball.Kind.SEAL, Ball.Kind.BULL:
+			# The galumph fades out as it slows to rest; resting, it lies nose down. An elephant seal
+			# asleep (pace 0) lies flat; charging, it humps along fast.
+			var w := t * (7.0 if kind == Ball.Kind.SEAL else 5.0)
+			pace = minf(pace, 1.0)
 			var move := 0.0 if still else pace
 			var slump := (1.0 - pace) * -0.16
 			_body.rotation = Vector3(0.0, 0.0, sin(w) * 0.07 * move + slump)
@@ -110,12 +126,12 @@ func animate(now: float, dt: float, speed: float, still: bool) -> void:
 			_body.position.y = 0.0 if still else sin(t * 4.0) * 0.06
 			_body.rotation = Vector3.ZERO if still else Vector3(sin(t * 2.0) * 0.08, 0.0, cos(t * 2.0) * 0.08)
 		_:
-			var swift := kind == Ball.Kind.SWIFT
+			var swift := kind == Ball.Kind.SWIFT or kind == Ball.Kind.CHICK
 			var w := t * (17.0 if swift else 12.0)
 			var flap := 0.0 if still else (absf(sin(w * 1.5)) * 0.7 if swift else sin(w) * 0.12)
 			# Waddle: rock side to side, leaning into the slide, stepping with each rock. A penguin
 			# leans further forward the faster it's sliding (pace 0.9 to 1.1).
-			var lean := -0.14 if swift else -0.08 - maxf(0.0, pace - Ball.SLIDE_MIN) * 1.0
+			var lean := -0.14 if swift else -0.08 - clampf(pace - Ball.SLIDE_MIN, 0.0, 0.4) * 1.0
 			_body.rotation = Vector3(0.0 if still else sin(w) * 0.13, 0.0, lean)
 			_body.position.y = 0.0
 			var hop := ball.hop_progress() if ball else -1.0
@@ -141,16 +157,27 @@ func animate(now: float, dt: float, speed: float, still: bool) -> void:
 const SNOW_RADIUS := 1.15
 
 
-## A penguin, or a puffin when `puffin`: body and head rock together; flippers and feet move.
-func _build_bird(puffin: bool) -> void:
-	var key := "puffin" if puffin else "penguin"
+## A penguin, a puffin, a chick or one of the penguin kinds with its own mark: body and head
+## rock together; flippers and feet move.
+func _build_bird(bird_kind: Ball.Kind) -> void:
+	var puffin := bird_kind == Ball.Kind.SWIFT
+	var chick := bird_kind == Ball.Kind.CHICK
 	_body = _node(self)
-	_add_mesh(_body, _cached(key, func() -> ArrayMesh: return _bird_mesh(puffin)))
+	_add_mesh(_body, _cached("bird %d" % bird_kind, func() -> ArrayMesh: return _bird_mesh(bird_kind)))
 	var shoulder := Vector3(-0.05, 2.05, 0.86) if puffin else Vector3(-0.05, 2.2, 0.9)
-	_add_flippers(_body, shoulder, puffin)
-	var foot_mesh := _cached("bird_foot %s" % puffin, func() -> ArrayMesh:
-		var color := Color("#f07a2a") if puffin else ORANGE
-		return Builder.new().ellipsoid(Vector3(0.18, 0.08, 0.0), Vector3(0.42, 0.09, 0.24), color).mesh())
+	if chick:
+		shoulder = Vector3(-0.05, 1.6, 0.92)
+	_add_flippers(_body, shoulder, puffin or chick)
+	var foot_mesh := _cached("bird_foot %d" % bird_kind, func() -> ArrayMesh:
+		var color := ORANGE
+		match bird_kind:
+			Ball.Kind.SWIFT: color = Color("#f07a2a")
+			Ball.Kind.CHICK: color = Color("#5b636c")
+			Ball.Kind.HOPPER: color = Color("#f0a0b0")
+		var b := Builder.new().ellipsoid(Vector3(0.18, 0.08, 0.0), Vector3(0.42, 0.09, 0.24), color)
+		if bird_kind == Ball.Kind.SKATER:
+			b.box(Vector3(0.2, 0.02, 0.0), Vector3(1.25, 0.06, 0.07), Color("#c8d6e2"))  # a long blade
+		return b.mesh())
 	for side in [1.0, -1.0]:
 		var foot := _node(self, Vector3(0.22, 0.0, 0.36 * side))
 		_add_mesh(foot, foot_mesh)
@@ -167,9 +194,9 @@ func _add_flippers(parent: Node3D, shoulder: Vector3, puffin: bool) -> void:
 		_flippers.append(flipper)
 
 
-func _build_walrus() -> void:
+func _build_walrus(bull := false) -> void:
 	_body = _node(self)
-	_add_mesh(_body, _cached("walrus", _walrus_mesh))
+	_add_mesh(_body, _cached("bull", _bull_mesh) if bull else _cached("walrus", _walrus_mesh))
 	var flipper_mesh := _cached("walrus_flipper", func() -> ArrayMesh:
 		return Builder.new().ellipsoid(Vector3(0.1, 0.0, 0.22), Vector3(0.42, 0.09, 0.3), Color("#6b4532")).mesh())
 	for side in [1.0, -1.0]:
@@ -193,11 +220,53 @@ func _build_tuber() -> void:
 		return Builder.new().striped_torus(Vector3(0.0, 0.42, 0.0), 1.05, 0.4, [Color("#e5484d"), Color("#ffffff")], 10).mesh()))
 	_body = _node(self, Vector3.ZERO)
 	_body.scale = Vector3.ONE * 0.72
-	_add_mesh(_body, _cached("penguin", func() -> ArrayMesh: return _bird_mesh(false)))
+	_add_mesh(_body, _cached("bird %d" % Ball.Kind.BASIC, func() -> ArrayMesh: return _bird_mesh(Ball.Kind.BASIC)))
 	# Flippers spread out over the tube.
 	_add_flippers(_body, Vector3(-0.05, 2.2, 0.9), false)
 	_flippers[0].rotation.x = -0.95
 	_flippers[1].rotation.x = 0.95
+
+
+## An egg in a ring of packed snow; it never moves.
+func _build_egg() -> void:
+	_add_mesh(self, _cached("egg", func() -> ArrayMesh:
+		var b := Builder.new()
+		b.striped_torus(Vector3(0.0, 0.22, 0.0), 0.95, 0.3, [Color("#e6eef5"), Color("#c9d8e6")], 8)
+		b.ellipsoid(Vector3(0.0, 1.0, 0.0), Vector3(0.72, 0.98, 0.72), func(d: Vector3) -> Color:
+			# Speckles, so it reads as an egg and not a snowball.
+			return Color("#c9b991") if sin(d.x * 23.0) * sin(d.z * 19.0) * sin(d.y * 17.0) > 0.55 else Color("#f4ecd8"))
+		return b.mesh()))
+
+
+## An elephant seal: long and low, with its drooping nose. It lies flat asleep.
+func _build_seal() -> void:
+	_body = _node(self)
+	_add_mesh(_body, _cached("seal", _seal_mesh))
+	var flipper_mesh := _cached("seal_flipper", func() -> ArrayMesh:
+		return Builder.new().ellipsoid(Vector3(0.1, 0.0, 0.2), Vector3(0.38, 0.08, 0.26), Color("#5d666e")).mesh())
+	for side in [1.0, -1.0]:
+		var flipper := _node(_body, Vector3(0.45, 0.1, 0.62 * side))
+		flipper.scale.z = side
+		_add_mesh(flipper, flipper_mesh)
+		_flippers.append(flipper)
+
+
+## A krill: a curled pink shrimp, eyes forward, feelers out.
+func _build_krill() -> void:
+	_body = _node(self)
+	_add_mesh(_body, _cached("krill", func() -> ArrayMesh:
+		var b := Builder.new()
+		var pink := Color("#ff8a9a")
+		var dark := Color("#d9586d")
+		for i in 4:
+			var x := 0.7 - i * 0.48
+			var y := 0.75 + (0.0 if i < 2 else (i - 1) * -0.12)
+			b.ellipsoid(Vector3(x, y, 0.0), Vector3(0.36 - i * 0.04, 0.42 - i * 0.05, 0.4 - i * 0.05), pink if i % 2 == 0 else dark)
+		b.cone(Vector3(-1.0, 0.55, 0.0), Vector3(-1.55, 0.3, 0.0), 0.25, 0.3, dark)
+		for side in [1.0, -1.0]:
+			b.ellipsoid(Vector3(0.98, 0.95, 0.2 * side), Vector3.ONE * 0.1, EYE)
+			b.cone(Vector3(0.95, 0.9, 0.12 * side), Vector3(2.0, 1.6, 0.45 * side), 0.04, 0.04, dark, 6)
+		return b.mesh()))
 
 
 func _node(parent: Node3D, at := Vector3.ZERO) -> Node3D:
@@ -231,9 +300,23 @@ static func _material(tint: Color) -> ShaderMaterial:
 # --- Meshes -----------------------------------------------------------------------------------
 
 ## Body and head of a penguin (navy back, white belly, white eye patches) or a puffin (white
-## face disc, big striped beak).
-static func _bird_mesh(puffin: bool) -> ArrayMesh:
+## face disc, big striped beak), or a grey chick; the other penguin kinds add their mark: a
+## skater's scarf, a shy one's bobble hat, a mate's bow, a rockhopper's crest, an emperor's crown.
+static func _bird_mesh(bird_kind: Ball.Kind) -> ArrayMesh:
+	var puffin := bird_kind == Ball.Kind.SWIFT
 	var b := Builder.new()
+	if bird_kind == Ball.Kind.CHICK:
+		# Round and fluffy, grey, with a black cap and a white face.
+		b.ellipsoid(Vector3(0.0, 1.1, 0.0), Vector3(1.0, 1.08, 0.98), func(d: Vector3) -> Color:
+			return Color("#b8c0c8") if d.x > 0.3 else Color("#a3acb6"))
+		var chick_head := Vector3(0.12, 2.35, 0.0)
+		b.ellipsoid(chick_head, Vector3.ONE * 0.74, func(d: Vector3) -> Color:
+			return WHITE if d.x > 0.1 and d.y < 0.35 else DARK)
+		for side in [1.0, -1.0]:
+			b.ellipsoid(chick_head + Vector3(0.62, 0.12, 0.42 * side).normalized() * 0.72, Vector3.ONE * 0.11, EYE)
+		var chick_beak := chick_head + Vector3(0.66, -0.1, 0.0)
+		b.cone(chick_beak, chick_beak + Vector3(0.36, -0.06, 0.0), 0.11, 0.1, DARK)
+		return b.mesh()
 	var body_centre := Vector3(0.0, 1.3, 0.0) if puffin else Vector3(0.0, 1.4, 0.0)
 	var body_radii := Vector3(0.9, 1.22, 0.86) if puffin else Vector3(0.95, 1.36, 0.92)
 	b.ellipsoid(body_centre, body_radii, func(d: Vector3) -> Color:
@@ -251,17 +334,54 @@ static func _bird_mesh(puffin: bool) -> ArrayMesh:
 		var base := head + Vector3(r * 0.86, -0.08, 0.0)
 		b.ellipsoid(base, Vector3(0.1, 0.3, 0.15), Color("#f5b324"))
 		b.cone(base + Vector3(0.04, 0.0, 0.0), base + Vector3(0.62, -0.12, 0.0), 0.32, 0.13, Color("#e8562a"))
-	else:
-		var head := Vector3(0.18, 2.95, 0.0)
-		var r := 0.78
-		b.ellipsoid(head, Vector3.ONE * r, func(d: Vector3) -> Color:
-			return WHITE if d.x > 0.22 and absf(d.z) > 0.22 and d.y > -0.4 and d.y < 0.5 else NAVY)
-		for side in [1.0, -1.0]:
-			b.ellipsoid(head + Vector3(0.66, 0.16, 0.5 * side).normalized() * r * 0.97, Vector3.ONE * 0.13, EYE)
+		return b.mesh()
+	var hopper := bird_kind == Ball.Kind.HOPPER
+	var head := Vector3(0.18, 2.95, 0.0)
+	var r := 0.78
+	b.ellipsoid(head, Vector3.ONE * r, func(d: Vector3) -> Color:
+		return WHITE if not hopper and d.x > 0.22 and absf(d.z) > 0.22 and d.y > -0.4 and d.y < 0.5 else NAVY)
+	for side in [1.0, -1.0]:
+		b.ellipsoid(head + Vector3(0.66, 0.16, 0.5 * side).normalized() * r * 0.97, Vector3.ONE * 0.13, Color("#e5484d") if hopper else EYE)
+		if bird_kind == Ball.Kind.EMPEROR:
+			# Big orange ear patches.
+			b.ellipsoid(Vector3(0.12, 2.42, 0.62 * side), Vector3(0.38, 0.26, 0.16), ORANGE)
+		elif not hopper:
 			# Yellow neck patches.
 			b.ellipsoid(Vector3(0.22, 2.32, 0.6 * side), Vector3(0.24, 0.16, 0.14), YELLOW)
-		var base := head + Vector3(r * 0.85, -0.12, 0.0)
-		b.cone(base, base + Vector3(0.58, -0.1, 0.0), 0.17, 0.15, ORANGE)
+	var base := head + Vector3(r * 0.85, -0.12, 0.0)
+	b.cone(base, base + Vector3(0.58, -0.1, 0.0), 0.17, 0.15, Color("#e8562a") if hopper else ORANGE)
+	var top := head + Vector3(0.0, r, 0.0)
+	match bird_kind:
+		Ball.Kind.SKATER:
+			# A red scarf, its tail flying back.
+			b.striped_torus(Vector3(0.05, 2.25, 0.0), 0.72, 0.16, [Color("#e5484d"), Color("#b8343a")], 8)
+			b.ellipsoid(Vector3(-0.85, 2.0, 0.3), Vector3(0.45, 0.12, 0.16), Color("#e5484d"), Basis(Vector3.FORWARD, 0.5))
+		Ball.Kind.SHY:
+			# A knitted bobble hat pulled low.
+			b.cone(top + Vector3(-0.05, -0.25, 0.0), top + Vector3(-0.2, 0.75, 0.0), 0.62, 0.62, Color("#3fa7a0"), 16)
+			b.striped_torus(top + Vector3(-0.05, -0.22, 0.0), 0.6, 0.12, [Color("#2c7f79")], 1, 12)
+			b.ellipsoid(top + Vector3(-0.2, 0.82, 0.0), Vector3.ONE * 0.2, WHITE)
+		Ball.Kind.PAIR:
+			# A pink bow on top: two loops and a knot.
+			for side in [1.0, -1.0]:
+				b.cone(top + Vector3(0.0, 0.05, 0.0), top + Vector3(0.0, 0.2, 0.55 * side), 0.22, 0.12, Color("#e5487f"))
+			b.ellipsoid(top + Vector3(0.0, 0.06, 0.0), Vector3.ONE * 0.14, Color("#c2306a"))
+		Ball.Kind.HOPPER:
+			# A spiky yellow crest over each eye and up the crown.
+			for side in [1.0, -1.0]:
+				for k in 3:
+					var from := head + Vector3(0.45 - k * 0.12, 0.38 + k * 0.05, 0.42 * side)
+					b.cone(from, from + Vector3(-0.55, 0.45 + k * 0.1, 0.32 * side), 0.07, 0.07, YELLOW, 6)
+			for k in 3:
+				var from := top + Vector3(0.1 - k * 0.22, -0.05, 0.0)
+				b.cone(from, from + Vector3(-0.3, 0.45, 0.0), 0.08, 0.08, NAVY, 6)
+		Ball.Kind.EMPEROR:
+			# A little gold crown.
+			b.striped_torus(top + Vector3(0.0, -0.02, 0.0), 0.36, 0.07, [Color("#ffd25a")], 1, 8)
+			for k in 5:
+				var a := TAU * k / 5.0
+				var at := top + Vector3(cos(a) * 0.36, 0.0, sin(a) * 0.36)
+				b.cone(at, at + Vector3(0.0, 0.38, 0.0), 0.08, 0.08, Color("#ffd25a"), 6)
 	return b.mesh()
 
 
@@ -280,6 +400,47 @@ static func _walrus_mesh() -> ArrayMesh:
 		b.cone(head + Vector3(0.5, -0.32, 0.17 * side), head + Vector3(0.62, -0.95, 0.2 * side), 0.075, 0.075, Color("#fffaf0"))
 		b.ellipsoid(head + Vector3(0.34, 0.22, 0.32 * side), Vector3.ONE * 0.08, EYE)
 	b.ellipsoid(head + Vector3(0.68, -0.02, 0.0), Vector3(0.1, 0.07, 0.12), Color("#3f281f"))
+	return b.mesh()
+
+
+## The Old Bull: a greyer, scarred walrus with tusks down to the ice and a ridge of grey whiskers.
+static func _bull_mesh() -> ArrayMesh:
+	var b := Builder.new()
+	var hide := Color("#6e5546")
+	b.ellipsoid(Vector3(-0.15, 0.62, 0.0), Vector3(1.25, 0.78, 0.98), func(d: Vector3) -> Color:
+		return Color("#8a7363") if d.y < -0.35 else hide)
+	# Lumpy old hide along his back.
+	for i in 3:
+		b.ellipsoid(Vector3(-0.7 + i * 0.45, 1.25, 0.0), Vector3(0.3, 0.14, 0.5), Color("#5e4639"))
+	for side in [1.0, -1.0]:
+		b.ellipsoid(Vector3(-1.2, 0.1, 0.3 * side), Vector3(0.42, 0.08, 0.26), Color("#4f3a2e"), Basis(Vector3.UP, 0.35 * side))
+	var head := Vector3(0.75, 1.12, 0.0)
+	b.ellipsoid(head, Vector3(0.62, 0.6, 0.64), Color("#7d6252"))
+	for side in [1.0, -1.0]:
+		b.ellipsoid(head + Vector3(0.44, -0.18, 0.2 * side), Vector3(0.27, 0.25, 0.27), Color("#b9a191"))
+		# Long tusks, down to the ice.
+		b.cone(head + Vector3(0.5, -0.32, 0.17 * side), head + Vector3(0.72, -1.12, 0.22 * side), 0.09, 0.09, Color("#fff4dc"))
+		b.ellipsoid(head + Vector3(0.34, 0.22, 0.32 * side), Vector3.ONE * 0.08, EYE)
+	# A scar across his brow.
+	b.box(head + Vector3(0.38, 0.38, 0.12), Vector3(0.06, 0.05, 0.42), Color("#d9b8a2"), Basis(Vector3.RIGHT, 0.5))
+	b.ellipsoid(head + Vector3(0.68, -0.02, 0.0), Vector3(0.1, 0.07, 0.12), Color("#2e1d16"))
+	return b.mesh()
+
+
+static func _seal_mesh() -> ArrayMesh:
+	var b := Builder.new()
+	var grey := Color("#7d8791")
+	b.ellipsoid(Vector3(-0.35, 0.6, 0.0), Vector3(1.55, 0.62, 0.92), func(d: Vector3) -> Color:
+		return Color("#a5adb5") if d.y < -0.35 else grey)
+	for side in [1.0, -1.0]:
+		b.ellipsoid(Vector3(-1.75, 0.1, 0.3 * side), Vector3(0.42, 0.08, 0.26), Color("#5d666e"), Basis(Vector3.UP, 0.35 * side))
+	var head := Vector3(1.05, 0.95, 0.0)
+	b.ellipsoid(head, Vector3(0.58, 0.52, 0.54), Color("#8a949d"))
+	# The drooping trunk of a nose.
+	b.ellipsoid(head + Vector3(0.5, -0.12, 0.0), Vector3(0.34, 0.26, 0.24), Color("#6a737c"))
+	b.ellipsoid(head + Vector3(0.72, -0.38, 0.0), Vector3(0.18, 0.24, 0.2), Color("#6a737c"))
+	for side in [1.0, -1.0]:
+		b.ellipsoid(head + Vector3(0.3, 0.24, 0.3 * side), Vector3.ONE * 0.08, EYE)
 	return b.mesh()
 
 

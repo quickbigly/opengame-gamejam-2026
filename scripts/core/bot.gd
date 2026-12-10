@@ -9,8 +9,15 @@ extends RefCounted
 ## The "random" tier clicks anywhere, as a check that mashing doesn't win.
 ##
 ## Call begin() with each stage's board, then update() after every Board.step().
-## With Crossbeam it weighs + walls too. It fires Freeze or Repel before a long wall, or when it
-## has had no safe wall for a while.
+## With Crossbeam it weighs + walls too, and with Diagonal Walls diagonal ones. It fires a wall
+## active (Fish Bucket, Foghorn, Whistle, Blizzard, Net) before a long wall, or any active when it
+## has had no safe wall for a while (Ice Block then sets part of the best wall's cells); Rewind it
+## keeps for straight after a lost mitten.
+## It steers its predicted creatures with Board.interact, as the board does, holding the pointer
+## and the crews' tips where they are; it keeps the pointer (Board.cursor) on the wall it means to
+## click. It skips walls that would split a mated pair or crumble on thin ice, walls the leopard
+## seal is about to surface beside and walls still digging in the Storm's ring when it sinks; it
+## knows the Old Bull won't share, so a space with him in it gets his room only.
 
 ## Board steps per prediction sample, and the sample spacing in seconds.
 const SAMPLE_STEPS := 4
@@ -67,6 +74,8 @@ const TIERS := {
 class Segment extends RefCounted:
 	var vertical: bool
 	var cross := false
+	## 1 or 2 for a diagonal run (Board.wall_directions), else 0.
+	var diagonal := 0
 	## Grid indices: a run's from top or left; a cross's two runs, its centre once.
 	var cells := PackedInt32Array()
 	## A cross's centre cell, and its arms' lengths (up, down, left, right) to where they set.
@@ -100,6 +109,7 @@ var gambles := 0
 var _next_look := 0.0
 var _stuck_since := -1.0
 var _plan := {}
+var _lives_seen := 0
 
 # Layout cache, rebuilt when the grid changes.
 var _layout_version := -1
@@ -113,6 +123,7 @@ var _pred_time := 0.0
 var _pred_version := -1
 var _clones: Array[Ball] = []
 var _clone_freeze := 0.0
+var _clone_context := {}
 ## Per ball, the last prediction sample this player can foresee.
 var _foreseen := PackedInt32Array()
 
@@ -130,6 +141,7 @@ func begin(new_board: Board) -> void:
 	_stuck_since = -1.0
 	_layout_version = -1
 	_pred_version = -1
+	_lives_seen = board.lives
 	_next_look = _range(tier["decide"])
 
 
@@ -137,13 +149,19 @@ func update() -> void:
 	if board == null or board.state != Board.State.PLAYING:
 		return
 	var now := board.time
+	if board.lives < _lives_seen and tier_name != "random":
+		for slot in 2:
+			if board.slot_id(slot) == "rewind" and board.active_ready(slot):
+				_use_active(Vector2i.ZERO, slot)
+				break
+	_lives_seen = board.lives
 	if not _plan.is_empty():
 		if now >= _plan["at"]:
 			if advise_only:
-				_advise({"kind": "wall", "cell": _plan["cell"], "vertical": _plan["vertical"], "cross": _plan["cross"]})
+				_advise({"kind": "wall", "cell": _plan["cell"], "vertical": _plan["vertical"], "cross": _plan["cross"], "diagonal": _plan["diagonal"]})
 				clicks += 1
 				_next_look = now + _range(tier["decide"])
-			elif board.start_wall(_plan["cell"], _plan["vertical"], _plan["cross"]):
+			elif board.start_wall(_plan["cell"], _plan["vertical"], _plan["cross"], _plan["diagonal"]):
 				clicks += 1
 				_next_look = now + _range(tier["decide"])
 			else:
@@ -171,31 +189,78 @@ func _advise(entry: Dictionary) -> void:
 		advice.pop_front()
 
 
-## Fires the active at a cell, or advises it. The Whistle calls penguins toward the pointer, so
-## it aims at the far side of the floe instead of at the wall it clears the way for.
-func _use_active(cell: Vector2i) -> void:
+## Fires the active in `slot` at a cell, or advises it. The Whistle calls penguins toward the
+## pointer, so it aims at the far side of the floe instead of at the wall it clears the way for;
+## the Net and Swap aim at the creature nearest the wall (Swap presses twice); Ice Block lies along
+## `segment`.
+func _use_active(cell: Vector2i, slot := 0, segment: Segment = null) -> void:
 	var at := Vector2(cell) + Vector2(0.5, 0.5)
-	if board.active == "whistle":
-		at = Vector2(board.grid.width, board.grid.height) - at
+	var id := board.slot_id(slot)
+	match id:
+		"whistle":
+			at = Vector2(board.grid.width, board.grid.height) - at
+		"net", "swap":
+			var nearest := INF
+			var target := at
+			for ball in board.balls:
+				if not ball.locked and ball.kind != Ball.Kind.EGG and ball.position.distance_to(at) < nearest:
+					nearest = ball.position.distance_to(at)
+					target = ball.position
+			at = target
 	if advise_only:
 		if board.time - _active_advised_at < 1.0:
 			return  # still waiting for the last one to be fired
 		_active_advised_at = board.time
-		_advise({"kind": "active", "at": at})
+		_advise({"kind": "active", "at": at, "slot": slot})
 	else:
-		board.use_active(at)
+		var vertical := segment.vertical if segment else false
+		board.use_active(at, slot, vertical)
+		if id == "swap" and board.swap_armed():
+			board.use_active(at, slot, vertical)
 	actives_used += 1
 	_pred_version = -1
+
+
+## A held active that helps a wall about to start: one that slows, stops, turns away or races the
+## creatures. -1 if none is ready.
+func _wall_active() -> int:
+	for slot in 2:
+		if board.slot_id(slot) in ["freeze", "repel", "whistle", "blizzard", "net"] and board.active_ready(slot):
+			return slot
+	return -1
+
+
+## A ready Ice Block slot to lay along this straight run, or -1. It fills the whole run when it's
+## short enough, else its middle, which leaves two shorter runs to dig.
+func _block_slot(segment: Segment) -> int:
+	if segment.cross or segment.diagonal != 0:
+		return -1
+	for slot in 2:
+		if board.slot_id(slot) == "ice_block" and board.active_ready(slot):
+			var middle := _origin_cell(segment, segment.cells.size() / 2)
+			if board.ice_block_cells(middle, segment.vertical).size() >= mini(segment.cells.size(), Board.ICE_BLOCK_LENGTH):
+				return slot
+	return -1
+
+
+## Any held active worth trying when no wall is safe (not Rewind). -1 if none is ready.
+func _stuck_active() -> int:
+	for slot in 2:
+		if board.slot_id(slot) not in ["", "rewind"] and board.active_ready(slot):
+			return slot
+	return -1
 
 
 func _range(bounds: Array) -> float:
 	return rng.randf_range(bounds[0], bounds[1])
 
 
-func _schedule(cell: Vector2i, vertical: bool, cross := false) -> void:
+func _schedule(cell: Vector2i, vertical: bool, cross := false, diagonal := 0) -> void:
 	if rng.randf() < tier["misclick"]:
 		cell += [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN][rng.randi() % 4]
-	_plan = {"at": board.time + _range(tier["delay"]), "cell": cell, "vertical": vertical, "cross": cross}
+	_plan = {"at": board.time + _range(tier["delay"]), "cell": cell, "vertical": vertical, "cross": cross, "diagonal": diagonal}
+	if not advise_only:
+		board.cursor = Vector2(cell) + Vector2(0.5, 0.5)  # the pointer sits where it's about to click
 
 
 func _click_randomly() -> void:
@@ -208,6 +273,7 @@ func _click_randomly() -> void:
 
 func _look() -> void:
 	_refresh_layout()
+	_refresh_storm()
 	if _segments.is_empty():
 		return
 	var horizon: float = tier["horizon"]
@@ -221,7 +287,7 @@ func _look() -> void:
 	# Past 15 s without a way through, even a newcomer tries the other button.
 	var straight_only: bool = clicks < tier.get("fixed_walls", 0) and board.time < 15.0
 	for segment in _segments:
-		if straight_only and (segment.vertical or segment.cross):
+		if straight_only and (segment.vertical or segment.cross or segment.diagonal != 0):
 			continue
 		var timing := _completion_time(segment, _origins(segment)[0])
 		var value := _value(segment, mini(lead + ceili(timing / SAMPLE_DT), _pred.size() - 1))
@@ -242,9 +308,16 @@ func _look() -> void:
 			var cell := _origin_cell(segment, origin)
 			if board.can_start_wall(cell) and _safe(segment, origin, lead, horizon_samples):
 				_stuck_since = -1.0
-				if board.active_ready() and _completion_time(segment, origin) > ACTIVE_WALL_TIME:
-					_use_active(cell)
-				_schedule(cell, segment.vertical, segment.cross)
+				var block := _block_slot(segment)
+				if block >= 0:
+					# Set what an Ice Block can at once, then look again at what's left.
+					_use_active(_origin_cell(segment, segment.cells.size() / 2), block, segment)
+					_next_look = board.time
+					return
+				var slot := _wall_active()
+				if slot >= 0 and _completion_time(segment, origin) > ACTIVE_WALL_TIME:
+					_use_active(cell, slot, segment)
+				_schedule(cell, segment.vertical, segment.cross, segment.diagonal)
 				return
 
 	# Nothing safe right now.
@@ -253,14 +326,15 @@ func _look() -> void:
 	var stuck := board.time - _stuck_since
 	var best: Segment = ranked[0][1]
 	var best_cell := _origin_cell(best, _origins(best)[0])
-	if stuck >= ACTIVE_AFTER and board.active_ready():
-		_use_active(best_cell)
+	var slot := _stuck_active()
+	if stuck >= ACTIVE_AFTER and slot >= 0:
+		_use_active(best_cell, slot, best)
 		_next_look = board.time  # look again straight away
 		return
 	if stuck >= tier["patience"] and board.can_start_wall(best_cell):
 		gambles += 1
 		_stuck_since = -1.0
-		_schedule(best_cell, best.vertical, best.cross)
+		_schedule(best_cell, best.vertical, best.cross, best.diagonal)
 
 
 func _mean_delay() -> float:
@@ -289,6 +363,10 @@ func _halves(segment: Segment, origin: int) -> Array:
 		return [[Vector2i.UP, segment.arms[0]], [Vector2i.DOWN, segment.arms[1]],
 			[Vector2i.LEFT, segment.arms[2]], [Vector2i.RIGHT, segment.arms[3]]]
 	var axis := Vector2i.DOWN if segment.vertical else Vector2i.RIGHT
+	if segment.diagonal == 1:
+		axis = Vector2i(1, 1)
+	elif segment.diagonal == 2:
+		axis = Vector2i(1, -1)
 	return [[-axis, origin + 0.5], [axis, segment.cells.size() - origin - 0.5]]
 
 
@@ -315,6 +393,9 @@ func _value(segment: Segment, sample: int) -> float:
 	var limit := board.pen_limit_cells() * (1.0 + board.auto_lock)
 	var weight := 0.0
 	var piece_weight := {}
+	var pair_piece := {}
+	## Pieces the Old Bull is in.
+	var bull_piece := {}
 	for j in board.balls.size():
 		var ball := board.balls[j]
 		if board.regions.region_at(ball.cell()) != segment.region:
@@ -326,13 +407,22 @@ func _value(segment: Segment, sample: int) -> float:
 		var piece := segment.labels[board.grid.index_of(at)]
 		if piece < 0:
 			return NAN
+		if ball.pair_id >= 0:
+			if pair_piece.has(ball.pair_id) and pair_piece[ball.pair_id] != piece:
+				return NAN  # it would split a mated pair
+			pair_piece[ball.pair_id] = piece
 		piece_weight[piece] = piece_weight.get(piece, 0.0) + ball.weight
-	var before := maxf(0.0, region_area - weight * limit)
+		if ball.kind == Ball.Kind.BULL:
+			bull_piece[piece] = true
+	if segment.diagonal == 0 and not segment.cross and _crumbles(segment):
+		return NAN
+	var before := maxf(0.0, region_area - Board.room_for(weight, not bull_piece.is_empty()) * limit)
 	var after := 0.0
 	var kept := 0
 	var locked_weight := 0.0
 	for piece in piece_weight:
-		var room: float = piece_weight[piece] * limit
+		# The Old Bull won't share: a piece with him in it gets his room only.
+		var room: float = Board.room_for(piece_weight[piece], bull_piece.has(piece)) * limit
 		after += maxf(0.0, segment.areas[piece] - room)
 		kept += segment.areas[piece]
 		if segment.areas[piece] <= room:
@@ -342,9 +432,59 @@ func _value(segment: Segment, sample: int) -> float:
 	return before - after + LOCK_BONUS * locked_weight + CELL_VALUE * captured + separated
 
 
+## Whether a wall on this run would cross thin ice with an end on thin ice (so it would crumble).
+func _crumbles(segment: Segment) -> bool:
+	var grid := board.grid
+	var thin := false
+	for index in segment.cells:
+		if grid.is_thin(grid.cell_of(index)):
+			thin = true
+			break
+	if not thin:
+		return false
+	var axis := Vector2i.DOWN if segment.vertical else Vector2i.RIGHT
+	var first := grid.cell_of(segment.cells[0]) - axis
+	var last := grid.cell_of(segment.cells[segment.cells.size() - 1]) + axis
+	return grid.is_thin(first) or grid.is_thin(last)
+
+
+## The cells a diagonal half covers at a length, as boxes (as WallHalf.boxes()).
+static func _diagonal_boxes(cell: Vector2i, direction: Vector2i, length: float) -> Array[Rect2]:
+	var result: Array[Rect2] = [Rect2(cell, Vector2.ONE)]
+	var i := 1
+	while length >= i - 0.5:
+		result.append(Rect2(cell + direction * i, Vector2.ONE))
+		i += 1
+	return result
+
+
+## The Storm's ring, as grid indices, for the warning now showing.
+var _storm_cells := {}
+var _storm_for := -1.0
+
+
+func _refresh_storm() -> void:
+	if board.storm_at == _storm_for:
+		return
+	_storm_for = board.storm_at
+	_storm_cells.clear()
+	for c in board.storm_cells:
+		_storm_cells[board.grid.index_of(Vector2i(c))] = true
+
+
 ## Whether no ball (with the tier's margin) touches either half while it grows, as far ahead
 ## as the player reads. `lead` is how many samples later than now the wall is expected to start.
 func _safe(segment: Segment, origin: int, lead: int, horizon_samples: int) -> bool:
+	if board.leopard and board.leopard_phase == "warning":
+		var hole := Vector2(board.leopard_cell) + Vector2(0.5, 0.5)
+		for index in segment.cells:
+			var box := Rect2(board.grid.cell_of(index), Vector2.ONE)
+			if hole.distance_to(hole.clamp(box.position, box.end)) <= board.leopard_reach + 0.5:
+				return false
+	if board.storm_at >= 0.0 and _completion_time(segment, origin) > board.storm_at - board.time - _mean_delay():
+		for index in segment.cells:
+			if _storm_cells.has(index):
+				return false
 	var cell := _origin_cell(segment, origin)
 	var near := PackedInt32Array()
 	for j in board.balls.size():
@@ -363,9 +503,15 @@ func _safe(segment: Segment, origin: int, lead: int, horizon_samples: int) -> bo
 			var length := minf(board.head_start + k * SAMPLE_DT * _wall_speed(segment), target)
 			if target - length <= board.last_stretch:
 				length = target
-			var rect := origin_rect.expand(centre + Vector2(direction) * length + side).expand(centre + Vector2(direction) * length - side)
 			var sample := mini(lead + k, _pred.size() - 1)
 			var positions := _pred[sample]
+			if segment.diagonal != 0:
+				for box in _diagonal_boxes(cell, direction, length):
+					for j in near:
+						if sample <= _foreseen[j] and Ball.circle_overlaps_rect(positions[j], board.balls[j].radius + margin, box):
+							return false
+				continue
+			var rect := origin_rect.expand(centre + Vector2(direction) * length + side).expand(centre + Vector2(direction) * length - side)
 			for j in near:
 				if sample <= _foreseen[j] and Ball.circle_overlaps_rect(positions[j], board.balls[j].radius + margin, rect):
 					return false
@@ -393,7 +539,7 @@ func _find_foreseen() -> void:
 # --- Layout: runs of open cells and the pieces a wall on each leaves --------------------------
 
 func _refresh_layout() -> void:
-	var version := board.grid.open_count() * 64 + board.pens.size()
+	var version := board.grid.version * 64 + board.pens.size()
 	if version == _layout_version:
 		return
 	_layout_version = version
@@ -430,6 +576,20 @@ func _refresh_layout() -> void:
 					segment.cells.append(grid.index_of(at))
 					at -= back
 				found.append(segment)
+			if board.diagonal_walls:
+				for diagonal in [1, 2]:
+					var back := Vector2i(-1, -1) if diagonal == 1 else Vector2i(-1, 1)
+					if grid.is_open(cell + back):
+						continue
+					var segment := Segment.new()
+					segment.diagonal = diagonal
+					segment.region = region
+					var at := cell
+					while grid.is_open(at):
+						segment.cells.append(grid.index_of(at))
+						at -= back
+					if segment.cells.size() >= 3:
+						found.append(segment)
 
 	# With Crossbeam, + walls on a third as many centre cells.
 	if board.crossbeam:
@@ -520,7 +680,7 @@ func _partition(segment: Segment) -> void:
 ## bounce off growing walls, so their paths only change when the grid does, or when something
 ## pushes them (a hardened half, Repel); either throws the prediction away.
 func _ensure_prediction(count: int) -> void:
-	var valid := _pred_version == board.grid.open_count() and _clones.size() == board.balls.size()
+	var valid := _pred_version == board.grid.version and _clones.size() == board.balls.size()
 	if valid:
 		var offset := roundi((board.time - _pred_time) / SAMPLE_DT)
 		_extend(offset + 1)
@@ -533,12 +693,13 @@ func _ensure_prediction(count: int) -> void:
 				valid = false
 				break
 	if not valid:
-		_pred_version = board.grid.open_count()
+		_pred_version = board.grid.version
 		_pred_time = board.time
 		_clones.clear()
 		for ball in board.balls:
 			_clones.append(ball.copy())
 		_clone_freeze = board.freeze_left()
+		_clone_context = board.context()
 		_pred.clear()
 		_pred_vel.clear()
 		_record_sample()
@@ -551,6 +712,7 @@ func _extend(count: int) -> void:
 			if _clone_freeze > 0.0:
 				_clone_freeze = maxf(0.0, _clone_freeze - Board.STEP)
 				continue
+			Board.interact(_clones, _clone_context, Board.STEP)
 			for clone in _clones:
 				clone.step(board.grid, Board.STEP)
 		_record_sample()

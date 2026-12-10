@@ -31,15 +31,15 @@ func test_stage_table_has_twelve_stages() -> void:
 	check_equal(StageTable.count(), 12, "stages")
 	check_equal(StageTable.stage(1)["balls"], 1, "stage 1 balls")
 	check_equal(StageTable.stage(12)["balls"], 8, "stage 12 balls")
-	check(StageTable.stage(13)["limit"] < StageTable.stage(12)["limit"], "past the end is Endless, tighter")
+	check(StageTable.stage(13)["limit"] < StageTable.ENDLESS_BASE["limit"], "past the end is Endless, tighter")
 
 
 func test_start_stage_builds_the_stage_board() -> void:
 	var run := Run.new(1)
-	run.stage = 4
+	run.stage = 5
 	var board := run.start_stage()
 	check_equal(board.balls.size(), 3, "balls")
-	check_near(board.pen_limit, 0.11, "pen limit")
+	check_near(board.pen_limit, 0.10, "pen limit")
 	check_equal(board.lives, 3, "lives carried in")
 
 

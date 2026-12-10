@@ -25,3 +25,38 @@ The average bot plays 30 seeds (1000 to 1029) as normal runs with random picks: 
 | Warm Huddle ×3 | 9.4 | +0.7 | 37% | 1.04 |
 | None held | 8.7 | +0.0 | 30% | 1.13 |
 | Avalanche | 8.7 | -0.0 | 30% | 1.07 |
+
+## Phase 2: the new upgrades and actives
+
+The same measure for the 20 upgrades and actives added in Phase 2, on the Phase 2 stage table, with three Phase 1 upgrades alongside as a reference (marked *). The average bot plays 60 seeds (1000 to 1059); each variant plays the same seeds, so the differences are paired. Run as five `dev -Balance --strength --runs=60 --only=...` processes side by side, each with its own (identical) baseline. Snowblower is held from stage 1 without its ingredients.
+
+| Held from the start | Mean stage reached | vs none held | Wins | Lives lost per stage |
+| --- | --- | --- | --- | --- |
+| Snowblower | 12.4 | +3.0 | 77% | 0.56 |
+| Slow Tip | 11.2 | +1.7 | 55% | 0.81 |
+| Crowd Warmth | 11.1 | +1.7 | 75% | 0.64 |
+| Igloo | 11.0 | +1.6 | 40% | 0.81 |
+| Reinforced | 10.9 | +1.4 | 37% | 0.92 |
+| Drowsy | 10.9 | +1.4 | 47% | 0.77 |
+| Huddle Instinct | 10.8 | +1.4 | 47% | 0.85 |
+| Bounty | 10.8 | +1.4 | 52% | 0.85 |
+| Net | 10.9 | +1.4 | 45% | 0.84 |
+| Rewind | 10.8 | +1.4 | 40% | 1.04 |
+| Diagonal Walls | 10.8 | +1.4 | 47% | 0.81 |
+| Fish Bucket * | 10.5 | +1.1 | 28% | 0.90 |
+| Swap | 10.4 | +1.0 | 42% | 0.94 |
+| Heavy Shovels | 10.5 | +1.0 | 57% | 0.71 |
+| Foghorn * | 10.3 | +0.9 | 37% | 0.90 |
+| Domino | 10.3 | +0.8 | 45% | 0.91 |
+| Close Shave | 10.2 | +0.8 | 33% | 0.94 |
+| Ice Block | 10.3 | +0.8 | 32% | 0.95 |
+| Blizzard Contract | 10.2 | +0.8 | 45% | 0.87 |
+| Second Pocket | 10.0 | +0.6 | 38% | 0.92 |
+| Fish Scent | 10.0 | +0.5 | 35% | 0.91 |
+| Fish Tax ×3 * | 9.8 | +0.4 | 33% | 0.89 |
+| Survey | 9.7 | +0.3 | 40% | 0.90 |
+| None held | 9.4 | +0.0 | 35% | 0.92 |
+
+Every one lands between +0.5 and +3.5 but Survey (+0.3): the bot never looks at the path it draws, so for the bot it does nothing and the number is the noise of a changed offer pool. It is there for people; only real runs can measure it.
+
+**Tuning, first pass to last** (60 seeds each). The first pass had fourteen below +0.5, Survey among them (−0.7). The other thirteen: Slow Tip 0.0 (2 cells, half speed), Reinforced −0.2 (thickness alone), Crowd Warmth +0.4 (10%), Bounty +0.2 (×3, floor 30), Domino −0.1 (50% over), Close Shave −0.2 (300 points), Fish Scent −0.4 (the pull alone), Net −0.1 (4 walls), Swap −0.3 (3 walls), Ice Block −0.4 (6 cells, 4 walls), Heavy Shovels −1.2 (+25% room, 25% slower digging), Blizzard Contract −0.2 (+50% points) and Second Pocket −0.1. They became: Slow Tip 3 cells at 0.35×; Reinforced also digs 20% faster; Crowd Warmth 15%; Bounty ×5, floor 40; Domino 75%; Close Shave 600; Fish Scent also slows to 0.6× while it pulls; Net 3 walls; Swap 2; Ice Block 8 cells, 2 walls; Heavy Shovels +30% room for 15% slower digging; Blizzard Contract +75% points; Second Pocket refills each active a wall sooner. The reference upgrades separate again here (Fish Bucket +1.1, Foghorn +0.9, Fish Tax +0.4; the Phase 1 run had them at −0.1 to −0.3), because the Phase 2 baseline, 9.4 stages, is lower than Phase 1's 10.2.
