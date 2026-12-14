@@ -26,8 +26,10 @@ dev -Balance --locked :: a new player's pool: only what the unlock tree starts w
 dev -Balance --tune=limit:1.4,lives:5 :: try difficulty numbers (limit, speed, lives, cap) before setting them
 dev -Balance --stage=8:limit:0.05,balls:7 :: try one stage's numbers before setting them in StageTable
 dev -Balance --no-terrain :: stages without igloos, breathing holes or hazards (=igloos or =holes for one)
+dev -Balance --mode=weekly :: another mode: weekly (a different ISO week a run), coop (two bots) or versus (who wins)
+dev -Puzzles      :: plays each puzzle floe with the bots and prints its fewest walls and that clear's moves (--seeds=N --only=0,5)
 dev -Sounds       :: regenerate the synthesised sound effects and music in audio\
-dev -Shots --out=C:\temp\shots :: screenshot tour of every screen, on a scratch save (--phase=4: just the camp and a saved run)
+dev -Shots --out=C:\temp\shots :: screenshot tour of every screen, on a scratch save (--phase=4: just the camp and a saved run; --phase=5: the weekly, puzzle, editor, versus and co-op screens)
 dev -Web          :: export the web build to build\web, with receipt.json (file hashes)
 dev -WebTest      :: export the test build (state, stepped clock, plants) to build\web-test
 dev -Editor       :: open the Godot editor

@@ -85,6 +85,7 @@ Relaxed was tuned on the balance bot's newcomer profile to win at least 25% of r
 - **Daily floe**: the seed is a hash of today's UTC date, so everyone gets the same floes and offers that day. Always Normal. Today's best is kept and shown on the title.
 - **Zen**: a break still shows and sounds, but no life goes. Zen runs set no best score.
 - **Seeded**: a seed typed on the More modes page. The pause and end screens show every run's seed with a Copy button.
+- **Weekly challenge**, **Co-op**, **Puzzle floes**, a floe from the **editor** and **Hot-seat versus**: see More modes (Phase 5).
 
 A **Game speed** setting (60–100%) slows the whole board for players who need more time; the run log records it.
 
@@ -233,6 +234,33 @@ Each is a sidegrade, within a few points of the Crew's win rate for every tier (
 
 **Measured** in [balance-progress.md](balance-progress.md): `dev -Balance --locked`, `--leader=<id>` and `--difficulty=expedition_<n>`, with columns for field notes per run and runs to unlock the tree. `dev -Shots --phase=4` shoots the title with Continue, each Camp page at 100% and 150%, a continued run, the intro with a leader and rung, a dressed board and the end screen's rewards.
 
+### More modes (Phase 5)
+
+**Weekly challenge** (the title, beside Daily floe). The seed is a hash of the ISO week (`Run.iso_week`: weeks start on Monday, and week 1 holds the year's first Thursday), and the week picks two of the four stage mutators (`Run.weekly_mutators`), named on the title under the button. Both go on every floe of the run that they suit (`StageTable.mutator_fits`: Thaw needs pools to grow) and on every route card, on top of any mutator the floe already has. Always Normal, always led by the Crew. The best score is kept for the week (`[weekly]`) and shown on the button. A weekly run saves and continues like any run. Measured with `dev -Balance --mode=weekly` (12 runs a tier): the average bot wins 8% against 25% of standard runs, and the expert still wins every one, with no stalls.
+
+**Puzzle floes** (More modes). Twenty hand-made floes (`Puzzles.ALL`), each written as rows of characters, one per 2 × 2 block of cells: sea, ice, snow, meltwater, slick ice, drifts, thin ice, fish, igloos, breathing holes and a letter for each creature, with a digit per creature for its starting heading (`FloeLayout.from_rows`). `Grid.from_layout` builds the board from it. Rooms with no creature in them are filled, so the huddle limit is a share of the ice that's in play, and each floe gets a shape key of its own, so the sea and the iso caches never mix two floes up. A puzzle has no upgrades, no goal, no XP and no tips: just the floe, its mittens and a **par**. Every wall started counts, broken ones too. At par or under is three stars, within 2 walls of par two, any other clear one. The puzzle list shows each puzzle's stars and best walls, and the stars are kept in `[puzzles]` by the puzzle's id. Par is the fewest walls a solver's bots cleared each floe in (`dev -Puzzles` plays 60 seeds a tier and prints each best clear as a list of moves, step by step), and that list is the puzzle's scripted solution: a test replays each one to a clear at par, on the puzzle's own board and on the board a puzzle run starts. The puzzles bring the creatures in one or two at a time:
+
+| # | Puzzle | Limit | Par | # | Puzzle | Limit | Par |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | First huddle | 25% | 1 | 11 | Mated pair | 10% | 2 |
+| 2 | Two rooms | 12% | 2 | 12 | Thin ice | 8% | 2 |
+| 3 | The nest | 10% | 4 | 13 | Shy ones | 12% | 2 |
+| 4 | Meltwater | 12% | 2 | 14 | Snowball | 9% | 2 |
+| 5 | Igloo row | 8% | 3 | 15 | Speed skaters | 7% | 3 |
+| 6 | Three lanes | 7% | 5 | 16 | Sleeping seal | 9% | 3 |
+| 7 | Breathing holes | 12% | 3 | 17 | Curious chicks | 9% | 3 |
+| 8 | Slick lanes | 12% | 3 | 18 | Emperor's court | 7% | 5 |
+| 9 | Puffin run | 12% | 2 | 19 | Krill bloom | 10% | 6 |
+| 10 | Walrus nap | 7% | 2 | 20 | The old bull | 6% | 4 |
+
+**Floe editor** (More modes). The board on the left, a panel on the right. Tools: ice, snow and sea (the outline), meltwater, slick ice, drifts, thin ice and fish (on ice), igloos, breathing holes (they pair in the order placed; one without a partner is ringed in red), creatures and an eraser. Click or drag paints, with a 1 × 1 or 3 × 3 brush; right-click takes a piece away; Space turns the next creature's heading (Shift+Space turns it back), and an arrow on each creature shows where it will go. Ctrl+Z or Undo goes back a stroke. The rules are steppers: huddle limit (3–35%), speed (0.6–1.6×), mittens (1–7) and par (none, or 1–30), and the floe takes a name. The panel always says what stops the floe being played (`FloeLayout.problems`: no creatures, no open ice, a creature stuck in snow, half a mated pair, a hole with no partner, everyone huddled before a wall). **Test play** plays it as a one-floe run, with its par and stars if it has a par; the result and pause lead back to the editor. The floe is kept as a draft in `[editor]`. **Share codes:** `ICED-` and the floe (every cell, the pieces, the creatures with their headings, the rules and the name) DEFLATE-compressed, with a 32-bit FNV-1a checksum after it, in base64. A puzzle's code is under 600 characters. Loading checks the checksum before unpacking, then every size, kind, place and rule, so a code that's cut short, mistyped or out of range loads nothing.
+
+**Hot-seat versus** (More modes). Two players at one mouse, Blue crew and Orange crew, on a stage-table floe without a boss picked by the match's seed (`Versus.FLOES`). Blue's first turn is one wall, and every turn after it is up to two (`Versus.TURN_WALLS`). A wall that breaks ends a turn at once and costs no mitten. Each wall scores for whoever's turn it was when it started, even if it sets in the next turn: 1,000 points for packing all the open ice that was left, so a share of it for less, × the spaces packed at once. Scoring the share of what's left, not the cells, is what keeps a match close: late walls pack fewer cells but count as much as early ones. The huddle limit is half the floe's (`Versus.LIMIT_SCALE`), so a match runs to several turns. When everyone is huddled, the higher score wins. The HUD shows both scores in the crews' colours with the crew's name, "your turn" in words beside the crew to play, and how many walls are left in the turn; walls are drawn in the colour of the crew that dug them. The result shows the winner (or a draw), both scores, walls and breaks, then Rematch (a new floe), Same floe or Title. Measured with `dev -Balance --mode=versus`, one bot playing both seats: over 120 matches blue won 56%, and matches ran to about 6 turns and 10 walls. With the first turn at full length, and points by cells, blue won two in three.
+
+**Co-op run** (More modes). A whole run for two crews on one board (`Board.crews = 2`). Each crew has its own wall slot (`Board.crew_busy`), direction and colour: Blue crew digs at the mouse (click digs, right-click turns), Orange crew at the keyboard cursor (arrows aim, Enter digs, Space turns). Mittens, upgrades, XP and score are shared. No tips: their keys mean other things here. The best co-op score is kept in `[coop]`. Measured with `dev -Balance --mode=coop`, two bots one per crew: the average pair wins 33% of runs and the expert pair 92%, against 25% and 100% for one bot alone, with no stalls.
+
+**Measured and shot.** `dev -Shots --phase=5` shoots the title's Weekly row, the modes page, the puzzle list, a puzzle's intro, board, pause and result, the editor with and without a problem, a test play's intro and result, versus's intro, HUD and result, co-op's intro and HUD, and a weekly intro.
+
 ### Ball types
 
 | Ball | Behaviour | Habit (2026-12-03) |
@@ -335,7 +363,7 @@ Title → Run start → Stage intro (balls, pen limit, floe shape, boss, mutator
 
 - **Pause** with Esc or P: resume, restart run, settings, quit to title.
 - **Pause** also happens by itself when the window or the game's frame loses focus. Restart run and Quit to title ask for a second press.
-- **Title:** Continue (when a run is saved, with its stage, score, difficulty, mode and leader), Start run, a difficulty row (with that difficulty's best; the ladder's rungs once unlocked) and beside it the leader (once there's a choice, with the leader's perk and quirk under it), Daily floe (today's best), More modes (Zen, a seed box, Run history), Camp (with the field notes to spend, when something can be bought) and Settings. **Run history** lists the last 20 runs a player played (`user://runs.jsonl`, leaving out staged and test runs): date, mode, difficulty, how far it got, score and upgrades.
+- **Title:** Continue (when a run is saved, with its stage, score, difficulty, mode and leader), Start run, a difficulty row (with that difficulty's best; the ladder's rungs once unlocked) and beside it the leader (once there's a choice, with the leader's perk and quirk under it), Daily floe (today's best) and Weekly (this week's best, with the week's two mutators under it), More modes (Puzzle floes with the stars won, Floe editor, Hot-seat versus, Co-op run, Zen run and Run history, two to a row with a line saying what the focused one is; and a seed box), Camp (with the field notes to spend, when something can be bought) and Settings. **Run history** lists the last 20 runs a player played (`user://runs.jsonl`, leaving out staged and test runs): date, mode, difficulty, how far it got, score and upgrades.
 - **Pause** also lists the upgrades held, two columns with stacks and a line each, and the run's seed.
 - **Settings:** volume (master, music, sound effects), music track (rotate all, or one of the five), game speed, reduced motion, colour-blind-safe palette, show grid, tutorial tips, arrow keys aim, text size (100%, 125%, 150%). Two columns; one, scrolling, when larger text leaves no room. One schema in `scripts/settings.gd` drives the screen, the defaults and the sanitiser; each change is saved at once. Reduced motion starts on if the browser asks for it.
 - **Tutorial:** tips over the bottom of the field on stages 1 and 2, one at a time, each until the player has done what it teaches (build, turn) or for a few seconds (danger, two balls). Tab hides them for good; they turn themselves off after stage 2, and the stage-clear screen says so. Settings can turn them back on. No separate tutorial mode.
@@ -353,6 +381,8 @@ Title → Run start → Stage intro (balls, pen limit, floe shape, boss, mutator
 | Hide tips | Tab |
 | Banish the focused card | B |
 | Menus | Mouse, or arrows/Enter |
+
+**Co-op:** Blue crew on the mouse (click builds, right-click turns), Orange crew on the keys (arrows aim, Enter builds, Space turns). **Floe editor:** click or drag paints, right-click removes a piece, Space turns the next creature (Shift+Space back), Ctrl+Z undoes.
 
 With **Arrow keys aim** on, the arrows move a cell cursor instead of panning (each arrow moves the way it points on screen, and the view follows the cursor); Enter builds there, Shift+Enter builds a + wall, Space turns and Q aims the active at the cursor. WASD still pans. **Text size** scales the HUD and every menu; menus scroll when they no longer fit.
 

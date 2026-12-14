@@ -96,6 +96,8 @@ var board: Board
 ## do in `advice`, and a browser test does it with real mouse clicks and keys. Each entry:
 ## {id, kind: "wall", cell, vertical, cross} or {id, kind: "active", at}.
 var advise_only := false
+## The crew whose walls this bot digs (co-op has two; see Board.crews).
+var crew := 0
 var advice: Array[Dictionary] = []
 var _advice_id := 0
 var _active_advised_at := -INF
@@ -161,7 +163,7 @@ func update() -> void:
 				_advise({"kind": "wall", "cell": _plan["cell"], "vertical": _plan["vertical"], "cross": _plan["cross"], "diagonal": _plan["diagonal"]})
 				clicks += 1
 				_next_look = now + _range(tier["decide"])
-			elif board.start_wall(_plan["cell"], _plan["vertical"], _plan["cross"], _plan["diagonal"]):
+			elif board.start_wall(_plan["cell"], _plan["vertical"], _plan["cross"], _plan["diagonal"], crew):
 				clicks += 1
 				_next_look = now + _range(tier["decide"])
 			else:
@@ -171,7 +173,7 @@ func update() -> void:
 	if now < _next_look:
 		return
 	_next_look = now + tier["think"]
-	if board.walls_building() >= board.max_walls:
+	if board.crew_busy(crew):
 		_stuck_since = -1.0
 		return
 	looks += 1
@@ -306,7 +308,7 @@ func _look() -> void:
 		var segment: Segment = ranked[i][1]
 		for origin in _origins(segment):
 			var cell := _origin_cell(segment, origin)
-			if board.can_start_wall(cell) and _safe(segment, origin, lead, horizon_samples):
+			if board.can_start_wall(cell, crew) and _safe(segment, origin, lead, horizon_samples):
 				_stuck_since = -1.0
 				var block := _block_slot(segment)
 				if block >= 0:
@@ -331,7 +333,7 @@ func _look() -> void:
 		_use_active(best_cell, slot, best)
 		_next_look = board.time  # look again straight away
 		return
-	if stuck >= tier["patience"] and board.can_start_wall(best_cell):
+	if stuck >= tier["patience"] and board.can_start_wall(best_cell, crew):
 		gambles += 1
 		_stuck_since = -1.0
 		_schedule(best_cell, best.vertical, best.cross, best.diagonal)

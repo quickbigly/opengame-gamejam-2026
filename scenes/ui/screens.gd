@@ -1,7 +1,8 @@
 extends CanvasLayer
 ## The menu screens, built in code: title, modes, run history, the camp (field notes, bestiary,
 ## leaders, wardrobe), stage intro, stage clear, the event between stages, upgrade pick, the route
-## to the next floe, end of run, pause and settings. One screen shows at a time over the field, straight on a veil over the
+## to the next floe, end of run, pause and settings; and Phase 5's puzzle list, a one-floe
+## result (puzzle stars, the editor's test play, versus) and the floe editor's panel. One screen shows at a time over the field, straight on a veil over the
 ## sea (no panels; see UiStyle). Mouse, or arrows and Enter; Esc goes back where there's
 ## somewhere to go back to. Exactly one control has focus, and the pointer moves it. Focus
 ## changes and presses make a sound.
@@ -28,6 +29,13 @@ signal gamble_pressed
 signal elder_pressed(id: String)
 signal leave_pressed
 signal continue_run_pressed
+signal weekly_pressed
+signal coop_pressed
+signal versus_pressed
+signal puzzle_pressed(index: int)
+signal editor_pressed
+signal editor_test_pressed
+signal editor_closed
 ## The player changed the progress here: bought a node, chose a leader or a wardrobe item.
 signal progress_changed
 
@@ -38,6 +46,10 @@ const QUIET_AFTER_OPEN := 0.15
 ## Space kept clear at each side of a screen's content, and the room settings need for two columns.
 const ROOM_MARGIN := 24.0
 const SETTINGS_TWO_COLUMNS := 1000.0
+## The floe editor's panel width, in the root's units (scenes/game/editor.gd leaves it room).
+const EDITOR_PANEL_WIDTH := 400.0
+## Huddle limits the editor offers, as shares of the floe per creature.
+const EDITOR_LIMITS: Array[float] = [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2, 0.25, 0.3, 0.35]
 
 var _root: Control
 var _cards: Array[Button] = []
@@ -55,6 +67,10 @@ var progress := Progress.new()
 ## The run saved between stages, as main.gd sums it up ({} for none): stage, score, mode,
 ## difficulty, leader.
 var saved_run := {}
+## Puzzle stars (main.gd keeps them): Puzzles.id() -> {stars, walls}.
+var puzzle_stars := {}
+## The editor panel's refresh, while it's open (the editor's `changed` calls it).
+var _editor_refresh := Callable()
 
 
 ## The game's name built from blocks of snow like the crews dig: each a square face over a
@@ -125,6 +141,37 @@ class KeyCap extends Control:
 
 	func _draw() -> void:
 		UiStyle.draw_key(self, Vector2.ZERO, text, 1.0, Palette.c("text"))
+
+
+## A row of three stars: earned ones filled in orange, the rest hollow outlines (so they never
+## read by colour alone).
+class StarRow extends Control:
+	var stars := 0
+	var star_size := 18.0
+
+	func _init(earned := 0, size_px := 18.0) -> void:
+		stars = earned
+		star_size = size_px
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(3 * size_px + 2 * size_px * 0.3, size_px)
+		size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+
+	func _draw() -> void:
+		var step := star_size * 1.3
+		var x0 := (size.x - (2 * step + star_size)) * 0.5
+		for i in 3:
+			var centre := Vector2(x0 + i * step + star_size * 0.5, size.y * 0.5)
+			var points := PackedVector2Array()
+			for k in 10:
+				var r := star_size * (0.5 if k % 2 == 0 else 0.22)
+				points.append(centre + Vector2.from_angle(-PI / 2.0 + k * PI / 5.0) * r)
+			if i < stars:
+				draw_colored_polygon(points, Palette.c("xp"))
+				points.append(points[0])
+				draw_polyline(points, Palette.c("xp").darkened(0.4), 1.5)
+			else:
+				points.append(points[0])
+				draw_polyline(points, Palette.c("text_dim"), 1.5)
 
 
 ## A small 3D stage for one model (a creature, an igloo) in the menus, seen from the game's own
@@ -237,6 +284,7 @@ func hide_all() -> void:
 	_cards.clear()
 	_back_action = Callable()
 	_card_action = Callable()
+	_editor_refresh = Callable()
 	_root.visible = false
 
 
@@ -307,8 +355,22 @@ func show_title(bests: Dictionary) -> void:
 	var daily_text := "Daily floe"
 	if daily.get("score", 0) > 0:
 		daily_text += "  ·  %s" % Run.thousands(daily["score"])
-	var daily_button := _button(daily_text, daily_pressed.emit)
-	box.add_child(daily_button)
+	# The two shared seeds side by side: today's floe, and this week's challenge.
+	var shared := HBoxContainer.new()
+	shared.alignment = BoxContainer.ALIGNMENT_CENTER
+	shared.add_theme_constant_override("separation", 12)
+	var daily_button := _button(daily_text, daily_pressed.emit, false, 250)
+	shared.add_child(daily_button)
+	var weekly: Dictionary = bests.get("weekly", {})
+	var weekly_text := "Weekly"
+	if weekly.get("score", 0) > 0:
+		weekly_text += "  ·  %s" % Run.thousands(weekly["score"])
+	shared.add_child(_button(weekly_text, weekly_pressed.emit, false, 250))
+	box.add_child(shared)
+	var names: Array[String] = []
+	for id in Run.weekly_mutators(Run.this_week()):
+		names.append(StageTable.MUTATORS[id]["name"])
+	box.add_child(_caps("This week:  " + "  +  ".join(names) + "  on every floe"))
 	# Left and Right change the difficulty and the leader, so Up and Down go through both:
 	# Start run, the difficulty, the leader, the Daily floe.
 	var column: Array[Control] = [start, choice]
@@ -654,13 +716,38 @@ func show_wardrobe() -> void:
 	_focus_later(first)
 
 
-## Zen, a seed of your own, and the run history.
+## Puzzle floes, the floe editor, hot-seat versus, co-op, Zen, a seed of your own and the run
+## history: two to a row, with a line under them saying what the focused one is.
 func show_modes() -> void:
-	var box := _open(520)
+	var box := _open(560)
 	box.add_child(_label("Modes", 40, Palette.c("text")))
 	box.add_child(_spacer(4))
-	box.add_child(_button("Zen run", zen_pressed.emit))
-	box.add_child(_caps("No mittens lost, and no best score"))
+	var about := _caps("")
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 10)
+	var total := Puzzles.total_stars(puzzle_stars)
+	var entries := [
+		["Puzzle floes  ·  %d / %d" % [total, Puzzles.count() * 3], show_puzzles, "Twenty hand-made floes: huddle everyone in par walls for three stars"],
+		["Floe editor", editor_pressed.emit, "Paint a floe, test it, and share its code"],
+		["Hot-seat versus", versus_pressed.emit, "Two players, one floe, taking turns: each crew scores its own walls"],
+		["Co-op run", coop_pressed.emit, "Two crews on one board: one on the mouse, one on the arrow keys"],
+		["Zen run", zen_pressed.emit, "No mittens lost, and no best score"],
+		["Run history", show_history, "Your last twenty runs"],
+	]
+	var first: Button = null
+	for entry in entries:
+		var button := _button(entry[0], entry[1], false, 270)
+		var text: String = entry[2]
+		button.focus_entered.connect(func() -> void: about.text = text)
+		grid.add_child(button)
+		if first == null:
+			first = button
+	var center := CenterContainer.new()
+	center.add_child(grid)
+	box.add_child(center)
+	box.add_child(about)
 	box.add_child(_spacer(6))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -683,10 +770,52 @@ func show_modes() -> void:
 	row.add_child(_button("Play seed", play_seed, false, 160))
 	box.add_child(row)
 	box.add_child(_spacer(6))
-	box.add_child(_button("Run history", show_history))
 	box.add_child(_button("Back", _back_to_title))
 	_back_action = _back_to_title
-	_focus_first(box)
+	_focus_later(first)
+
+
+## The puzzle floes, four to a row, each with its stars. Arrows and Enter, or a click.
+func show_puzzles() -> void:
+	var box := _open(1000)
+	box.add_child(_label("Puzzle floes", 40, Palette.c("text")))
+	box.add_child(_caps("Stars  %d / %d   ·   three at par, two within %d walls of it   ·   every wall counts, broken ones too" % [
+		Puzzles.total_stars(puzzle_stars), Puzzles.count() * 3, Puzzles.STAR_SLACK]))
+	box.add_child(_spacer(4))
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 8)
+	var first: Button = null
+	for index in Puzzles.count():
+		var cell := VBoxContainer.new()
+		cell.add_theme_constant_override("separation", 2)
+		var button := _button("%d  ·  %s" % [index + 1, Puzzles.puzzle_name(index)], puzzle_pressed.emit.bind(index), false, 228)
+		button.custom_minimum_size.y = 42
+		button.add_theme_font_size_override("font_size", 16)
+		button.set_meta("puzzle", index)
+		cell.add_child(button)
+		var best: Dictionary = puzzle_stars.get(Puzzles.id(index), {})
+		var line := HBoxContainer.new()
+		line.alignment = BoxContainer.ALIGNMENT_CENTER
+		line.add_theme_constant_override("separation", 8)
+		line.add_child(StarRow.new(int(best.get("stars", 0)), 14.0))
+		var walls := "best %d  ·  par %d" % [best["walls"], Puzzles.par(index)] if best.has("walls") else "par %d" % Puzzles.par(index)
+		line.add_child(_caps(walls))
+		cell.add_child(line)
+		grid.add_child(cell)
+		if first == null:
+			first = button
+	var center := CenterContainer.new()
+	center.add_child(grid)
+	box.add_child(center)
+	box.add_child(_spacer(4))
+	var back := func() -> void:
+		Audio.play("ui_back")
+		show_modes()
+	box.add_child(_button("Back", back))
+	_back_action = back
+	_focus_later(first)
 
 
 func _back_to_title() -> void:
@@ -731,6 +860,9 @@ static func _floe_features(plan: Dictionary, shape: String, pools: int, no_terra
 
 
 func show_intro(run: Run) -> void:
+	if run.is_one_floe():
+		_show_floe_intro(run)
+		return
 	var box := _open(560)
 	var heading := _stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]
 	var tags: Array[String] = [heading]
@@ -772,9 +904,65 @@ func show_intro(run: Run) -> void:
 			box.add_child(_new_line(Bestiary.HAZARD_TEXT[hazard]))
 	if not run.goal.is_empty():
 		box.add_child(_tag_line("Goal", run.goal["text"] + ": bonus experience.", Palette.c("good")))
+	if run.mode == "coop":
+		box.add_child(_tag_line("Co-op", "Blue crew: click digs, right-click turns. Orange crew: arrows aim, Enter digs, Space turns.", Palette.c("half_a")))
 	box.add_child(_spacer(6))
 	box.add_child(_button("Start stage", begin_pressed.emit, true))
 	_focus_first(box)
+
+
+## The intro to a one-floe mode: a puzzle (its par and best), the editor's floe, or a versus match.
+func _show_floe_intro(run: Run) -> void:
+	var box := _open(560)
+	var title := ""
+	match run.mode:
+		"puzzle":
+			var best: Dictionary = puzzle_stars.get(Puzzles.id(run.puzzle), {})
+			box.add_child(_caps("Puzzle %d of %d" % [run.puzzle + 1, Puzzles.count()]))
+			title = Puzzles.puzzle_name(run.puzzle)
+			box.add_child(_label(title, 44, Palette.c("text")))
+			if not best.is_empty():
+				box.add_child(StarRow.new(int(best.get("stars", 0)), 22.0))
+		"custom":
+			box.add_child(_caps("Your floe   ·   test play"))
+			title = run.layout.name if run.layout.name != "" else "Your floe"
+			box.add_child(_label(title, 44, Palette.c("text")))
+		"versus":
+			box.add_child(_caps("Hot-seat versus   ·   %s" % FloeShape.label(run.floe_shape())))
+			box.add_child(_label("Blue crew starts", 44, Palette.c("half_a")))
+	var floe := _layout_features(run.layout) if run.layout else _floe_features(run.plan(), run.floe_shape(), run.pool_count())
+	if not floe.is_empty():
+		box.add_child(_label("  ·  ".join(floe), 17, Palette.c("text_dim")))
+	box.add_child(_creatures(run.ball_count(), run.ball_kinds()))
+	if run.layout and run.layout.par > 0:
+		box.add_child(_tag_line("Par", "%d walls: three stars at par, two within %d more. Every wall counts, broken ones too." % [run.layout.par, Puzzles.STAR_SLACK], Palette.c("good")))
+	if run.layout:
+		box.add_child(_tag_line("Mittens", "%d. No upgrades: just you and the floe." % run.layout.lives, Palette.c("bad")))
+	if run.versus:
+		box.add_child(_tag_line("Turns", "Blue's first turn is one wall, then %d walls a turn each. A broken wall ends a turn at once, but costs no mitten." % Versus.TURN_WALLS, Palette.c("xp")))
+		box.add_child(_tag_line("Score", "Each crew scores what its own walls pack, as a share of the ice that was left. When everyone is huddled, the most points wins.", Palette.c("good")))
+	box.add_child(_spacer(6))
+	box.add_child(_button("Start match" if run.versus else "Start", begin_pressed.emit, true))
+	_focus_first(box)
+
+
+## What is on a hand-made floe besides its creatures, as words.
+static func _layout_features(floe: FloeLayout) -> Array[String]:
+	var words: Array[String] = []
+	var found := {}
+	for value in floe.terrain:
+		found[value] = true
+	for pair in [[Grid.TERRAIN_POOL, "meltwater"], [Grid.TERRAIN_SLICK, "slick ice"], [Grid.TERRAIN_DRIFT, "drifts"],
+			[Grid.TERRAIN_THIN, "thin ice"], [Grid.TERRAIN_FISH, "fish"]]:
+		if found.has(pair[0]):
+			words.append(pair[1])
+	if not floe.igloos.is_empty():
+		words.append("igloos")
+	if not floe.holes.is_empty():
+		words.append("breathing holes")
+	if not words.is_empty():
+		words[0] = words[0][0].to_upper() + words[0].substr(1)
+	return words
 
 
 ## How the run differs from a plain one, for headings: its mode and difficulty.
@@ -782,6 +970,8 @@ static func _run_tags(run: Run) -> Array[String]:
 	var tags: Array[String] = []
 	match run.mode:
 		"daily": tags.append("Daily floe")
+		"weekly": tags.append("Weekly challenge")
+		"coop": tags.append("Co-op")
 		"zen": tags.append("Zen")
 		"seeded": tags.append("Seed %d" % run.run_seed)
 	if run.difficulty_key() != "normal":
@@ -1120,18 +1310,87 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool, rewards 
 	_focus_first(buttons)
 
 
+## The end of a one-floe mode. `result` (main.gd): cleared, walls; for a puzzle, its stars, the
+## best before and whether this beat it.
+func show_floe_result(run: Run, result: Dictionary) -> void:
+	var box := _open(600)
+	var cleared: bool = result["cleared"]
+	var walls: int = result["walls"]
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_theme_constant_override("separation", 16)
+	match run.mode:
+		"puzzle":
+			box.add_child(_caps("Puzzle %d of %d   ·   %s" % [run.puzzle + 1, Puzzles.count(), Puzzles.puzzle_name(run.puzzle)]))
+			box.add_child(_label("Huddled!" if cleared else "Out of mittens", 56, Palette.c("good") if cleared else Palette.c("bad")))
+			var stars: int = result.get("stars", 0)
+			box.add_child(StarRow.new(stars, 40.0))
+			box.add_child(_caps("%d of 3 stars   ·   walls %d   ·   par %d" % [stars, walls, Puzzles.par(run.puzzle)], Palette.c("xp") if stars > 0 else Color.TRANSPARENT))
+			var best: Dictionary = result.get("best", {})
+			if result.get("new_best", false):
+				box.add_child(_caps("New best", Palette.c("xp")))
+			elif not best.is_empty():
+				box.add_child(_caps("Best  %d stars in %d walls" % [best["stars"], best["walls"]]))
+			var next := run.puzzle + 1
+			if cleared and next < Puzzles.count():
+				buttons.add_child(_button("Next puzzle", puzzle_pressed.emit.bind(next), true, 200))
+			buttons.add_child(_button("Retry", again_pressed.emit, not cleared or next >= Puzzles.count(), 160))
+			buttons.add_child(_button("Puzzles", title_pressed.emit, false, 160))
+		"custom":
+			box.add_child(_caps("Your floe   ·   test play"))
+			box.add_child(_label("Huddled!" if cleared else "Out of mittens", 56, Palette.c("good") if cleared else Palette.c("bad")))
+			var par := run.layout.par
+			var line := "Walls %d" % walls + ("   ·   par %d" % par if par > 0 else "")
+			if cleared and par > 0:
+				line += "   ·   %d stars" % Puzzles.stars(par, walls)
+			box.add_child(_caps(line))
+			buttons.add_child(_button("Back to editor", title_pressed.emit, true, 220))
+			buttons.add_child(_button("Retry", again_pressed.emit, false, 160))
+		"versus":
+			var versus := run.versus
+			var winner := versus.winner()
+			box.add_child(_caps("Hot-seat versus   ·   %d turns" % versus.turns))
+			var headline := "A draw" if winner < 0 else "%s wins" % Versus.player_name(winner)
+			box.add_child(_label(headline, 52, Palette.c("text") if winner < 0 else Palette.c("half_a" if winner == 0 else "half_b")))
+			var scores := HBoxContainer.new()
+			scores.alignment = BoxContainer.ALIGNMENT_CENTER
+			scores.add_theme_constant_override("separation", 48)
+			for player in 2:
+				var column := VBoxContainer.new()
+				column.add_child(_caps(Versus.player_name(player), Palette.c("half_a" if player == 0 else "half_b")))
+				column.add_child(_label(Run.thousands(versus.scores[player]), 36, Palette.c("half_a" if player == 0 else "half_b")))
+				column.add_child(_caps("walls %d   ·   broken %d" % [versus.walls[player], versus.breaks[player]]))
+				scores.add_child(column)
+			box.add_child(scores)
+			buttons.add_child(_button("Rematch", versus_pressed.emit, true, 180))
+			buttons.add_child(_button("Same floe", again_pressed.emit, false, 180))
+			buttons.add_child(_button("Title", title_pressed.emit, false, 160))
+	box.add_child(_spacer(8))
+	box.add_child(buttons)
+	_focus_first(buttons)
+
+
 func show_pause(run: Run) -> void:
 	var box := _open(480)
 	box.add_child(_label("Paused", 44, Palette.c("text")))
 	var where := _stage_name(run.stage) if run.is_endless_stage() else "Stage %d of %d" % [run.stage, run.stage_count()]
-	box.add_child(_caps("%s   ·   %s" % [where, Run.thousands(run.score)]))
+	match run.mode:
+		"puzzle": where = "Puzzle %d  ·  %s   ·   walls %d  ·  par %d" % [run.puzzle + 1, Puzzles.puzzle_name(run.puzzle), run.board.walls_started, Puzzles.par(run.puzzle)]
+		"custom": where = "Your floe   ·   walls %d" % run.board.walls_started
+		"versus": where = "Versus   ·   %s %s   ·   %s %s" % [Versus.NAMES[0], Run.thousands(run.versus.scores[0]), Versus.NAMES[1], Run.thousands(run.versus.scores[1])]
+	if run.is_one_floe():
+		box.add_child(_caps(where))
+	else:
+		box.add_child(_caps("%s   ·   %s" % [where, Run.thousands(run.score)]))
 	box.add_child(_spacer(6))
 	box.add_child(_button("Resume", resume_pressed.emit, true))
 	box.add_child(_button("Settings", settings_pressed.emit))
-	box.add_child(_confirm_button("Restart run", "Restart?", restart_pressed.emit))
-	box.add_child(_confirm_button("Quit to title", "Quit?", title_pressed.emit))
-	box.add_child(_build_view(run))
-	box.add_child(_seed_row(run))
+	box.add_child(_confirm_button("Restart floe" if run.is_one_floe() else "Restart run", "Restart?", restart_pressed.emit))
+	var quit_text: String = {"puzzle": "Quit to puzzles", "custom": "Back to editor"}.get(run.mode, "Quit to title")
+	box.add_child(_confirm_button(quit_text, "Quit?", title_pressed.emit))
+	if not run.is_one_floe():
+		box.add_child(_build_view(run))
+		box.add_child(_seed_row(run))
 	_back_action = resume_pressed.emit
 	_focus_first(box)
 
@@ -1168,6 +1427,262 @@ func _seed_row(run: Run) -> Control:
 		copy.text = "Copied")
 	row.add_child(copy)
 	return row
+
+
+# --- The floe editor's panel -----------------------------------------------------------------------
+
+## The floe editor's panel, docked at the right with the board beside it (no veil): the tools,
+## the creature to place, the rules, what stops the floe being played, test play and share codes.
+func show_editor(editor: Node) -> void:
+	var box := _open_side(EDITOR_PANEL_WIDTH)
+	box.add_child(_label("Floe editor", 26, Palette.c("text")))
+	box.add_child(_panel_caps("Click paints  ·  right-click erases"))
+	var status := _label("", 14, Palette.c("text_dim"))
+	var group := ButtonGroup.new()
+	var tools := {}
+	var labels := {"igloo": "Igloo", "hole": "Hole", "erase": "Eraser", "creature": "Creature"}
+	for id in FloeLayout.BRUSHES:
+		labels[id] = FloeLayout.BRUSHES[id]["label"]
+	# Each control that shows the floe's rules, to show them again when a code loads.
+	var showers: Array[Callable] = []
+	var name_field := LineEdit.new()
+	var refresh := func() -> void:
+		if tools.has(editor.tool):
+			tools[editor.tool].set_pressed_no_signal(true)
+		for show in showers:
+			show.call()
+		if name_field.text != editor.layout.name:
+			name_field.text = editor.layout.name
+		var problems: Array[String] = editor.layout.problems()
+		var tool_name: String = labels.get(editor.tool, editor.tool)
+		if editor.tool == "creature":
+			tool_name = Ball.KIND_LABELS[editor.kind]
+		if problems.is_empty():
+			status.text = "%s.  Ready to test." % tool_name
+			status.add_theme_color_override("font_color", Palette.c("good"))
+		else:
+			status.text = "%s.  %s" % [tool_name, problems[0]]
+			status.add_theme_color_override("font_color", Palette.c("text_dim"))
+	_editor_refresh = refresh
+	if not editor.changed.is_connected(_on_editor_changed):
+		editor.changed.connect(_on_editor_changed)
+	# The tools, three to a row: ground, terrain, then the pieces.
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 5)
+	grid.add_theme_constant_override("v_separation", 5)
+	for id in ["ice", "snow", "sea", "pool", "slick", "drift", "thin", "fish", "igloo", "hole", "creature", "erase"]:
+		var tool_button := _tool_button(labels[id], group)
+		tool_button.set_meta("tool", id)
+		tool_button.pressed.connect(func() -> void:
+			editor.tool = id
+			refresh.call())
+		grid.add_child(tool_button)
+		tools[id] = tool_button
+	box.add_child(grid)
+	box.add_child(_panel_caps("Creature  ·  Space turns it"))
+	var creature_row := HBoxContainer.new()
+	creature_row.add_theme_constant_override("separation", 5)
+	var kind_labels: Array = []
+	for kind in Ball.Kind.size():
+		kind_labels.append(Ball.KIND_LABELS[kind])
+	var kind_button := _stepper(creature_row, kind_labels, func() -> int: return editor.kind,
+		func(index: int) -> void:
+			editor.kind = index
+			editor.tool = "creature"
+			refresh.call())
+	_compact(kind_button, 0)
+	kind_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	kind_button.set_meta("setting", "kind")
+	var brush_button := _stepper(creature_row, ["Brush 1", "Brush 3"], func() -> int: return 0 if editor.brush_size == 1 else 1,
+		func(index: int) -> void: editor.brush_size = 1 if index == 0 else 3)
+	_compact(brush_button, 128)
+	brush_button.set_meta("setting", "brush")
+	box.add_child(creature_row)
+	box.add_child(_caps("Rules"))
+	var rules := GridContainer.new()
+	rules.columns = 2
+	rules.add_theme_constant_override("h_separation", 5)
+	rules.add_theme_constant_override("v_separation", 5)
+	var limit_labels: Array = EDITOR_LIMITS.map(func(v: float) -> String: return "Limit " + Run.percent(v))
+	showers.append(_rule_stepper(rules, "limit", limit_labels, func() -> int:
+		var best := 0
+		for i in EDITOR_LIMITS.size():
+			if absf(EDITOR_LIMITS[i] - editor.layout.limit) < absf(EDITOR_LIMITS[best] - editor.layout.limit):
+				best = i
+		return best,
+		func(index: int) -> void:
+			editor.layout.limit = EDITOR_LIMITS[index]
+			editor.rules_changed()))
+	var speeds: Array = []
+	for i in 11:
+		speeds.append("Speed %.1f×" % (0.6 + 0.1 * i))
+	showers.append(_rule_stepper(rules, "speed", speeds, func() -> int: return clampi(roundi((editor.layout.speed - 0.6) / 0.1), 0, 10),
+		func(index: int) -> void:
+			editor.layout.speed = snappedf(0.6 + 0.1 * index, 0.01)
+			editor.rules_changed()))
+	var mittens: Array = []
+	for i in range(FloeLayout.LIVES_RANGE.x, FloeLayout.LIVES_RANGE.y + 1):
+		mittens.append("Mittens %d" % i)
+	showers.append(_rule_stepper(rules, "lives", mittens, func() -> int: return editor.layout.lives - FloeLayout.LIVES_RANGE.x,
+		func(index: int) -> void:
+			editor.layout.lives = FloeLayout.LIVES_RANGE.x + index
+			editor.rules_changed()))
+	var pars: Array = ["No par"]
+	for i in range(1, FloeLayout.PAR_MAX + 1):
+		pars.append("Par %d" % i)
+	showers.append(_rule_stepper(rules, "par", pars, func() -> int: return editor.layout.par,
+		func(index: int) -> void:
+			editor.layout.par = index
+			editor.rules_changed()))
+	box.add_child(rules)
+	name_field.placeholder_text = "Name your floe"
+	name_field.max_length = FloeLayout.MAX_NAME
+	name_field.text = editor.layout.name
+	name_field.custom_minimum_size = Vector2(0, 36)
+	name_field.add_theme_font_size_override("font_size", 16)
+	name_field.set_meta("setting", "floe_name")
+	name_field.text_changed.connect(func(text: String) -> void: editor.layout.name = text)
+	box.add_child(name_field)
+	box.add_child(status)
+	var play_row := HBoxContainer.new()
+	play_row.add_theme_constant_override("separation", 5)
+	var test := _button("Test play", editor_test_pressed.emit, true, 0)
+	test.custom_minimum_size.y = 44
+	test.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	play_row.add_child(test)
+	var back := func() -> void:
+		Audio.play("ui_back")
+		editor_closed.emit()
+	var back_button := _small_button("Back", back, 128)
+	back_button.custom_minimum_size.y = 44
+	play_row.add_child(back_button)
+	box.add_child(play_row)
+	box.add_child(_caps("Share"))
+	var code_field := LineEdit.new()
+	code_field.placeholder_text = "Paste a floe code"
+	code_field.custom_minimum_size = Vector2(0, 36)
+	code_field.add_theme_font_size_override("font_size", 14)
+	code_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_field.set_meta("setting", "floe_code")
+	var load := func() -> void:
+		var floe := FloeLayout.from_code(code_field.text)
+		if floe == null:
+			Audio.play("blocked")
+			status.text = "That isn't a floe code."
+			status.add_theme_color_override("font_color", Palette.c("bad"))
+			return
+		Audio.play("ui_select")
+		editor.load_layout(floe)
+		refresh.call()
+	code_field.text_submitted.connect(func(_text: String) -> void: load.call())
+	var load_row := HBoxContainer.new()
+	load_row.add_theme_constant_override("separation", 5)
+	load_row.add_child(code_field)
+	load_row.add_child(_small_button("Load", load, 90))
+	box.add_child(load_row)
+	var share_row := HBoxContainer.new()
+	share_row.add_theme_constant_override("separation", 5)
+	var copy := _small_button("Copy code", func() -> void: pass, 0)
+	copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	copy.pressed.connect(func() -> void:
+		var code: String = editor.layout.to_code()
+		DisplayServer.clipboard_set(code)
+		code_field.text = code
+		copy.text = "Copied")
+	share_row.add_child(copy)
+	var undo := _small_button("Undo", func() -> void: Audio.play("ui_back" if editor.undo() else "blocked"), 0)
+	undo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	share_row.add_child(undo)
+	var clear := _confirm_button("Clear floe", "Clear?", func() -> void:
+		editor.clear_floe()
+		refresh.call())
+	_compact(clear, 0)
+	clear.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	share_row.add_child(clear)
+	box.add_child(share_row)
+	_back_action = back
+	refresh.call()
+	_focus_later(tools.get(editor.tool, tools["snow"]))
+
+
+func _on_editor_changed() -> void:
+	if _editor_refresh.is_valid() and _root.visible:
+		_editor_refresh.call()
+
+
+## Spaced capitals that wrap to the editor panel's width.
+func _panel_caps(text: String) -> Label:
+	var label := _caps(text)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return label
+
+
+## A tool in the editor: one of a group, pressed while it's the one in use.
+func _tool_button(text: String, group: ButtonGroup) -> Button:
+	var button := _small_button(text, func() -> void: pass, 0)
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.toggle_mode = true
+	button.button_group = group
+	return button
+
+
+## A shorter button for the editor's panel.
+func _small_button(text: String, action: Callable, width: float) -> Button:
+	var button := _button(text, action, false, width)
+	_compact(button, width)
+	return button
+
+
+## Shrinks a button to the editor panel's size.
+static func _compact(button: Button, width: float) -> void:
+	button.custom_minimum_size = Vector2(width, 34)
+	button.add_theme_font_size_override("font_size", 14)
+	# The panel's width sets the buttons', never the other way round.
+	button.clip_text = true
+	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+
+
+## One of the editor's rules, as a stepper in its grid. Returns what shows its value again.
+func _rule_stepper(grid: GridContainer, key: String, labels: Array, get_index: Callable, set_index: Callable) -> Callable:
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var button := _stepper(row, labels, get_index, set_index)
+	_compact(button, 0)
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.set_meta("setting", key)
+	grid.add_child(row)
+	return func() -> void: button.text = "‹  %s  ›" % labels[maxi(0, get_index.call())]
+
+
+## Clears the screen for a panel docked at the right, with no veil: the field beside it stays
+## clickable. Returns the panel's content box.
+func _open_side(width: float) -> VBoxContainer:
+	hide_all()
+	_root.visible = true
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_opened_at = _clock
+	var panel := ColorRect.new()
+	panel.color = Color(Palette.c("veil"), 0.9)
+	panel.anchor_left = 1.0
+	panel.anchor_right = 1.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = -width
+	_root.add_child(panel)
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	panel.add_child(scroll)
+	var margin := MarginContainer.new()
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 10)
+	scroll.add_child(margin)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	margin.add_child(box)
+	return box
 
 
 ## Two columns of settings (sound and pace on the left, how it looks and reads on the right), so
@@ -1366,6 +1881,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _open(width: float, dim := 0.85) -> VBoxContainer:
 	hide_all()
 	_root.visible = true
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_opened_at = _clock
 	var shade := ColorRect.new()
 	shade.color = Color(Palette.c("veil"), dim)
@@ -1702,7 +2218,7 @@ func _collect_controls(node: Node, found: Array) -> void:
 				entry["route"] = control.get_meta("route")
 			if control.has_meta("price"):
 				entry["price"] = control.get_meta("price")
-			for meta in ["unlock", "bestiary", "leader"]:
+			for meta in ["unlock", "bestiary", "leader", "puzzle", "tool"]:
 				if control.has_meta(meta):
 					entry[meta] = control.get_meta(meta)
 			if child is LineEdit:

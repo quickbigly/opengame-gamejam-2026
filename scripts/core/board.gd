@@ -5,7 +5,7 @@ extends RefCounted
 ## take_events() to drive sound, effects and score.
 ##
 ## Events are dictionaries with a "type" key:
-##   wall_started   {wall_id, cell, vertical, cross, diagonal}
+##   wall_started   {wall_id, cell, vertical, cross, diagonal, crew}
 ##   half_broken    {wall_id, rect, spared, costs_life}  a ball (or the leopard seal) hit a growing
 ##                  half. It costs a life unless spared (Close Call) or the same ball just broke
 ##                  another half of it
@@ -178,6 +178,10 @@ var shield_hits := 0
 var crossbeam := false
 ## Walls can be built on the diagonals (Diagonal Walls).
 var diagonal_walls := false
+## Crews digging (Local co-op: 2). Each crew may have max_walls walls building at once; with one
+## crew, max_walls is the whole board's. Every wall remembers the crew that started it (wall_crew):
+## co-op colours walls by it, and hot-seat versus scores each player's walls.
+var crews := 1
 ## Each half starts this many cells grown (Long Handles), as far as no ball is in the way.
 var head_start := 0.0
 ## Zen: hits break walls but never take a life.
@@ -274,6 +278,8 @@ var _snapshot_timer := 0.0
 var _hazard_rng: RandomNumberGenerator
 ## Whether any egg or mated pair is on the board (halves then check for stopping short).
 var _stoppers := false
+## The crew that started each wall still known: wall id -> crew.
+var _wall_crew := {}
 
 
 func _init(limit_fraction: float, start_lives := START_LIVES, board_grid: Grid = null) -> void:
@@ -373,9 +379,16 @@ func _any_spawn_spot(rng: RandomNumberGenerator, radius: float) -> Vector2:
 
 
 func add_ball(ball: Ball) -> void:
-	balls.append(ball)
-	if ball.kind in [Ball.Kind.EGG, Ball.Kind.PAIR]:
-		_stoppers = true
+	place_balls([ball])
+
+
+## Puts creatures on the board where they are (a hand-made floe's starts), then measures the pens
+## once: added one by one, the first alone in a small space would clear the stage at once.
+func place_balls(new_balls: Array[Ball]) -> void:
+	for ball in new_balls:
+		balls.append(ball)
+		if ball.kind in [Ball.Kind.EGG, Ball.Kind.PAIR]:
+			_stoppers = true
 	_update_pens()
 
 
@@ -396,6 +409,28 @@ func walls_building() -> int:
 	for half in halves:
 		ids[half.wall_id] = true
 	return ids.size()
+
+
+## Walls one crew has building.
+func crew_walls_building(crew: int) -> int:
+	var ids := {}
+	for half in halves:
+		if _wall_crew.get(half.wall_id, 0) == crew:
+			ids[half.wall_id] = true
+	return ids.size()
+
+
+## The crew that started a wall (0 if not known).
+func wall_crew(wall_id: int) -> int:
+	return _wall_crew.get(wall_id, 0)
+
+
+## Whether a crew can start no more walls now: with one crew, the board's max_walls; with more,
+## each crew's own.
+func crew_busy(crew := 0) -> bool:
+	if crews > 1:
+		return crew_walls_building(clampi(crew, 0, crews - 1)) >= max_walls
+	return walls_building() >= max_walls
 
 
 func locked_count() -> int:
@@ -627,7 +662,7 @@ func snapshot() -> Dictionary:
 		"unbreakable": _unbreakable.duplicate(), "wall_stats": _wall_stats.duplicate(true),
 		"crumbling": _crumbling.duplicate(true), "berg_state": berg_state.duplicate(true),
 		"wind": wind, "walls_for_wind": _walls_for_wind, "scent": _scent.duplicate(),
-		"leopard": [leopard_phase, leopard_timer, leopard_cell, leopard_from, leopard],
+		"leopard": [leopard_phase, leopard_timer, leopard_cell, leopard_from, leopard], "wall_crew": _wall_crew.duplicate(),
 		"thaw": _walls_for_thaw, "storm": [_walls_for_storm, storm_cells, storm_at, storm_sunk, storm_rings],
 	}
 
@@ -675,6 +710,7 @@ func restore(snap: Dictionary) -> void:
 	storm_at = snap["storm"][2]
 	storm_sunk = snap["storm"][3]
 	storm_rings = snap["storm"][4]
+	_wall_crew = snap.get("wall_crew", {}).duplicate()
 	_near.clear()
 	_near_done.clear()
 	_wall_hits.clear()
@@ -691,21 +727,22 @@ func pen_for_region(region: int) -> Pen:
 	return null
 
 
-func can_start_wall(cell: Vector2i) -> bool:
-	return start_blocker(cell) == ""
+func can_start_wall(cell: Vector2i, crew := 0) -> bool:
+	return start_blocker(cell, crew) == ""
 
 
 ## Why a wall can't start at a cell: "" if it can; "over" (the stage has ended), "filled",
 ## "pool" (meltwater: walls cross it but never start on it), "busy" (as many walls building as
-## allowed), "wall" (a growing half is there), "ball" or "tether" (a mated pair's tether crosses it).
-func start_blocker(cell: Vector2i) -> String:
+## the crew may have), "wall" (a growing half is there), "ball" or "tether" (a mated pair's tether
+## crosses it).
+func start_blocker(cell: Vector2i, crew := 0) -> String:
 	if state != State.PLAYING:
 		return "over"
 	if grid.is_filled(cell):
 		return "filled"
 	if grid.is_pool(cell):
 		return "pool"
-	if walls_building() >= max_walls:
+	if crew_busy(crew):
 		return "busy"
 	var rect := Rect2(cell, Vector2.ONE)
 	for half in halves:
@@ -767,9 +804,10 @@ func _new_stats(half_count: int, cross: bool) -> Dictionary:
 
 ## Starts a wall at an open cell. Returns false if it can't be built there right now.
 ## `cross` builds a + wall, if Crossbeam allows it; `diagonal` (1 or 2) a diagonal one, if
-## Diagonal Walls does.
-func start_wall(cell: Vector2i, vertical: bool, cross := false, diagonal := 0) -> bool:
-	if not can_start_wall(cell):
+## Diagonal Walls does. `crew` is the crew that digs it (0 or 1: co-op's crews, versus's players).
+func start_wall(cell: Vector2i, vertical: bool, cross := false, diagonal := 0, crew := 0) -> bool:
+	crew = clampi(crew, 0, 1)
+	if not can_start_wall(cell, crew):
 		return false
 	cross = cross and crossbeam
 	if not diagonal_walls or cross:
@@ -789,7 +827,8 @@ func start_wall(cell: Vector2i, vertical: bool, cross := false, diagonal := 0) -
 		unbreakable_walls -= 1
 		_unbreakable[id] = true
 	_wall_stats[id] = _new_stats(directions.size(), cross)
-	_events.append({"type": "wall_started", "wall_id": id, "cell": cell, "vertical": vertical, "cross": cross, "diagonal": diagonal})
+	_wall_crew[id] = crew
+	_events.append({"type": "wall_started", "wall_id": id, "cell": cell, "vertical": vertical, "cross": cross, "diagonal": diagonal, "crew": crew})
 	return true
 
 

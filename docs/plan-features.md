@@ -207,16 +207,16 @@ Build them in this order (cheapest habit first):
 
 ## Phase 5: More modes
 
-- [ ] **Weekly challenge** (M). A seed from the ISO week plus two mutators from 3.1, with the best score kept per week.
-- [ ] **Puzzle floes** (L). Twenty hand-made boards stored as data (shape, pools, terrain, creatures with fixed start positions and headings), with no upgrades and a par wall count scored with 1 to 3 stars. A board loader in `Grid`, a puzzle select screen, and stars kept in the save.
-- [ ] **Floe editor** (L). Paint the outline, terrain and creatures on the grid, test-play, and export or import a share code (the board data compressed and in base64). It reuses the puzzle loader.
-- [ ] **Hot-seat versus** (M). Two players take turns placing walls, each scoring their own captures; a broken wall ends that turn. The score shows in both crew colours.
-- [ ] **Local co-op** (L). Two crews on one board, one on the mouse and one on the keyboard cursor from 1.8, each with its own direction and wall slot.
+- [x] **Weekly challenge** (M). A seed from the ISO week plus two mutators from 3.1, with the best score kept per week. (Built: `Run.for_week`. The two mutators go on every floe they suit, as `StageTable.mutator_fits` decides, so Thaw skips floes without pools. The average bot wins 8% of weekly runs against 25% of standard ones; the expert still wins them all.)
+- [x] **Puzzle floes** (L). Twenty hand-made boards stored as data (shape, pools, terrain, creatures with fixed start positions and headings), with no upgrades and a par wall count scored with 1 to 3 stars. A board loader in `Grid`, a puzzle select screen, and stars kept in the save. (Built: `Puzzles` holds rows of characters that `FloeLayout.from_rows` reads, and `Grid.from_layout` is the loader. Par is the fewest walls the solver's bots cleared each floe in (`dev -Puzzles`); two stars within 2 walls of par, one for any clear. Stars are kept in `[puzzles]`.)
+- [x] **Floe editor** (L). Paint the outline, terrain and creatures on the grid, test-play, and export or import a share code (the board data compressed and in base64). It reuses the puzzle loader. (Built: `scenes/game/editor.gd` and a docked panel. Codes are "ICED-", then the floe DEFLATE-compressed with a checksum, in base64; a puzzle's code is under 600 characters. The draft is kept in `[editor]`.)
+- [x] **Hot-seat versus** (M). Two players take turns placing walls, each scoring their own captures; a broken wall ends that turn. The score shows in both crew colours. (Built: `Versus`. Blue's first turn is one wall, then two walls a turn. A wall scores the share of the open ice left that it packs, so late walls count as much as early ones, and the huddle limit is halved so a match runs to several turns. One bot playing both seats wins 56% as blue over 120 matches.)
+- [x] **Local co-op** (L). Two crews on one board, one on the mouse and one on the keyboard cursor from 1.8, each with its own direction and wall slot. (Built: `Board.crews`, with each wall's crew kept in snapshots. `dev -Balance --mode=coop` plays two bots, one per crew.)
 
 ### Gate
 
-- [ ] Every puzzle floe is proven solvable at par by a scripted solution in its test.
-- [ ] Share codes round-trip.
+- [x] Every puzzle floe is proven solvable at par by a scripted solution in its test. (`test_puzzles.gd`: each solution replays to a clear in par walls, on the puzzle's own board and on the board a puzzle run starts.)
+- [x] Share codes round-trip. (`test_puzzles.gd`: every puzzle and a painted floe; cut, mistyped and out-of-range codes load nothing.)
 
 ## Phase 6: Presentation
 

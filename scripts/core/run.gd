@@ -65,8 +65,16 @@ const DIFFICULTIES := {
 }
 const DIFFICULTY_ORDER: Array[String] = ["relaxed", "normal", "expedition"]
 ## standard: a run as chosen. daily: today's shared seed, at Normal. zen: no mitten is ever
-## lost (no best score). seeded: a seed the player typed in.
-const MODES: Array[String] = ["standard", "daily", "zen", "seeded"]
+## lost (no best score). seeded: a seed the player typed in. weekly: the ISO week's shared seed
+## with its two mutators on every floe, at Normal. coop: a run for two crews on one board (one on
+## the mouse, one on the keys). puzzle: one hand-made floe (Puzzles), no upgrades, scored in
+## walls against its par. custom: a floe from the editor (FloeLayout), played the same way.
+## versus: hot-seat versus on one floe (Versus), no upgrades and no mittens lost.
+const MODES: Array[String] = ["standard", "daily", "zen", "seeded", "weekly", "coop", "puzzle", "custom", "versus"]
+## Modes that play one floe and stop: no upgrades, events or routes, and no best score or progress.
+const ONE_FLOE_MODES: Array[String] = ["puzzle", "custom", "versus"]
+## The Weekly challenge's mutators: this many of StageTable.MUTATOR_ORDER, from the week's seed.
+const WEEKLY_MUTATORS := 2
 ## The difficulty ladder: winning at Expedition +N unlocks +N+1 (Progress). Each rung adds its
 ## rule to every rung below it.
 const LADDER: Array[String] = [
@@ -145,6 +153,16 @@ var last_bounty := false
 ## What Progress has already paid for this run ({} until it first ends): {notes, goals, won}. A
 ## won run that goes on into Endless is paid again only for what it adds.
 var paid := {}
+## Mutators on every floe of the run (the Weekly challenge's), where each suits the floe
+## (StageTable.mutator_fits), and the ISO week it's for ("2026-W50"; "" for none).
+var run_mutators: Array[String] = []
+var week := ""
+## A hand-made floe (puzzle or custom): the only stage, laid out cell by cell. Null for the
+## stage table's floes. `puzzle` is its index in Puzzles (-1 for none).
+var layout: FloeLayout = null
+var puzzle := -1
+## Hot-seat versus's turns and scores (Versus), or null.
+var versus: Versus = null
 
 # This stage so far.
 var stage_points := 0
@@ -176,6 +194,25 @@ func _init(seed_value: int, run_difficulty := "normal", run_mode := "standard") 
 	ascension = parsed[1]
 	mode = run_mode if MODES.has(run_mode) else "standard"
 	lives = start_lives()
+	if mode == "versus":
+		versus = Versus.new()
+
+
+## A run of one hand-made floe: a puzzle (`puzzle_index` in Puzzles) or the editor's (-1).
+static func for_layout(floe: FloeLayout, puzzle_index := -1) -> Run:
+	var run := Run.new(0, "normal", "puzzle" if puzzle_index >= 0 else "custom")
+	run.layout = floe
+	run.puzzle = puzzle_index
+	run.lives = floe.lives
+	return run
+
+
+## A Weekly challenge run for an ISO week ("2026-W50").
+static func for_week(week_key: String) -> Run:
+	var run := Run.new(weekly_seed(week_key), "normal", "weekly")
+	run.week = week_key
+	run.run_mutators = weekly_mutators(week_key)
+	return run
 
 
 ## The difficulty's numbers (DIFFICULTIES) with the ladder's rungs applied, and any of them
@@ -253,6 +290,56 @@ static func today() -> String:
 	return Time.get_date_string_from_system(true)
 
 
+## A week's shared seed: the same for every player in that ISO week ("2026-W50").
+static func weekly_seed(week_key: String) -> int:
+	return absi(hash("iced-in weekly " + week_key)) % 1000000000
+
+
+## The week's mutators: WEEKLY_MUTATORS of StageTable.MUTATOR_ORDER, from the week's seed, in
+## the table's order.
+static func weekly_mutators(week_key: String) -> Array[String]:
+	var pool: Array[String] = StageTable.MUTATOR_ORDER.duplicate()
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([week_key, "weekly mutators"])
+	var chosen: Array[String] = []
+	while chosen.size() < WEEKLY_MUTATORS and not pool.is_empty():
+		chosen.append(pool.pop_at(picker.randi_range(0, pool.size() - 1)))
+	chosen.sort_custom(func(a: String, b: String) -> bool:
+		return StageTable.MUTATOR_ORDER.find(a) < StageTable.MUTATOR_ORDER.find(b))
+	return chosen
+
+
+## The ISO 8601 week a UTC date falls in ("2026-12-10" -> "2026-W50"): weeks start on Monday,
+## and week 1 is the one with the year's first Thursday.
+static func iso_week(date: String) -> String:
+	var parts := date.split("-")
+	if parts.size() != 3:
+		return ""
+	var unix := Time.get_unix_time_from_datetime_dict({"year": parts[0].to_int(), "month": parts[1].to_int(), "day": parts[2].to_int()})
+	var day := int(unix / 86400)
+	var weekday := posmod(day + 3, 7)  # 1970-01-01 was a Thursday: 0 is Monday
+	var thursday := day - weekday + 3
+	var thursday_date := Time.get_datetime_dict_from_unix_time(thursday * 86400)
+	var year: int = thursday_date["year"]
+	var first := Time.get_unix_time_from_datetime_dict({"year": year, "month": 1, "day": 1}) / 86400
+	return "%d-W%02d" % [year, (thursday - int(first)) / 7 + 1]
+
+
+## This UTC week, as weekly_seed() takes it.
+static func this_week() -> String:
+	return iso_week(today())
+
+
+## Whether this run plays one floe and stops (a puzzle, the editor's floe, versus).
+func is_one_floe() -> bool:
+	return ONE_FLOE_MODES.has(mode)
+
+
+## Whether walls break without a mitten lost: Zen, and versus (where a break ends the turn).
+func spares_mittens() -> bool:
+	return mode == "zen" or mode == "versus"
+
+
 func stacks(id: String) -> int:
 	return upgrades.get(id, 0)
 
@@ -273,18 +360,38 @@ func is_endless_stage() -> bool:
 	return StageTable.is_endless(stage)
 
 
-## The stage's plan as played: its variant for the route taken (StageTable.variants).
+## The stage's plan as played: its variant for the route taken (StageTable.variants), with the
+## run's own mutators; or a hand-made floe's (FloeLayout.plan).
 func plan() -> Dictionary:
+	if layout:
+		return layout.plan()
 	if _plan_key != [stage, route]:
 		var options := StageTable.variants(stage, run_seed, _locks())
-		_plan = options[clampi(route, 0, options.size() - 1)]
+		_plan = _with_run_mutators(options[clampi(route, 0, options.size() - 1)])
 		_plan_key = [stage, route]
 	return _plan
 
 
 ## The routes to the next stage, to choose between before advance().
 func routes() -> Array[Dictionary]:
-	return StageTable.variants(stage + 1, run_seed, _locks())
+	var options := StageTable.variants(stage + 1, run_seed, _locks())
+	for i in options.size():
+		options[i] = _with_run_mutators(options[i])
+	return options
+
+
+## A plan with the run's mutators added, each where it suits the floe and isn't there already.
+func _with_run_mutators(stage_plan: Dictionary) -> Dictionary:
+	if run_mutators.is_empty():
+		return stage_plan
+	var result := stage_plan.duplicate(true)
+	var mutators: Array = result.get("mutators", []).duplicate()
+	for id in run_mutators:
+		result["mutators"] = mutators
+		if StageTable.mutator_fits(id, result):
+			mutators.append(id)
+	result["mutators"] = mutators
+	return result
 
 
 ## What the unlock tree keeps out of the stage table's draws: {"kinds", "shapes"}.
@@ -343,7 +450,7 @@ func xp_needed(for_level := -1) -> float:
 
 func pen_limit() -> float:
 	return plan()["limit"] * tuning()["limit"] * pow(1.08, stacks("loose_fit")) * (1.3 if has("heavy_shovels") else 1.0) \
-		* (Leaders.DIGGER_LIMIT if has_leader("digger") else 1.0)
+		* (Leaders.DIGGER_LIMIT if has_leader("digger") else 1.0) * (Versus.LIMIT_SCALE if versus else 1.0)
 
 
 func ball_count() -> int:
@@ -406,8 +513,11 @@ func start_stage() -> Board:
 	var stage_plan := plan()
 	var igloos: int = 0 if no_terrain in ["igloos", "all"] else stage_plan.get("igloos", 0)
 	var holes: int = 0 if no_terrain in ["holes", "all"] else stage_plan.get("holes", 0)
-	var grid := Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, floe_shape(), pool_count(), run_seed * 31 + stage, igloos, holes, hazards())
+	var grid := layout.make_grid() if layout else \
+		Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, floe_shape(), pool_count(), run_seed * 31 + stage, igloos, holes, hazards())
 	board = Board.new(pen_limit(), lives, grid)
+	if mode == "coop":
+		board.crews = 2
 	board.hazard_seed = hash([run_seed, stage, "hazards"])
 	board.wall_speed = Board.WALL_SPEED * pow(1.2, stacks("quick_build"))
 	board.max_walls = 2 if has("twin_crews") else 1
@@ -427,7 +537,7 @@ func start_stage() -> Board:
 	board.shield_hits = 2 if has("hardened_tip") else 0
 	board.crossbeam = has("crossbeam")
 	board.head_start = 2.0 * stacks("long_handles")
-	board.infinite_lives = is_zen()
+	board.infinite_lives = spares_mittens()
 	board.slow_tip = has("slow_tip")
 	board.reinforced = has("reinforced")
 	board.huddle_instinct = has("huddle_instinct")
@@ -456,7 +566,10 @@ func start_stage() -> Board:
 		board.start_wind()
 	var speed := Ball.DEFAULT_SPEED * ball_speed() * pow(0.92, stacks("thick_air"))
 	var radius := Ball.DEFAULT_RADIUS * pow(0.9, stacks("shrink"))
-	board.spawn_balls(ball_count(), rng, speed, radius, ball_kinds())
+	if layout:
+		board.place_balls(layout.make_balls(speed, radius))
+	else:
+		board.spawn_balls(ball_count(), rng, speed, radius, ball_kinds())
 	if has("drowsy"):
 		for ball in board.balls:
 			ball.drowsy = true
@@ -468,7 +581,7 @@ func start_stage() -> Board:
 	best_regions = 0
 	_knocked.clear()
 	_locked_by.clear()
-	goal = StageGoals.roll(run_seed, stage, ball_count())
+	goal = {} if is_one_floe() else StageGoals.roll(run_seed, stage, ball_count())
 	bounty = roll_bounty(run_seed, stage) if has("bounty") else ""
 	bounty_paid = false
 	last_bounty = false
@@ -499,6 +612,8 @@ func _is_bounty(event: Dictionary) -> bool:
 
 
 func handle_event(event: Dictionary) -> void:
+	if versus:
+		versus.handle_event(event, board)
 	match event["type"]:
 		"wall_finished":
 			best_regions = maxi(best_regions, event["regions"])
@@ -676,6 +791,9 @@ func summary(victory: bool) -> Dictionary:
 		"ascension": ascension,
 		"leader": leader,
 		"mode": mode,
+		"week": week,
+		"mutators": run_mutators.duplicate(),
+		"puzzle": puzzle,
 		"goals_met": goals_met,
 		"stage": stage,
 		"victory": victory,
@@ -892,6 +1010,7 @@ func to_save() -> Dictionary:
 		"event": event, "event_offer": event_offer.duplicate(), "events": events.duplicate(true),
 		"banished": banished.duplicate(), "banishes_left": banishes_left, "streak": streak,
 		"bonus_rerolls": bonus_rerolls, "goals_met": goals_met, "paid": paid.duplicate(),
+		"run_mutators": run_mutators.duplicate(), "week": week,
 	}
 
 
@@ -943,6 +1062,12 @@ static func from_save(data: Dictionary) -> Run:
 	run.goals_met = int(data.get("goals_met", 0))
 	var saved_paid: Variant = data.get("paid", {})
 	run.paid = saved_paid.duplicate() if saved_paid is Dictionary else {}
+	for id in data.get("run_mutators", []):
+		if StageTable.MUTATORS.has(str(id)):
+			run.run_mutators.append(str(id))
+	run.week = str(data.get("week", ""))
+	if run.is_one_floe():
+		return null  # one-floe modes are never saved
 	return run
 
 

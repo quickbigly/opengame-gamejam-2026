@@ -13,16 +13,26 @@ extends Node
 ## as each stage starts, from its intro), so Continue on the title picks it up there; a stage
 ## left halfway starts again from its intro.
 ##
+## More modes (Phase 5): the Weekly challenge (the ISO week's seed and two mutators), co-op (two
+## crews on one board), puzzle floes (Puzzles: hand-made, scored in stars against a par), the
+## floe editor (scenes/game/editor.gd, test-played as a custom floe) and hot-seat versus (Versus).
+## Puzzle, custom and versus play one floe and end on its result: no upgrades, no best score, no
+## progress, nothing saved mid-run. Puzzle stars and the editor's draft are kept in the save.
+##
 ## Command-line options (after --, e.g. `dev --seed=42 --stage=6`):
 ##   --seed=N    seed for the run
 ##   --stage=N   start the run at stage N (for testing; past the last stage is Endless)
 ##   --shape=ID  play every stage on this floe shape (for testing; a FloeShape id)
 ##   --route=N   take route N (0 or 1) to the starting stage (for testing)
 
-enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE }
+enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE, EDITOR }
 
 ## The save's [run] section: a run saved between stages (SaveFile).
 const RUN_SECTION := "run"
+## The save's puzzle stars ([puzzles]: id -> {stars, walls}) and the editor's floe ([editor] draft:
+## a share code). The Weekly challenge's and co-op's bests are in [weekly] and [coop].
+const PUZZLE_SECTION := "puzzles"
+const EDITOR_SECTION := "editor"
 ## Written by `dev -Web` and `dev -WebTest` before exporting: the commit the build came from.
 const BUILD_ID_PATH := "res://build_id.txt"
 ## Pause after the last pen locks or the last life goes, before the screen changes.
@@ -45,6 +55,14 @@ var _start_route := 0
 ## [best_<difficulty>]. Today's Daily Floe best is in [daily], keyed by date.
 var _bests := {}
 var _daily_best := {}
+## This week's best in the Weekly challenge {week, score}, and co-op's best {score, stage}.
+var _weekly_best := {}
+var _coop_best := {}
+## Puzzle stars: Puzzles.id() -> {stars, walls} (the best clear).
+var _puzzle_stars := {}
+## The floe editor (scenes/game/editor.gd), and the floe it had open (a share code) when last left.
+var _editor: Node2D
+var _editor_draft := ""
 var _tutorial: Tutorial
 ## Whether settings were opened from the pause screen (else from the title).
 var _settings_from_pause := false
@@ -83,24 +101,34 @@ func _ready() -> void:
 			if _advisor and screen == Screen.PLAYING:
 				_advisor.update())
 	add_child(_field)
+	_editor = preload("res://scenes/game/editor.gd").new()
+	_editor.field = _field
+	add_child(_editor)
 	_screens = preload("res://scenes/ui/screens.gd").new()
 	add_child(_screens)
 	_screens.start_pressed.connect(_start_run)
 	_screens.daily_pressed.connect(_start_run.bind("daily"))
+	_screens.weekly_pressed.connect(_start_run.bind("weekly"))
+	_screens.coop_pressed.connect(_start_run.bind("coop"))
 	_screens.zen_pressed.connect(_start_run.bind("zen"))
+	_screens.puzzle_pressed.connect(_start_puzzle)
+	_screens.versus_pressed.connect(_start_versus.bind(-1))
+	_screens.editor_pressed.connect(_open_editor)
+	_screens.editor_test_pressed.connect(_test_floe)
+	_screens.editor_closed.connect(_close_editor)
 	_screens.seed_pressed.connect(func(value: int) -> void: _start_run("seeded", value))
 	_screens.banish_pressed.connect(_on_banish)
 	_screens.begin_pressed.connect(_begin_play)
 	_screens.continue_pressed.connect(_after_clear)
 	_screens.pick_pressed.connect(_on_pick)
 	_screens.reroll_pressed.connect(_on_reroll)
-	_screens.again_pressed.connect(func() -> void: _start_run(_last_mode, _last_seed))
-	_screens.title_pressed.connect(_show_title)
+	_screens.again_pressed.connect(_restart)
+	_screens.title_pressed.connect(_quit_play)
 	_screens.endless_pressed.connect(_go_endless)
 	_screens.settings_pressed.connect(_open_settings)
 	_screens.settings_closed.connect(_close_settings)
 	_screens.resume_pressed.connect(_resume)
-	_screens.restart_pressed.connect(func() -> void: _start_run(_last_mode, _last_seed))
+	_screens.restart_pressed.connect(_restart)
 	_screens.route_pressed.connect(_on_route)
 	_screens.trade_pressed.connect(func(index: int) -> void: _event_done(run.trade(index) if _in_event() else false))
 	_screens.gamble_pressed.connect(func() -> void: _event_done(run.gamble() if _in_event() else false))
@@ -112,6 +140,7 @@ func _ready() -> void:
 	_load_best()
 	_apply_wardrobe()
 	_screens.progress = _progress
+	_screens.puzzle_stars = _puzzle_stars
 	_show_title()
 	print("Iced In ready")
 
@@ -147,6 +176,9 @@ func _process(delta: float) -> void:
 		return
 	_end_timer -= _field.stepped_seconds if TestHooks.stepped else delta
 	if _end_timer > 0.0:
+		return
+	if run.is_one_floe():
+		_show_floe_result(run.board.state == Board.State.CLEARED)
 		return
 	if run.board.state == Board.State.CLEARED:
 		var breakdown := run.finish_stage()
@@ -199,6 +231,8 @@ func _show_title() -> void:
 		_save_progress()  # the bestiary's counts from a stage left halfway
 	screen = Screen.TITLE
 	run = null
+	_editor.close()
+	_field.refit()
 	Palette.biome = ""
 	_tutorial = null
 	_in_settings = false
@@ -216,11 +250,27 @@ func _show_title() -> void:
 	_screens.show_title(_title_bests())
 
 
-## What the title shows: each difficulty's best, and today's Daily Floe best.
+## Ends a run from the pause or result screen: back to where its mode lives (the puzzle list,
+## the editor), or the title.
+func _quit_play() -> void:
+	var mode := run.mode if run else ""
+	_show_title()
+	if mode == "puzzle":
+		_screens.show_puzzles()
+	elif mode == "custom":
+		_open_editor()
+
+
+## What the title shows: each difficulty's best, today's Daily Floe best, this week's Weekly
+## challenge best and co-op's.
 func _title_bests() -> Dictionary:
 	var bests := _bests.duplicate(true)
 	if _daily_best.get("date", "") == Run.today():
 		bests["daily"] = _daily_best
+	if _weekly_best.get("week", "") == Run.this_week():
+		bests["weekly"] = _weekly_best
+	if not _coop_best.is_empty():
+		bests["coop"] = _coop_best
 	return bests
 
 
@@ -231,7 +281,7 @@ var _last_seed := -1
 
 
 ## Starts a run. mode: "standard" (difficulty from the title), "daily" (today's seed, Normal),
-## "zen" or "seeded" (the given seed).
+## "weekly" (this week's seed and mutators, Normal), "zen", "coop" or "seeded" (the given seed).
 func _start_run(mode := "standard", seed_value := -1) -> void:
 	Audio.duck(false)
 	_in_settings = false
@@ -247,7 +297,7 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 			run_seed = seed_value if seed_value >= 0 else _seed
 	_last_mode = mode
 	_last_seed = run_seed if mode == "seeded" else -1
-	run = Run.new(run_seed, difficulty, mode)
+	run = Run.for_week(Run.this_week()) if mode == "weekly" else Run.new(run_seed, difficulty, mode)
 	run.stage = _start_stage
 	run.route = _start_route
 	run.endless = StageTable.is_endless(_start_stage)
@@ -256,11 +306,99 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 	if TestHooks.autoplay != "":
 		_advisor = Bot.new(TestHooks.autoplay, run.run_seed * 7919 + 17)
 		_advisor.advise_only = true
-	run.start_with_leader(Leaders.CREW if mode == "daily" else _progress.chosen_leader())
+	run.start_with_leader(Leaders.CREW if mode in ["daily", "weekly"] else _progress.chosen_leader())
 	_progress.apply_unlocks(run)
 	_seed = randi()
 	_save_run("stage")
 	_begin_stage()
+
+
+## Plays the run's floe or run again: the same puzzle, the editor's floe, the same versus floe, or
+## a run of the same mode (and seed, for a seeded one).
+func _restart() -> void:
+	if run and run.mode == "puzzle":
+		_start_puzzle(run.puzzle)
+	elif run and run.mode == "custom":
+		_start_floe(run.layout)
+	elif run and run.mode == "versus":
+		_start_versus(run.run_seed)
+	else:
+		_start_run(_last_mode, _last_seed)
+
+
+## A puzzle floe (Puzzles), from its intro.
+func _start_puzzle(index: int) -> void:
+	if index < 0 or index >= Puzzles.count():
+		return
+	_start_floe(Puzzles.layout(index), index)
+
+
+## A hand-made floe: a puzzle (`puzzle_index`) or the editor's (-1). Played as one stage.
+func _start_floe(floe: FloeLayout, puzzle_index := -1) -> void:
+	Audio.duck(false)
+	_in_settings = false
+	_editor.close()
+	_field.refit()
+	run = Run.for_layout(floe.copy(), puzzle_index)
+	_last_mode = run.mode
+	_advisor = null
+	_begin_stage()
+
+
+## Hot-seat versus on a floe from the stage table (Versus.floe_stage), by `seed_value` (a fresh
+## one for -1).
+func _start_versus(seed_value := -1) -> void:
+	Audio.duck(false)
+	_in_settings = false
+	var run_seed := seed_value if seed_value >= 0 else _seed
+	_seed = randi()
+	run = Run.new(run_seed, "normal", "versus")
+	run.stage = Versus.floe_stage(run_seed)
+	_last_mode = "versus"
+	_advisor = null
+	_begin_stage()
+
+
+# --- The floe editor ------------------------------------------------------------------------------
+
+## Opens the editor on the floe it last had (the save's draft), or an open floe.
+func _open_editor() -> void:
+	screen = Screen.EDITOR
+	run = null
+	_in_settings = false
+	_tutorial = null
+	Palette.biome = ""
+	Audio.music("menu")
+	var floe := FloeLayout.from_code(_editor_draft) if _editor_draft != "" else null
+	_editor.open(floe if floe else FloeLayout.new())
+	_screens.show_editor(_editor)
+
+
+## The editor's Test play: its floe as a custom one, if it's ready (else the panel says why).
+func _test_floe() -> void:
+	if screen != Screen.EDITOR:
+		return
+	if not _editor.layout.problems().is_empty():
+		Audio.play("blocked")
+		return
+	_keep_draft()
+	_start_floe(_editor.layout)
+
+
+## Leaves the editor for the modes page, keeping its floe.
+func _close_editor() -> void:
+	if screen != Screen.EDITOR:
+		return
+	_keep_draft()
+	_editor.close()
+	_field.refit()
+	_show_title()
+	_screens.show_modes()
+
+
+func _keep_draft() -> void:
+	_editor_draft = _editor.layout.to_code()
+	SaveFile.update(func(config: ConfigFile) -> void: config.set_value(EDITOR_SECTION, "draft", _editor_draft))
 
 
 ## Picks up the saved run where it was left: its next stage's intro, or the screen between two
@@ -306,7 +444,8 @@ func _begin_stage() -> void:
 	_field.running = false
 	_field.input_enabled = false
 	_field.tip = ""
-	_tutorial = Tutorial.new(run.stage) if Settings.value("tips") and Tutorial.has_tips(run.stage) else null
+	var tips: bool = Settings.value("tips") and Tutorial.has_tips(run.stage) and not run.is_one_floe() and run.mode != "coop"
+	_tutorial = Tutorial.new(run.stage) if tips else null
 	_screens.show_intro(run)
 
 
@@ -487,6 +626,18 @@ func _show_end(victory: bool) -> void:
 			new_best = run.score > before
 			_daily_best = {"date": today, "score": maxi(before, run.score)}
 			best_score = _daily_best["score"]
+		"weekly":
+			# A run from last week that ends this week keeps its best out of this week's.
+			var before: int = _weekly_best.get("score", 0) if _weekly_best.get("week", "") == run.week else 0
+			new_best = run.score > before
+			best_score = maxi(before, run.score)
+			if run.week == Run.this_week() or _weekly_best.get("week", "") == run.week:
+				_weekly_best = {"week": run.week, "score": best_score}
+		"coop":
+			var before: int = _coop_best.get("score", 0)
+			new_best = run.score > before
+			_coop_best = {"score": maxi(before, run.score), "stage": maxi(int(_coop_best.get("stage", 0)), run.stage)}
+			best_score = _coop_best["score"]
 	_save_best()
 	_log_run(victory)
 	var rewards := {}
@@ -496,6 +647,34 @@ func _show_end(victory: bool) -> void:
 		_apply_wardrobe()
 	_clear_saved_run()
 	_screens.show_end(run, victory, best_score, new_best, rewards)
+
+
+## The end of a one-floe mode: a puzzle's stars (kept when they beat the best), the editor floe's
+## walls against its par, or versus's winner.
+func _show_floe_result(cleared: bool) -> void:
+	screen = Screen.OVER
+	Audio.music("menu")
+	Audio.play("victory" if cleared else "game_over")
+	var walls := run.board.walls_started
+	var result := {"cleared": cleared, "walls": walls}
+	if run.mode == "puzzle":
+		var id := Puzzles.id(run.puzzle)
+		var best: Dictionary = _puzzle_stars.get(id, {})
+		var stars := Puzzles.stars(Puzzles.par(run.puzzle), walls, cleared)
+		result["stars"] = stars
+		result["best"] = best.duplicate()
+		var better := stars > int(best.get("stars", 0)) or (cleared and stars == int(best.get("stars", 0)) and walls < int(best.get("walls", 999)))
+		result["new_best"] = cleared and better
+		if cleared and better:
+			_puzzle_stars[id] = {"stars": stars, "walls": walls}
+			_save_puzzles()
+	_screens.show_floe_result(run, result)
+
+
+func _save_puzzles() -> void:
+	SaveFile.update(func(config: ConfigFile) -> void:
+		for id in _puzzle_stars:
+			config.set_value(PUZZLE_SECTION, id, _puzzle_stars[id]))
 
 
 func _log_run(victory: bool) -> void:
@@ -523,6 +702,17 @@ func _load_best() -> void:
 			_bests[key] = {"score": int(config.get_value(section, "score", 0)), "stage": int(config.get_value(section, "stage", 0))}
 	if config.has_section("daily"):
 		_daily_best = {"date": str(config.get_value("daily", "date", "")), "score": int(config.get_value("daily", "score", 0))}
+	if config.has_section("weekly"):
+		_weekly_best = {"week": str(config.get_value("weekly", "week", "")), "score": int(config.get_value("weekly", "score", 0))}
+	if config.has_section("coop"):
+		_coop_best = {"score": int(config.get_value("coop", "score", 0)), "stage": int(config.get_value("coop", "stage", 0))}
+	_puzzle_stars.clear()
+	if config.has_section(PUZZLE_SECTION):
+		for id in config.get_section_keys(PUZZLE_SECTION):
+			var entry: Variant = config.get_value(PUZZLE_SECTION, id)
+			if entry is Dictionary:
+				_puzzle_stars[id] = {"stars": clampi(int(entry.get("stars", 0)), 0, 3), "walls": int(entry.get("walls", 0))}
+	_editor_draft = str(config.get_value(EDITOR_SECTION, "draft", ""))
 	_progress = Progress.read_from(config)
 	var saved: Variant = SaveFile.unpack(config.get_value(RUN_SECTION, "data", ""))
 	_saved = saved if saved is Dictionary and saved.get("run") is Dictionary and Run.from_save(saved["run"]) != null else {}
@@ -537,13 +727,19 @@ func _save_best() -> void:
 			config.set_value(_best_section(key), "stage", _bests[key]["stage"])
 		if not _daily_best.is_empty():
 			config.set_value("daily", "date", _daily_best["date"])
-			config.set_value("daily", "score", _daily_best["score"]))
+			config.set_value("daily", "score", _daily_best["score"])
+		if not _weekly_best.is_empty():
+			config.set_value("weekly", "week", _weekly_best["week"])
+			config.set_value("weekly", "score", _weekly_best["score"])
+		if not _coop_best.is_empty():
+			config.set_value("coop", "score", _coop_best["score"])
+			config.set_value("coop", "stage", _coop_best["stage"]))
 
 
 ## Whether this run counts toward the progress and is saved: not a staged start (--stage,
-## --shape, --pools).
+## --shape, --pools), and not a one-floe mode (puzzle, custom, versus).
 func _records() -> bool:
-	return run != null and _start_stage == 1 and _shape_override == "" and _pools_override < 0
+	return run != null and not run.is_one_floe() and _start_stage == 1 and _shape_override == "" and _pools_override < 0
 
 
 func _save_progress() -> void:
@@ -622,7 +818,10 @@ func test_state() -> Dictionary:
 			"upgrades": run.upgrades.duplicate(), "offer": run.offer.duplicate(),
 			"rerolls_left": run.rerolls_left, "route": run.route, "fish": run.fish, "event": run.event,
 			"event_offer": run.event_offer.duplicate(), "mutators": run.mutators().duplicate(), "boss": run.boss(),
-			"biome": run.biome()}
+			"biome": run.biome(), "week": run.week, "puzzle": run.puzzle}
+		if run.versus:
+			state["run"]["versus"] = {"turn": run.versus.turn, "scores": run.versus.scores.duplicate(),
+				"walls_left": run.versus.walls_left()}
 	var board := _field.board as Board
 	if board and run:
 		var rows: Array[String] = []
@@ -659,6 +858,6 @@ func test_state() -> Dictionary:
 			"crumbling": board.crumbling().size(), "tethers": board.tethers().size(),
 			"thaw": board.thaw, "boss": board.boss, "storm_at": snappedf(board.storm_at, 0.01),
 			"frozen": board.is_frozen(), "shield_hits": board.shield_hits, "head_start": board.head_start,
-			"infinite_lives": board.infinite_lives, "blizzard": snappedf(board.blizzard_left(), 0.01),
+			"infinite_lives": board.infinite_lives, "blizzard": snappedf(board.blizzard_left(), 0.01), "crews": board.crews,
 			"rows": rows, "balls": balls, "halves": halves, "pens": pens}
 	return state

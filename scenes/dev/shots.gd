@@ -4,12 +4,14 @@ extends Node
 ## progress and saved run are never touched.
 ##   dev -Shots --out=C:/some/folder
 ##   dev -Shots --out=C:/some/folder --phase=4   just the Phase 4 screens (camp, saved run)
+##   dev -Shots --out=C:/some/folder --phase=5   just the Phase 5 modes (weekly, puzzles, editor,
+##                                               versus, co-op)
 
 const SHOTS_SAVE := "user://shots_save.cfg"
 
 var _out := "user://shots"
 var _main: Node
-## --phase=4: only that phase's screens.
+## --phase=4 or 5: only that phase's screens.
 var _phase := 0
 
 
@@ -66,6 +68,10 @@ func _tour() -> void:
 	await _wait(1.5)
 	if _phase == 4:
 		await _phase_four()
+		_finish(saved)
+		return
+	if _phase == 5:
+		await _phase_five()
 		_finish(saved)
 		return
 	await _shot("01_title")
@@ -232,6 +238,7 @@ func _tour() -> void:
 	await _phase_two(run, field)
 	await _phase_three(run)
 	await _phase_four()
+	await _phase_five()
 
 	_finish(saved)
 
@@ -537,3 +544,99 @@ func _phase_four() -> void:
 	await _shot("60_end_rewards")
 	Settings.set_value("difficulty", "normal")
 	_main._clear_saved_run()
+
+
+## Phase 5: the title's Weekly challenge, the modes page, puzzle floes (list, intro, board,
+## result, pause), the floe editor and its test play, hot-seat versus and co-op.
+func _phase_five() -> void:
+	var screens: CanvasLayer = _main._screens
+	var field: Node2D = _main._field
+	_main._show_title()
+	await _wait(0.5)
+	await _shot("70_title_weekly")
+	screens.show_modes()
+	await _wait(0.3)
+	await _shot("71_modes")
+	# Some stars already, so the list shows all three looks.
+	_main._puzzle_stars.merge({Puzzles.id(0): {"stars": 3, "walls": 1}, Puzzles.id(1): {"stars": 2, "walls": 4},
+		Puzzles.id(2): {"stars": 1, "walls": 9}, Puzzles.id(3): {"stars": 3, "walls": 2}}, true)
+	screens.puzzle_stars = _main._puzzle_stars
+	screens.show_puzzles()
+	await _wait(0.3)
+	await _shot("72_puzzles")
+	var court := 17
+	_main._start_puzzle(court)
+	await _wait(0.4)
+	await _shot("73_puzzle_intro")
+	_main._begin_play()
+	await _wait(1.2)
+	await _shot("74_puzzle_board")
+	_main._pause()
+	await _wait(0.3)
+	await _shot("75_puzzle_pause")
+	_main._resume()
+	_main.run.board.walls_started = Puzzles.par(court) + 1
+	_main._show_floe_result(true)
+	await _wait(0.4)
+	await _shot("76_puzzle_result")
+
+	# The editor, on a puzzle's floe, then with something wrong.
+	_main._show_title()
+	_main._open_editor()
+	_main._editor.load_layout(Puzzles.layout(court))
+	_main._editor.tool = "creature"
+	await _wait(0.5)
+	await _shot("77_editor")
+	var floe: FloeLayout = _main._editor.layout
+	floe.place_hole(Vector2i(6, 4))
+	_main._editor.rules_changed()
+	await _wait(0.3)
+	await _shot("78_editor_problem")
+	floe.remove_at(Vector2i(6, 4))
+	floe.name = "Court of the emperors"
+	floe.par = 6
+	_main._editor.rules_changed()
+	_main._test_floe()
+	await _wait(0.4)
+	await _shot("79_custom_intro")
+	_main._begin_play()
+	_main.run.board.walls_started = 7
+	_main._show_floe_result(true)
+	await _wait(0.4)
+	await _shot("80_custom_result")
+
+	# Hot-seat versus: the intro, the board mid-match (orange to play) and the result.
+	_main._start_versus(4)
+	await _wait(0.4)
+	await _shot("81_versus_intro")
+	_main._begin_play()
+	var versus: Versus = _main.run.versus
+	versus.scores = [1840, 2210] as Array[int]
+	versus.walls = [3, 3] as Array[int]
+	versus.breaks = [1, 0] as Array[int]
+	versus.turn = 1
+	versus.turns = 4
+	versus.walls_this_turn = 1
+	await _wait(1.2)
+	await _shot("82_versus_hud")
+	_main._show_floe_result(true)
+	await _wait(0.4)
+	await _shot("83_versus_result")
+
+	# Co-op: both crews digging at once.
+	_main._start_run("coop")
+	await _wait(0.4)
+	await _shot("84_coop_intro")
+	_main._begin_play()
+	await _wait(0.5)
+	field._try_wall(Vector2i(16, 16), false, 0)
+	field.key_cell = Vector2i(34, 12)
+	field._try_wall(Vector2i(34, 12), false, 1, false)
+	await _wait(0.8)
+	await _shot("85_coop_hud")
+
+	# The Weekly challenge's intro: its mutators on the first floe.
+	_main._start_run("weekly")
+	await _wait(0.4)
+	await _shot("86_weekly_intro")
+	_main._show_title()

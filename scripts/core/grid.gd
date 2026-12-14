@@ -23,6 +23,9 @@ extends RefCounted
 ## cell fills (a wall on thin ice is still on thin ice). Drifting bergs are filled 3 × 3 blocks
 ## that Board moves a cell at a time; a fault line (cracks) is a path across the floe that Board
 ## extends, and the floe beyond it can sink into the sea (water, like the rim).
+##
+## A hand-made floe (a puzzle, or one from the editor) is laid out cell by cell instead, by
+## from_layout: its sea, snow, terrain and pieces exactly as drawn, with no seeds.
 
 const OPEN := 0
 const FILLED := 1
@@ -126,27 +129,7 @@ func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shap
 			if kind != FloeShape.SEA:
 				land[y * width + x] = 1
 				ridge[y * width + x] = 1 if kind == FloeShape.RIDGE else 0
-	_cells.resize(count)
-	_water.resize(count)
-	_off.resize(count)
-	_open_count = 0
-	for y in height:
-		for x in width:
-			var index := y * width + x
-			if land[index] == 1:
-				_cells[index] = FILLED if ridge[index] == 1 else OPEN
-				if ridge[index] == 0:
-					_open_count += 1
-				continue
-			# Off the floe: the rim if it touches the floe, even at a corner; else water.
-			_cells[index] = FILLED
-			_off[index] = 1
-			var shore := false
-			for oy in range(maxi(y - 1, 0), mini(y + 2, height)):
-				for ox in range(maxi(x - 1, 0), mini(x + 2, width)):
-					if land[oy * width + ox] == 1:
-						shore = true
-			_water[index] = 0 if shore else 1
+	_build(land, ridge)
 	assert(_open_count > 0, "the shape leaves no open cell")
 	# A pocket cut off from the main floe (a thin tip, a corner of a broken edge) is snow from
 	# the start: otherwise the first wall would capture it for free.
@@ -180,6 +163,111 @@ func _init(grid_width := DEFAULT_WIDTH, grid_height := DEFAULT_HEIGHT, floe_shap
 		_place_bergs(hazards["berg"], pool_seed)
 	if hazards.get("cracks", false):
 		_plan_fault(pool_seed)
+
+
+## The cell layers from land (1: on the floe) and ridge (1: snow on it), by index. The grid's
+## outer ring must be off the floe. Off the floe, a cell touching it (even at a corner) is the rim,
+## the rest water.
+func _build(land: PackedByteArray, ridge: PackedByteArray) -> void:
+	var count := width * height
+	_cells.resize(count)
+	_water.resize(count)
+	_off.resize(count)
+	_open_count = 0
+	for y in height:
+		for x in width:
+			var index := y * width + x
+			if land[index] == 1:
+				_cells[index] = FILLED if ridge[index] == 1 else OPEN
+				if ridge[index] == 0:
+					_open_count += 1
+				continue
+			_cells[index] = FILLED
+			_off[index] = 1
+			var shore := false
+			for oy in range(maxi(y - 1, 0), mini(y + 2, height)):
+				for ox in range(maxi(x - 1, 0), mini(x + 2, width)):
+					if land[oy * width + ox] == 1:
+						shore = true
+			_water[index] = 0 if shore else 1
+
+
+## The board loader: a grid laid out cell by cell from a hand-made floe (FloeLayout: a puzzle, or
+## one from the editor) instead of a shape and seeds. Its igloos and breathing holes go exactly
+## where the layout puts them (an igloo only on four open cells; holes pair in the order listed,
+## each pair only if both are on open ice). With `fill_empty`, every open space no creature starts
+## in is snow from the start, as a shape's cut-off pockets are (else the first wall would pack it
+## for free); the editor shows its floe without that.
+static func from_layout(layout: FloeLayout, fill_empty := true) -> Grid:
+	var grid := Grid.new(3, 3)
+	grid.width = layout.width
+	grid.height = layout.height
+	grid.shape = "custom:%d" % absi(hash(layout.ground))
+	var count := grid.width * grid.height
+	var land := PackedByteArray()
+	land.resize(count)
+	var ridge := PackedByteArray()
+	ridge.resize(count)
+	for y in range(1, grid.height - 1):
+		for x in range(1, grid.width - 1):
+			var index := y * grid.width + x
+			var ground := layout.ground[index]
+			if ground != FloeLayout.SEA:
+				land[index] = 1
+				ridge[index] = 1 if ground == FloeLayout.SNOW else 0
+	grid._build(land, ridge)
+	grid._igloo = PackedByteArray()
+	grid._igloo.resize(count)
+	grid.igloos.clear()
+	for at in layout.igloos:
+		var fits := true
+		for dy in 2:
+			for dx in 2:
+				if grid.is_filled(at + Vector2i(dx, dy)):
+					fits = false
+		if not fits:
+			continue
+		for dy in 2:
+			for dx in 2:
+				var index := grid.index_of(at + Vector2i(dx, dy))
+				grid._cells[index] = FILLED
+				grid._igloo[index] = 1
+				grid._open_count -= 1
+		grid.igloos.append(at)
+	if fill_empty:
+		var regions := grid.find_regions()
+		var occupied := {}
+		for creature in layout.creatures:
+			var region := regions.region_at(Vector2i((creature["at"] as Vector2).floor()))
+			if region != Grid.Regions.NONE:
+				occupied[region] = true
+		if not occupied.is_empty():
+			for index in count:
+				var region := regions.labels[index]
+				if region != Grid.Regions.NONE and not occupied.has(region):
+					grid._cells[index] = FILLED
+					grid._open_count -= 1
+	grid._fixed = grid._cells.duplicate()
+	grid.playable_area = grid._open_count
+	grid._terrain = PackedByteArray()
+	grid._terrain.resize(count)
+	for index in count:
+		if grid._cells[index] == OPEN and layout.terrain[index] != TERRAIN_HOLE:
+			grid._terrain[index] = layout.terrain[index]
+	grid._berg = PackedByteArray()
+	grid._berg.resize(count)
+	grid._hole_partner = {}
+	for i in range(0, layout.holes.size() - 1, 2):
+		var a := layout.holes[i]
+		var b := layout.holes[i + 1]
+		if grid.is_filled(a) or grid.is_filled(b) or a == b:
+			continue
+		grid._hole_partner[grid.index_of(a)] = grid.index_of(b)
+		grid._hole_partner[grid.index_of(b)] = grid.index_of(a)
+		grid._terrain[grid.index_of(a)] = TERRAIN_HOLE
+		grid._terrain[grid.index_of(b)] = TERRAIN_HOLE
+	grid._links_at = -1
+	return grid
 
 
 ## Sets up to `count` igloos, each with IGLOO_CLEARANCE of open ice around it, so walls can

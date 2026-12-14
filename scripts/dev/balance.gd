@@ -15,6 +15,9 @@ extends SceneTree
 ##   dev -Balance --tune=limit:1.4,lives:5  replaces some of the difficulty's numbers (limit,
 ##                                      speed, lives, cap), to try a tuning before setting it
 ##   dev -Balance --stage=8:limit:0.06,balls:6  replaces some of a stage's numbers in the table
+##   dev -Balance --mode=weekly         plays another mode: weekly (a different ISO week each run,
+##                                      with its mutators), coop (two bots, one per crew), or
+##                                      versus (hot-seat matches: who wins, how many turns)
 ##   dev -Balance --strength            upgrade strength: the same seeds played as normal runs,
 ##                                      then holding each upgrade (3 stacks if it stacks) from
 ##                                      the start; average tier unless --tiers names one;
@@ -52,6 +55,8 @@ var _difficulty := "normal"
 var _leader := Leaders.CREW
 ## Play with a new player's unlock tree (Unlocks): the starting upgrades, creatures and floes.
 var _locked := false
+## Run.MODES: standard, weekly, coop; versus has its own report.
+var _mode := "standard"
 
 ## Per tier: list of run summaries (Run.summary() plus "stalled", "minutes", "bot").
 var _results := {}
@@ -75,6 +80,7 @@ func _initialize() -> void:
 			"difficulty": _difficulty = parts[1]
 			"leader": _leader = parts[1]
 			"locked": _locked = true
+			"mode": _mode = parts[1]
 			"no-terrain": Run.no_terrain = parts[1] if parts.size() > 1 else "all"
 			"tune":
 				for pair in parts[1].split(","):
@@ -91,6 +97,10 @@ func _initialize() -> void:
 	var started := Time.get_ticks_msec()
 	if _strength:
 		_write(_strength_report(_tiers[0] if _tiers.size() == 1 else "average", started))
+		quit()
+		return
+	if _mode == "versus":
+		_write(_versus_report())
 		quit()
 		return
 	for tier in _tiers:
@@ -159,8 +169,61 @@ func _strength_report(tier: String, started: int) -> String:
 	return "\n".join(lines)
 
 
+## Hot-seat versus: one bot plays both seats of each match (so the seats are equal players), on
+## the floe the seed picks. Reports who wins and how long matches run.
+func _versus_report() -> String:
+	var lines: Array[String] = ["# Versus report", ""]
+	lines.append("%d matches per tier, seeds from %d. One bot plays both seats." % [_runs, _seed])
+	lines.append("")
+	lines.append("| Tier | Blue wins | Orange wins | Draws | Turns | Walls | Breaks | Stalls |")
+	lines.append("|---|---|---|---|---|---|---|---|")
+	for tier in _tiers:
+		var wins := [0, 0, 0]
+		var turns := 0
+		var walls := 0
+		var breaks := 0
+		var stalls := 0
+		for i in _runs:
+			var seed_value := _seed + i
+			var run := Run.new(seed_value, "normal", "versus")
+			run.stage = Versus.floe_stage(seed_value)
+			var board := run.start_stage()
+			var bot := Bot.new(tier, seed_value * 7919 + 17)
+			bot.begin(board)
+			while board.state == Board.State.PLAYING and board.time < STAGE_TIME_CAP:
+				board.step()
+				for event in board.take_events():
+					run.handle_event(event)
+				bot.update()
+				for event in board.take_events():
+					run.handle_event(event)
+			if board.state != Board.State.CLEARED:
+				stalls += 1
+				continue
+			wins[run.versus.winner() + 1] += 1
+			turns += run.versus.turns
+			walls += board.walls_started
+			breaks += run.versus.breaks[0] + run.versus.breaks[1]
+		var played := maxi(1, _runs - stalls)
+		lines.append("| %s | %d%% | %d%% | %d%% | %.1f | %.1f | %.1f | %d |" % [tier, 100 * wins[1] / played,
+			100 * wins[2] / played, 100 * wins[0] / played, turns / float(played), walls / float(played),
+			breaks / float(played), stalls])
+		print("%-8s blue %d, orange %d, draws %d, stalls %d" % [tier, wins[1], wins[2], wins[0], stalls])
+	return "\n".join(lines) + "\n"
+
+
+func _new_run(seed_value: int) -> Run:
+	match _mode:
+		"weekly":
+			return Run.for_week("2026-W%02d" % (posmod(seed_value, 52) + 1))  # always at Normal
+		"standard":
+			return Run.new(seed_value, _difficulty)
+		_:
+			return Run.new(seed_value, _difficulty, _mode)
+
+
 func _play(tier: String, seed_value: int, start_upgrades := {}) -> Dictionary:
-	var run := Run.new(seed_value, _difficulty)
+	var run := _new_run(seed_value)
 	run.pools_override = _pools
 	run.start_with_leader(_leader)
 	if _locked:
@@ -170,18 +233,27 @@ func _play(tier: String, seed_value: int, start_upgrades := {}) -> Dictionary:
 	run.lives += int(start_upgrades.get("spare", 0))
 
 	var bot := Bot.new(tier, seed_value * 7919 + 17)
+	# Co-op: a second bot on the other crew.
+	var partner: Bot = null
+	if run.mode == "coop":
+		partner = Bot.new(tier, seed_value * 6421 + 5)
+		partner.crew = 1
 	var picker := RandomNumberGenerator.new()
 	picker.seed = seed_value * 104729 + 3
 	var minutes := 0.0
 	while true:
 		var board := run.start_stage()
 		bot.begin(board)
+		if partner:
+			partner.begin(board)
 		var stalled := false
 		while board.state == Board.State.PLAYING:
 			board.step()
 			for event in board.take_events():
 				run.handle_event(event)
 			bot.update()
+			if partner:
+				partner.update()
 			if board.time > STAGE_TIME_CAP:
 				stalled = true
 				break

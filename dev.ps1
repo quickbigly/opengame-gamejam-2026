@@ -19,6 +19,8 @@
 .EXAMPLE
     .\dev.ps1 -Balance --runs=50 --out=docs/balance-latest.md
 .EXAMPLE
+    .\dev.ps1 -Puzzles        # solve the puzzle floes with the bot: par walls and solutions
+.EXAMPLE
     .\dev.ps1 -Sounds         # regenerate the synthesised sounds and music in audio/ (about a minute)
 .EXAMPLE
     .\dev.ps1 -Shots --out=C:/temp/shots   # screenshot tour of every screen
@@ -40,6 +42,7 @@ param(
     [switch]$Setup,
     [switch]$Test,
     [switch]$Balance,
+    [switch]$Puzzles,
     [switch]$Sounds,
     [switch]$Shots,
     [switch]$Film,
@@ -306,6 +309,8 @@ if ($Setup) {
     Write-Host "Film written to $video"
 } elseif ($Balance) {
     & $GodotConsole --headless --path $ProjectDir --script res://scripts/dev/balance.gd -- @ExtraArgs
+} elseif ($Puzzles) {
+    & $GodotConsole --headless --path $ProjectDir --script res://scripts/dev/solve_puzzles.gd -- @ExtraArgs
 } elseif ($Editor) {
     & $GodotExe --path $ProjectDir --editor
 } elseif ($ExtraArgs) {

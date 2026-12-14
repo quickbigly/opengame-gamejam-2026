@@ -7,6 +7,11 @@ extends Node2D
 ## Effects run on wall-clock time, so they keep fading while the board is held by a hit-stop or
 ## a pause. Reduced motion (Settings) turns off shake, particles, rings, the capture sweep's
 ## stagger and the moving stripes; fades stay.
+##
+## Modes (Phase 5): in co-op the mouse digs for the blue crew and the keyboard cursor for the
+## orange one, each with its own direction and wall slot; in hot-seat versus each wall is dug by
+## the crew whose turn it is. Both colour every wall by its crew. Puzzle and custom floes show
+## their walls against par; versus shows both crews' scores and whose turn it is.
 
 signal board_event(event: Dictionary)
 ## The player switched the wall direction.
@@ -68,6 +73,9 @@ var input_enabled := false
 var vertical := false
 ## With Diagonal Walls, 1 or 2 when the next wall runs on a diagonal (Board.wall_directions).
 var diagonal := 0
+## Co-op: the keyboard crew's own direction (the mouse crew's is `vertical` and `diagonal`).
+var key_vertical := true
+var key_diagonal := 0
 var hover_cell := Vector2i(-1, -1)
 ## Where the last mouse event put the pointer, in viewport pixels. Read from events, not the OS
 ## cursor, so pushed events (scenes/dev/film.gd) aim exactly like a real mouse.
@@ -190,6 +198,10 @@ func show_board(new_board: Board, new_run: Run) -> void:
 	_floaters.clear()
 	_locks_this_stage = 0
 	_ripples.clear()
+	if _coop():
+		# The keyboard crew starts at the floe's middle, aiming, each stage.
+		_key_aiming = true
+		key_cell = Vector2i(board.grid.width / 2, board.grid.height / 2)
 	for cell in board.grid.pool_cells():
 		if hash(Vector2i(cell)) % 3 == 0:
 			_ripples.append(cell)
@@ -289,7 +301,9 @@ func _emit(event: Dictionary) -> void:
 	board_event.emit(event)
 	if run == null:
 		return
-	if event["type"] == "wall_finished" and run.score > score_before:
+	if run.versus and event["type"] == "wall_finished" and not run.versus.last.is_empty():
+		_versus_floaters(event)
+	elif event["type"] == "wall_finished" and run.score > score_before and not run.is_one_floe():
 		var at := _wall_point(event["wall_id"])
 		var text := "+" + Run.thousands(run.score - score_before)
 		if event["regions"] >= 2:
@@ -300,12 +314,28 @@ func _emit(event: Dictionary) -> void:
 		if run.has("streak") and run.streak >= 2:
 			text += "   Streak ×%d" % run.streak
 		_float(text, at, Palette.c("text"), 18)
-	if run.level > level_before:
+	if run.level > level_before and not run.is_one_floe():
 		Audio.play("level_up")
 		var bar := _xp_bar_rect()
 		_float("Level up!", bar.get_center() + Vector2(0, 90), Palette.c("xp"), 20)
 		_burst(bar.get_center(), Palette.c("xp"), 24, 160.0)
 		_ring(bar.get_center(), 10.0, 90.0, 0.6, Palette.c("xp"))
+
+
+## Versus: the points a wall scored, for its crew, and whose turn it is now if it changed.
+func _versus_floaters(event: Dictionary) -> void:
+	var last: Dictionary = run.versus.last
+	var at := _wall_point(event["wall_id"])
+	if last["points"] > 0:
+		var text := "+%s  %s" % [Run.thousands(last["points"]), Versus.player_name(last["player"])]
+		if event["regions"] >= 2:
+			text += "   Combo ×%d" % event["regions"]
+		_float(text, at, _crew_color(last["player"]), 18)
+	if last["ended_turn"] and board.state == Board.State.PLAYING:
+		var turn: int = run.versus.turn
+		_float("%s's turn" % Versus.player_name(turn), _field_rect().get_center() + Vector2(0, -60), _crew_color(turn), 24)
+		Audio.play("turn", 0.9 if turn == 0 else 1.2)
+	run.versus.last = {}
 
 
 func _on_event(event: Dictionary) -> void:
@@ -334,7 +364,8 @@ func _on_event(event: Dictionary) -> void:
 				_shake = SHAKE_BREAK
 				_hit_stop = HIT_STOP
 				Audio.play("break")
-				_float("Crack!" if board.infinite_lives else "-1 mitten", rect.get_center(), Palette.c("bad"), 20)
+				var cracked := "Turn over!" if run and run.versus else "Crack!"
+				_float(cracked if board.infinite_lives else "-1 mitten", rect.get_center(), Palette.c("bad"), 20)
 				_shards(event["rect"])
 		"half_shielded":
 			var at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
@@ -482,7 +513,7 @@ func _on_event(event: Dictionary) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouse:
 		_pointer = event.position
-		if event is InputEventMouseMotion:
+		if event is InputEventMouseMotion and not _coop():
 			_key_aiming = false
 	if input_enabled and board and _keyboard_cursor_input(event):
 		get_viewport().set_input_as_handled()
@@ -494,14 +525,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			_try_wall(_cell_at(_mouse()), event.shift_pressed)
+			_try_wall(_cell_at(_mouse()), event.shift_pressed, _turn_crew())
 			get_viewport().set_input_as_handled()
 		elif event.button_index == MOUSE_BUTTON_RIGHT and not TestHooks.planted("no_right_turn"):
 			_turn()
 			get_viewport().set_input_as_handled()
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_SPACE:
-			_turn()
+			_turn(1 if _coop() else 0)
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_H:
 			Settings.set_value("show_controls", not Settings.value("show_controls"))
@@ -561,14 +592,14 @@ func _camera_input(event: InputEvent) -> bool:
 
 ## Whether the keyboard cursor is on and aiming now.
 func _keys_aim() -> bool:
-	return _key_aiming and Settings.value("keyboard_cursor")
+	return _key_aiming and Settings.value("keyboard_cursor") and not _coop()
 
 
 ## The keyboard cursor (Settings' "Arrow keys aim"): the arrow keys move a cell cursor, each to
 ## the grid direction that runs most nearly that way on screen; Enter digs there (Shift+Enter a
 ## + wall). The view follows the cursor. Returns whether it used the event.
 func _keyboard_cursor_input(event: InputEvent) -> bool:
-	if not (event is InputEventKey and event.pressed) or not Settings.value("keyboard_cursor"):
+	if not (event is InputEventKey and event.pressed) or not (Settings.value("keyboard_cursor") or _coop()):
 		return false
 	var screen_way := Vector2.ZERO
 	match event.keycode:
@@ -581,7 +612,10 @@ func _keyboard_cursor_input(event: InputEvent) -> bool:
 				return true
 			if not _key_aiming:
 				_start_key_cursor()
-			_try_wall(key_cell, event.shift_pressed)
+			if _coop():
+				_try_wall(key_cell, event.shift_pressed, 1, key_vertical, key_diagonal)
+			else:
+				_try_wall(key_cell, event.shift_pressed, _turn_crew())
 			return true
 		_:
 			return false
@@ -600,11 +634,13 @@ func _keyboard_cursor_input(event: InputEvent) -> bool:
 	return true
 
 
-## Puts the keyboard cursor where the pointer is (or the floe's centre) and gives it the aim.
+## Puts the keyboard cursor where the pointer is (or the floe's centre; in co-op, always the
+## centre, as the mouse is the other crew's) and gives it the aim.
 func _start_key_cursor() -> void:
 	_key_aiming = true
 	var under := _cell_at(_mouse())
-	key_cell = under if board.grid.in_bounds(under) else Vector2i(board.grid.width / 2, board.grid.height / 2)
+	var centre := Vector2i(board.grid.width / 2, board.grid.height / 2)
+	key_cell = under if board.grid.in_bounds(under) and not _coop() else centre
 
 
 ## Pans the view so the keyboard cursor stays CURSOR_MARGIN inside the window.
@@ -621,7 +657,7 @@ func _follow_key_cell() -> void:
 func _pan_with_keys(delta: float) -> void:
 	if not (input_enabled and board):
 		return
-	var arrows: bool = not Settings.value("keyboard_cursor")
+	var arrows: bool = not Settings.value("keyboard_cursor") and not _coop()
 	var push := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or (arrows and Input.is_key_pressed(KEY_LEFT)):
 		push.x += 1.0
@@ -640,6 +676,33 @@ func _camera_moved() -> void:
 	_meter_key = ""  # meters are placed in canvas pixels; place them again
 
 
+## Fits the whole board inside `area` (canvas pixels) and makes that the view C returns to (the
+## floe editor leaves room for its panel).
+func fit_to(area: Rect2) -> void:
+	iso.fit(area)
+	_camera_moved()
+
+
+## Back to the game's own fit.
+func refit() -> void:
+	fit_to(FIT_AREA)
+
+
+## The cell under a canvas point.
+func cell_under(point: Vector2) -> Vector2i:
+	return _cell_at(get_global_transform_with_canvas().affine_inverse() * point)
+
+
+## Co-op: two crews, the mouse's and the keys'.
+func _coop() -> bool:
+	return run != null and run.mode == "coop"
+
+
+## The crew a wall dug now belongs to: the player whose turn it is in versus, else the mouse's (0).
+func _turn_crew() -> int:
+	return run.versus.turn if run and run.versus else 0
+
+
 ## The part of the canvas the 3D board shows through, and where the pointer picks cells: all of
 ## it. A zoomed board runs under the HUD, whose text has a dark edge so it reads over the ice.
 func _iso_window() -> Rect2:
@@ -652,20 +715,29 @@ func _mouse() -> Vector2:
 
 
 ## Space: the next wall turns. With Diagonal Walls it cycles across, down, then the diagonals.
-func _turn() -> void:
+## `crew` 1 turns the keyboard crew's wall in co-op.
+func _turn(crew := 0) -> void:
+	var now_vertical := key_vertical if crew == 1 else vertical
+	var now_diagonal := key_diagonal if crew == 1 else diagonal
 	if board and board.diagonal_walls:
 		var order := [[false, 0], [true, 0], [false, 1], [false, 2]]
 		var at := 0
 		for i in order.size():
-			if order[i][0] == vertical and order[i][1] == diagonal:
+			if order[i][0] == now_vertical and order[i][1] == now_diagonal:
 				at = i
 		var next: Array = order[(at + 1) % order.size()]
-		vertical = next[0]
-		diagonal = next[1]
+		now_vertical = next[0]
+		now_diagonal = next[1]
 	else:
-		vertical = not vertical
-		diagonal = 0
-	Audio.play("turn", 1.12 if vertical or diagonal != 0 else 1.0)
+		now_vertical = not now_vertical
+		now_diagonal = 0
+	if crew == 1:
+		key_vertical = now_vertical
+		key_diagonal = now_diagonal
+	else:
+		vertical = now_vertical
+		diagonal = now_diagonal
+	Audio.play("turn", 1.12 if now_vertical or now_diagonal != 0 else 1.0)
 	turned.emit()
 
 
@@ -679,15 +751,20 @@ func _pointer_cells() -> Vector2:
 	return Vector2(-1, -1)
 
 
-func _try_wall(cell: Vector2i, cross: bool) -> void:
-	var blocker := board.start_blocker(cell)
-	if board.start_wall(cell, vertical, cross, diagonal if board.diagonal_walls else 0):
+## Digs a wall at a cell for a crew, its way (`along`: vertical; `slant`: diagonal), by default the
+## way the mouse crew's next wall runs.
+func _try_wall(cell: Vector2i, cross: bool, crew := 0, along: Variant = null, slant: Variant = null) -> void:
+	var wall_vertical: bool = vertical if along == null else along
+	var wall_diagonal: int = diagonal if slant == null else slant
+	var blocker := board.start_blocker(cell, crew)
+	if board.start_wall(cell, wall_vertical, cross, wall_diagonal if board.diagonal_walls else 0, crew):
 		return
 	if board.grid.in_bounds(cell) and board.state == Board.State.PLAYING:
 		Audio.play("blocked")
 		_floor_ring(Vector2(cell) + Vector2(0.5, 0.5), 4.0, 18.0, 0.25, Palette.c("bad"))
 		# Say why, at most twice a second: a refused click otherwise does nothing a player can read.
-		var why: String = {"busy": "Wall still building", "ball": "A penguin is in the way", "wall": "A wall is in the way",
+		var busy := "Your crew is still digging" if _coop() else "Wall still building"
+		var why: String = {"busy": busy, "ball": "A penguin is in the way", "wall": "A wall is in the way",
 			"pool": "Too slushy: start on solid ice", "tether": "A mated pair's tether is in the way"}.get(blocker, "")
 		if why != "" and _now - _last_refusal > 0.5:
 			_last_refusal = _now
@@ -862,7 +939,8 @@ func _draw() -> void:
 	if run:
 		if not TestHooks.planted("no_meter") and not menu_open:
 			_draw_pen_meters()
-		_draw_xp_bar()
+		if not run.is_one_floe():
+			_draw_xp_bar()
 	if not menu_open:
 		_draw_floaters()
 		_draw_tip()
@@ -921,25 +999,42 @@ func _draw_strip(points: PackedVector2Array, color: Color, width: float) -> void
 ## mark beside the cursor still shows which way the next wall will grow.
 func _draw_preview() -> void:
 	_preview_mode = "none"
-	if board.state != Board.State.PLAYING or not board.grid.in_bounds(hover_cell):
+	if board.state != Board.State.PLAYING:
+		return
+	if _coop():
+		# The keyboard crew's cursor, outlined in its parka, and its own wall's path.
+		if _key_aiming:
+			_draw_cells_rect(Rect2(key_cell, Vector2.ONE).grow(0.12), _crew_color(1), 3.0)
+			var mode_now := _preview_mode
+			_draw_preview_at(key_cell, key_vertical, key_diagonal, 1, false)
+			_preview_mode = mode_now
+		if board.grid.in_bounds(hover_cell):
+			_draw_cells_rect(Rect2(hover_cell, Vector2.ONE).grow(0.12), _crew_color(0), 2.0)
+	if not board.grid.in_bounds(hover_cell):
 		return
 	if _keys_aim():
 		# The keyboard cursor: a bright outline on its cell, wherever it is.
 		_draw_cells_rect(Rect2(key_cell, Vector2.ONE).grow(0.12), Palette.c("text"), 2.5)
+	_draw_preview_at(hover_cell, vertical, diagonal, _turn_crew(), true)
+
+
+## One crew's preview at a cell, its way. `pointer`: the mouse's (its direction mark follows the
+## pointer over a filled cell).
+func _draw_preview_at(cell: Vector2i, along: bool, slant: int, crew: int, pointer: bool) -> void:
 	var dim := Palette.c("text_dim")
-	var cell_rect := Rect2(hover_cell, Vector2.ONE)
+	var cell_rect := Rect2(cell, Vector2.ONE)
 	var origin := _rect_to_screen(cell_rect)
-	if board.grid.is_filled(hover_cell):
+	if board.grid.is_filled(cell):
 		_preview_mode = "filled"
-		if _shows_direction():
-			_draw_direction_icon(_mouse() + Vector2(20, 18), dim)
+		if _shows_direction() and pointer:
+			_draw_direction_icon(_mouse() + Vector2(20, 18), dim, self, along, slant)
 		return
-	var blocker := board.start_blocker(hover_cell)
+	var blocker := board.start_blocker(cell, crew)
 	var old_red := blocker == "busy" and TestHooks.planted("red_busy_preview")
 	if blocker == "busy" and not old_red:
 		_preview_mode = "busy"
 		_draw_cells_rect(cell_rect, Color(dim, 0.7), 1.5)
-		_draw_direction_icon(origin.get_center() + Vector2(20, 18), dim)
+		_draw_direction_icon(origin.get_center() + Vector2(20, 18), dim, self, along, slant)
 		return
 	var color := Palette.c("preview") if blocker == "" else Palette.c("preview_blocked")
 	_preview_mode = "ok" if blocker == "" else "blocked"
@@ -948,8 +1043,8 @@ func _draw_preview() -> void:
 		_draw_cells_rect(cell_rect, Color(color, color.a * 2.5), 2.0)
 		return
 	var cross := board.crossbeam and Input.is_key_pressed(KEY_SHIFT)
-	for direction in Board.wall_directions(vertical, cross, 0 if cross or not board.diagonal_walls else diagonal):
-		var half := WallHalf.new(0, hover_cell, direction)
+	for direction in Board.wall_directions(along, cross, 0 if cross or not board.diagonal_walls else slant):
+		var half := WallHalf.new(0, cell, direction)
 		half.length = half.target_length(board.grid)
 		if half.is_diagonal():
 			for box in half.boxes().slice(1):
@@ -968,11 +1063,13 @@ func _shows_direction() -> bool:
 
 
 ## A small bar the way the next wall will grow: along the grid axis the wall will follow, as
-## drawn on screen.
-func _draw_direction_icon(centre: Vector2, color: Color, ci: CanvasItem = self) -> void:
-	var along := iso.axis(vertical)
-	if diagonal != 0 and board and board.diagonal_walls:
-		along = (iso.axis(false) + iso.axis(true) * (1.0 if diagonal == 1 else -1.0)).normalized()
+## drawn on screen. `way` and `slant` default to the mouse crew's direction.
+func _draw_direction_icon(centre: Vector2, color: Color, ci: CanvasItem = self, way: Variant = null, slant: Variant = null) -> void:
+	var wall_vertical: bool = vertical if way == null else way
+	var wall_diagonal: int = diagonal if slant == null else slant
+	var along := iso.axis(wall_vertical)
+	if wall_diagonal != 0 and board and board.diagonal_walls:
+		along = (iso.axis(false) + iso.axis(true) * (1.0 if wall_diagonal == 1 else -1.0)).normalized()
 	var long := along * 9.0
 	var short := along.orthogonal() * 3.0
 	ci.draw_line(centre - long, centre + long, color, 3.0)
@@ -980,8 +1077,16 @@ func _draw_direction_icon(centre: Vector2, color: Color, ci: CanvasItem = self) 
 	ci.draw_line(centre + long - short, centre + long + short, color, 2.0)
 
 
+## A growing half's colour: its crew's parka. Two crews share a wall (blue digs up and left, orange
+## down and right), except in co-op and versus, where each wall is one crew's.
 func _half_color(half: WallHalf) -> Color:
+	if run and (run.versus or _coop()):
+		return _crew_color(board.wall_crew(half.wall_id))
 	return Palette.c("half_a") if half.direction.x + half.direction.y < 0 else Palette.c("half_b")
+
+
+static func _crew_color(crew: int) -> Color:
+	return Palette.c("half_a") if crew == 0 else Palette.c("half_b")
 
 
 ## Outlines around the top of each growing 3D wall (which has its own colour and stripes): a
@@ -1491,7 +1596,8 @@ func _hud_key() -> String:
 		menu_open, Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
 		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage(),
 		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor"),
-		_boss_line()[0], run.mutators()]
+		_boss_line()[0], run.mutators()] + " %s %s %d %s %s" % [str(run.versus.scores) + str(run.versus.turn) + str(run.versus.walls_left()) if run.versus else "",
+		key_vertical, board.walls_started, key_diagonal, run.puzzle]
 
 
 func _draw_hud_layer() -> void:
@@ -1508,6 +1614,9 @@ func _hud_view() -> Vector2:
 
 
 func _draw_hud(ci: CanvasItem) -> void:
+	if run.versus:
+		_draw_versus_hud(ci)
+		return
 	var view := _hud_view()
 	var c_text := Palette.c("text")
 	var c_dim := Palette.c("text_dim")
@@ -1546,10 +1655,23 @@ func _draw_hud(ci: CanvasItem) -> void:
 	var right := view.x - HUD_MARGIN
 	var endless := run.is_endless_stage()
 	var stage := "Endless %d" % (run.stage - run.stage_count()) if endless else "Stage %d / %d" % [run.stage, run.stage_count()]
-	if run.mode == "daily":
-		stage = "Daily  ·  " + stage
+	match run.mode:
+		"daily": stage = "Daily  ·  " + stage
+		"weekly": stage = "Weekly  ·  " + stage
+		"coop": stage = "Co-op  ·  " + stage
+		"puzzle": stage = "Puzzle %d  ·  %s" % [run.puzzle + 1, Puzzles.puzzle_name(run.puzzle)]
+		"custom": stage = run.layout.name if run.layout.name != "" else "Your floe"
 	UiStyle.draw_caps(ci, Vector2(right - 300.0, 20), stage, c_dim, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	UiStyle.draw_text(ci, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	if run.layout:
+		# Hand-made floes count walls against par instead of points.
+		var par := run.layout.par
+		var walls_text := "Walls %d" % board.walls_started + ("  /  par %d" % par if par > 0 else "")
+		var over := par > 0 and board.walls_started > par
+		UiStyle.draw_text(ci, Vector2(right - 300.0, 46), walls_text, heading, 26, Palette.c("xp") if over else c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+		if over:
+			UiStyle.draw_caps(ci, Vector2(right - 300.0, 66), "Over par", Palette.c("xp"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	else:
+		UiStyle.draw_text(ci, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
 	# The stage's goal under the score: dim while open, green once met, red once out of reach,
 	# and each says so in words, so it never reads by colour alone.
 	var goal_state := run.goal_state()
@@ -1585,6 +1707,33 @@ func _draw_hud(ci: CanvasItem) -> void:
 	if not menu_open:
 		_draw_controls(ci)
 		_draw_active(ci)
+
+
+## Versus: each crew's score in its corner, in its colour and by name; whose turn it is, and the
+## walls left in it, under the huddle count. The turn is said in words as well as colour.
+func _draw_versus_hud(ci: CanvasItem) -> void:
+	var view := _hud_view()
+	var heading := UiStyle.heading()
+	var versus := run.versus
+	for player in 2:
+		var mine := versus.turn == player
+		var x := HUD_MARGIN if player == 0 else view.x - HUD_MARGIN - 300.0
+		var align := HORIZONTAL_ALIGNMENT_LEFT if player == 0 else HORIZONTAL_ALIGNMENT_RIGHT
+		var label := Versus.player_name(player) + ("  ·  your turn" if mine else "")
+		UiStyle.draw_caps(ci, Vector2(x, 20), label, _crew_color(player) if mine else Palette.c("text_dim"), 300.0, align)
+		UiStyle.draw_text(ci, Vector2(x, 46), Run.thousands(versus.scores[player]), heading, 26, _crew_color(player), 300.0, align)
+	var locked := board.locked_count()
+	var count := "%d / %d" % [locked, board.balls.size()]
+	var count_width := heading.get_string_size(count, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
+	var left := view.x * 0.5 - (count_width + 26.0) * 0.5
+	var all_in := locked == board.balls.size()
+	ci.draw_texture(Sprites.icon("lock", 20.0, Palette.c("good") if all_in else Palette.c("text_dim")), Vector2(left, 20))
+	UiStyle.draw_text(ci, Vector2(left + 26.0, 39), count, heading, 24, Palette.c("good") if all_in else Palette.c("text"))
+	if not menu_open:
+		var left_walls := versus.walls_left()
+		var turn_text := "%s  ·  %d wall%s left this turn" % [Versus.player_name(versus.turn), left_walls, "" if left_walls == 1 else "s"]
+		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, 66), turn_text, _crew_color(versus.turn), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
+		_draw_controls(ci)
 
 
 ## The HUD's boss line: [text, colour]; text "" when there's no boss.
@@ -1627,6 +1776,10 @@ func _draw_controls(ci: CanvasItem) -> void:
 	var lines := [[["Click"], "build"], [["Space"], "turn"]]
 	if keys:
 		lines = [[["Arrows"], "aim"], [["Enter"], "build"], [["Space"], "turn"]]
+	if _coop():
+		# Two crews: the mouse's (blue) and the keys' (orange), each named on its line.
+		lines = [[["Click"], "blue crew builds"], [["Right-click"], "blue turns"], [["Arrows"], "orange crew aims"],
+			[["Enter"], "orange builds"], [["Space"], "orange turns"]]
 	if board.crossbeam:
 		lines.append([["Shift", "+", "Enter" if keys else "Click"], "cross"])
 	if board.diagonal_walls:
@@ -1639,12 +1792,20 @@ func _draw_controls(ci: CanvasItem) -> void:
 		var at := Vector2(HUD_MARGIN, y)
 		var keys_width := UiStyle.draw_keys(ci, at, line[0])
 		UiStyle.draw_text(ci, at + Vector2(keys_width + 8.0, 16.0), line[1], _font, 14, Palette.c("text_dim"))
-		if line[0][0] == "Space" and _shows_direction():
-			# Which way the next wall grows, always in view.
+		var mark_crew := -1
+		if _coop():
+			mark_crew = 0 if line[0][0] == "Right-click" else (1 if line[0][0] == "Space" else -1)
+		elif line[0][0] == "Space":
+			mark_crew = 0
+		if mark_crew >= 0 and _shows_direction():
+			# Which way the next wall grows, always in view (each crew's, in co-op).
 			var word_width := _font.get_string_size(line[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 			var centre := at + Vector2(keys_width + word_width + 30.0, 10.0)
-			_direction_mark = Rect2(centre - Vector2(14, 14), Vector2(28, 28))
-			_draw_direction_icon(centre, Palette.c("text"), ci)
+			if mark_crew == 0:
+				_direction_mark = Rect2(centre - Vector2(14, 14), Vector2(28, 28))
+				_draw_direction_icon(centre, _crew_color(0) if _coop() else Palette.c("text"), ci)
+			else:
+				_draw_direction_icon(centre, _crew_color(1), ci, key_vertical, key_diagonal)
 		y += 28.0
 
 
