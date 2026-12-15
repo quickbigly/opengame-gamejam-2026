@@ -62,6 +62,14 @@ const ART := {
 	"crew": [
 		'<path d="M22 6L25 30" stroke="#6b4a2f" stroke-width="2" stroke-linecap="round"/><path d="M21 29L29 29L27.5 36L22.5 36Z" fill="#9fb3c4"/><rect x="5" y="15" width="15" height="16" rx="5" fill="{c}"/><rect x="6" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><rect x="14" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><path d="M17 19L23 16" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="12.5" cy="10" r="7" fill="{c}"/>{parka}<circle cx="13.5" cy="10.5" r="4.5" fill="#f1c9a2"/><circle cx="15" cy="10" r=".9" fill="#2a1b15"/>',
 		30, 38],
+	# The crew after a wall: cheering with the shovel held high on a capture, slumped over with it
+	# dropped when a half breaks. Same figure and parka as "crew".
+	"crew_cheer": [
+		'<path d="M23.5 7L22 18" stroke="#6b4a2f" stroke-width="2" stroke-linecap="round"/><path d="M20 1L27.5 1L26.5 7L21 7Z" fill="#9fb3c4"/><rect x="5" y="15" width="15" height="16" rx="5" fill="{c}"/><rect x="6" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><rect x="14" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><path d="M7 19L3 8" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><path d="M18 19L22 12" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="12.5" cy="10" r="7" fill="{c}"/>{parka}<circle cx="13.5" cy="10.5" r="4.5" fill="#f1c9a2"/><path d="M13.5 9.6q1.2-1.4 2.4 0" fill="none" stroke="#2a1b15" stroke-width=".9" stroke-linecap="round"/><path d="M13 12.6q1.6 1.4 3.2 0" fill="none" stroke="#2a1b15" stroke-width=".8" stroke-linecap="round"/>',
+		30, 38],
+	"crew_slump": [
+		'<path d="M17 36L29 34.5" stroke="#6b4a2f" stroke-width="2" stroke-linecap="round"/><path d="M26 31.5L30 31L30 37L26.5 37Z" fill="#9fb3c4"/><g transform="rotate(24 12 36)"><rect x="5" y="15" width="15" height="16" rx="5" fill="{c}"/><rect x="6" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><rect x="14" y="30" width="5" height="6" rx="1.5" fill="#2a2f3a"/><path d="M17 19L19 27" stroke="{c}" stroke-width="3.5" stroke-linecap="round"/><circle cx="12.5" cy="10" r="7" fill="{c}"/>{parka}<circle cx="13.5" cy="10.5" r="4.5" fill="#f1c9a2"/><path d="M14 10.6h2" stroke="#2a1b15" stroke-width=".9" stroke-linecap="round"/></g>',
+		30, 38],
 	# Interface icons (UiStyle): a life, a life spent, a locked pen's padlock ({c}: its colour).
 	"mitten": [
 		'<path d="M6 20V11a5.5 5.5 0 0 1 11 0v3l1.8-2.2a1.8 1.8 0 0 1 2.8 2.2L17 20Z" fill="#e5484d"/><path d="M8.5 12.5a3 3 0 0 1 3-3" fill="none" stroke="#ff8a8e" stroke-width="1.4" stroke-linecap="round"/><rect x="5.5" y="19" width="12" height="3.5" rx="1" fill="#f3f6f9"/>',
@@ -100,7 +108,7 @@ static func icon(art_name: String, height: float, tint := Color.WHITE) -> Textur
 
 
 static func _rasterise(art_name: String, tint: Color, scale: float, mipmaps: bool) -> Texture2D:
-	var key := "%s %s %.3f %s" % [art_name, tint.to_html(false), scale, parka if art_name == "crew" else ""]
+	var key := "%s %s %.3f %s" % [art_name, tint.to_html(false), scale, parka if art_name.begins_with("crew") else ""]
 	if _cache.has(key):
 		return _cache[key]
 	var art: Array = ART[art_name]

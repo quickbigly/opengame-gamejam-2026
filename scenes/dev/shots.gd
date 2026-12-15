@@ -6,12 +6,15 @@ extends Node
 ##   dev -Shots --out=C:/some/folder --phase=4   just the Phase 4 screens (camp, saved run)
 ##   dev -Shots --out=C:/some/folder --phase=5   just the Phase 5 modes (weekly, puzzles, editor,
 ##                                               versus, co-op)
+##   dev -Shots --out=C:/some/folder --phase=6   just the Phase 6 presentation (live title, day
+##                                               arc, mitten, crews, huddle, weather, sea life,
+##                                               the victory colony)
 
 const SHOTS_SAVE := "user://shots_save.cfg"
 
 var _out := "user://shots"
 var _main: Node
-## --phase=4 or 5: only that phase's screens.
+## --phase=4, 5 or 6: only that phase's screens.
 var _phase := 0
 
 
@@ -72,6 +75,10 @@ func _tour() -> void:
 		return
 	if _phase == 5:
 		await _phase_five()
+		_finish(saved)
+		return
+	if _phase == 6:
+		await _phase_six()
 		_finish(saved)
 		return
 	await _shot("01_title")
@@ -239,6 +246,7 @@ func _tour() -> void:
 	await _phase_three(run)
 	await _phase_four()
 	await _phase_five()
+	await _phase_six()
 
 	_finish(saved)
 
@@ -455,6 +463,7 @@ func _phase_three(run: Run) -> void:
 	Settings.set_value("colorblind", false)
 	run.endless = false
 	Palette.biome = ""
+	Palette.set_day(Palette.DAY)
 
 
 ## Phase 4: the title with a saved run, a leader and the ladder; the camp and each of its pages
@@ -640,3 +649,78 @@ func _phase_five() -> void:
 	await _wait(0.4)
 	await _shot("86_weekly_intro")
 	_main._show_title()
+
+
+## Phase 6: the live title floe; the day from dawn to the aurora (both palettes at night); a lost
+## mitten in flight and the crew slumping; a crew cheering; a windy stage's blown snow and
+## Midnight's haze; a whale breaching and orcas passing; and the victory colony gathering and
+## asleep, with reduced motion too.
+func _phase_six() -> void:
+	var field: Node2D = _main._field
+	_main._show_title()
+	await _wait(1.5)
+	await _shot("90_title_live")
+	var run := Run.new(6)
+	_main.run = run
+	for stage_number in [1, 6, 9, 12]:
+		run.stage = stage_number
+		_main._begin_stage()
+		_main._begin_play()
+		await _wait(0.8)
+		await _shot("91_day_stage_%02d" % stage_number)
+	Settings.set_value("colorblind", true)
+	await _wait(0.4)
+	await _shot("92_aurora_colorblind")
+	Settings.set_value("colorblind", false)
+	# Stage 6 is windy: the snow blows along the wind. Then the same floe at Midnight.
+	run.stage = 6
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(1.0)
+	await _shot("93_weather_windy")
+	field.weather = StageTable.weather({}, ["midnight"])
+	await _wait(0.5)
+	await _shot("94_weather_midnight")
+	# A wall broken: the mitten leaves the HUD for the floe, and the crew slumps at the tip.
+	run.stage = 2
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(0.5)
+	field._emit({"type": "half_broken", "wall_id": -1, "rect": Rect2(20, 8, 1, 9), "spared": false,
+		"costs_life": true, "kind": Ball.Kind.BASIC, "at": Vector2(20.5, 16.5)})
+	await _wait(0.3)
+	await _shot("95_mitten_flight")
+	await _wait(0.7)
+	await _shot("96_mitten_landed_slump")
+	# A capture: the crew at the wall's tip cheers.
+	field._crew_poses.append({"at": Vector2(30.5, 12.5), "pose": "cheer", "color": field._crew_color(0), "t0": field._now})
+	await _wait(0.25)
+	await _shot("97_crew_cheer")
+	# Sea life: jump the effect clock to a breach and to a passing pod.
+	var t := 0.0
+	while t < 2000.0 and not (SeaLife.whale(t, Sea.FLOE).get("u", -1.0) > 0.45 and SeaLife.whale(t, Sea.FLOE).get("u", -1.0) < 0.5):
+		t += 0.05
+	field._now = t
+	await _wait(0.1)
+	await _shot("98_whale_breach")
+	t = 0.0
+	while t < 2000.0 and SeaLife.orcas(t, Sea.FLOE).is_empty():
+		t += 0.5
+	field._now = t + SeaLife.ORCA_TIME * 0.5
+	await _wait(0.1)
+	await _shot("99_orcas")
+	# The victory: the colony gathers under the aurora, then sleeps in its huddle.
+	_main._show_end(true)
+	await _wait(1.0)
+	await _shot("100_victory_gathering")
+	await _wait(9.0)
+	await _shot("101_victory_asleep")
+	Settings.set_value("reduced_motion", true)
+	_main._show_end(true)
+	await _wait(0.6)
+	await _shot("102_victory_reduced")
+	Settings.set_value("reduced_motion", false)
+	Palette.biome = ""
+	Palette.set_day(Palette.DAY)
+	_main._show_title()
+

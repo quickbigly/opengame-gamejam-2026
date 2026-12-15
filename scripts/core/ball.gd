@@ -89,6 +89,11 @@ const BULL_RADIUS := 2.4
 const BULL_WEIGHT := 3.0
 const BULL_PUSH := 1.0
 const BULL_REST := REST_TIME * 2.0
+## Huddled: once its space locks it waddles this fast (cells per second) to its place in the
+## pile (Huddle), and falls asleep there; one that makes no headway for PILE_GIVE_UP seconds
+## sleeps where it is.
+const WADDLE_SPEED := 1.6
+const PILE_GIVE_UP := 0.6
 ## Kinds that are penguins (an emperor draws these).
 const PENGUINS: Array[int] = [Kind.BASIC, Kind.SKATER, Kind.SHY, Kind.CHICK, Kind.PAIR, Kind.HOPPER]
 
@@ -133,6 +138,11 @@ var awake := false
 ## Rockhopper: seconds before it can hop again, hops so far and where the last one started.
 var hop_wait := 0.0
 var hops := 0
+## Huddled: its place in the pile ((-1, -1) for none, set by the board while its space is locked),
+## seconds it has made no headway toward it, and whether it's asleep there.
+var pile_at := Vector2(-1, -1)
+var pile_stuck := 0.0
+var settled := false
 var hopped_from := Vector2.ZERO
 
 
@@ -214,6 +224,9 @@ func copy() -> Ball:
 	twin.hop_wait = hop_wait
 	twin.hops = hops
 	twin.hopped_from = hopped_from
+	twin.pile_at = pile_at
+	twin.pile_stuck = pile_stuck
+	twin.settled = settled
 	return twin
 
 
@@ -348,18 +361,18 @@ func overlaps_rect(rect: Rect2) -> bool:
 
 
 func overlaps_filled(grid: Grid, at: Vector2) -> bool:
-	var area := cells_under(at, radius)
-	for y in range(area.position.y, area.end.y):
-		for x in range(area.position.x, area.end.x):
-			var c := Vector2i(x, y)
-			if grid.is_filled(c) and circle_overlaps_rect(at, radius, Rect2(c, Vector2.ONE)):
-				return true
-	return false
+	return grid.circle_hits_filled(at, radius)
 
 
 ## Moves the ball for dt seconds, bouncing off filled cells one axis at a time.
 func step(grid: Grid, dt: float) -> void:
 	if is_still():
+		# An egg (or a netted creature) keeps its place in a pile, so it's asleep there at once.
+		if locked and pile_at.x >= 0.0 and position.is_equal_approx(pile_at):
+			settled = true
+		return
+	if locked and pile_at.x >= 0.0:
+		_waddle(grid, dt)
 		return
 	_habit(grid, dt)
 	var at := cell()
@@ -393,6 +406,45 @@ func step(grid: Grid, dt: float) -> void:
 				return  # dozed off against what it hit
 		if grid.has_holes():
 			_use_holes(grid)
+
+
+## Huddled: a step toward its place in the pile, never into snow (so never out of its space),
+## and asleep once there or once it stops getting closer.
+func _waddle(grid: Grid, dt: float) -> void:
+	if settled:
+		return
+	var before := position.distance_to(pile_at)
+	var stride := WADDLE_SPEED * dt
+	if before <= stride:
+		if not overlaps_filled(grid, pile_at):
+			position = pile_at
+		settled = true
+		return
+	var way := (pile_at - position) / before * stride
+	var moved_x := position + Vector2(way.x, 0.0)
+	if not overlaps_filled(grid, moved_x):
+		position = moved_x
+	var moved_y := position + Vector2(0.0, way.y)
+	if not overlaps_filled(grid, moved_y):
+		position = moved_y
+	if position.distance_to(pile_at) > before - stride * 0.25:
+		pile_stuck += dt
+		if pile_stuck >= PILE_GIVE_UP:
+			settled = true
+	else:
+		pile_stuck = 0.0
+
+
+## Leaves the pile: its space is no longer locked, so it slides on as it was.
+func wake_from_pile() -> void:
+	pile_at = Vector2(-1, -1)
+	pile_stuck = 0.0
+	settled = false
+
+
+## Whether it's on its way to the pile or asleep in it.
+func in_pile() -> bool:
+	return locked and pile_at.x >= 0.0
 
 
 ## A rockhopper meeting a finished wall one cell thick hops over it, if it can land on open ice

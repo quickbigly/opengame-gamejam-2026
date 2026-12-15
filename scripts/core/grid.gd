@@ -477,6 +477,27 @@ func in_bounds(cell: Vector2i) -> bool:
 	return cell.x >= 0 and cell.y >= 0 and cell.x < width and cell.y < height
 
 
+## Whether a circle overlaps any filled cell (out of bounds counts as filled). Ball.overlaps_filled
+## in one call: every creature asks this twice a step, so it reads the cells directly. The math is
+## Ball.circle_overlaps_rect's, step for step, so results are the same to the bit.
+func circle_hits_filled(at: Vector2, r: float) -> bool:
+	var x0 := floori(at.x - r)
+	var x1 := floori(at.x + r)
+	var y0 := floori(at.y - r)
+	var y1 := floori(at.y + r)
+	var rr := r * r
+	for y in range(y0, y1 + 1):
+		var row := y * width
+		var inside_y := y >= 0 and y < height
+		for x in range(x0, x1 + 1):
+			if inside_y and x >= 0 and x < width and _cells[row + x] != FILLED:
+				continue
+			var corner := Vector2(x, y)
+			if at.distance_squared_to(at.clamp(corner, corner + Vector2.ONE)) < rr:
+				return true
+	return false
+
+
 ## Out-of-bounds cells count as filled, so callers can probe past the border safely.
 func is_filled(cell: Vector2i) -> bool:
 	return not in_bounds(cell) or _cells[index_of(cell)] == FILLED
@@ -774,6 +795,10 @@ func open_count() -> int:
 ## The raw layers by index_of(), for code that walks every cell often (the 3D board): cells
 ## (OPEN or FILLED), fixed (FILLED where filled from the start), water, terrain (TERRAIN_*), igloo
 ## and berg (1 where set). Read only: they share storage with the grid until it changes.
+## How many layers layers() returns.
+const LAYER_COUNT := 6
+
+
 func layers() -> Array[PackedByteArray]:
 	return [_cells, _fixed, _water, _terrain, _igloo, _berg]
 

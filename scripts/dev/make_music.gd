@@ -1,5 +1,5 @@
 extends "res://scripts/dev/make_sounds.gd"
-## Writes the five gameplay music tracks and the three boss tracks to res://audio/music_<track>.wav, in the same format as
+## Writes the five gameplay music tracks, the three boss tracks, Endless's track and the tension stems to res://audio/music_<track>.wav, in the same format as
 ## the menu loop: 16-bit mono WAV at 22050 Hz with a smpl loop point. Built from the synth blocks
 ## in make_sounds.gd, plus a few more instruments and a loop-wrapped reverb. Seeded, and always
 ## renders every track in the same order, so a rerun writes the same files. Audio rotates through
@@ -21,6 +21,20 @@ func _initialize() -> void:
 		"boss_bull": _boss_bull,
 		"boss_leopard": _boss_leopard,
 		"boss_storm": _boss_storm,
+		# Phase 6, after the rest so they keep their notes: Endless's own track, then a tension
+		# stem for each track that plays in a stage (Audio fades one in when a creature nears a
+		# growing wall). A stem is two bars of unpitched pulse at its track's tempo, so it sits
+		# in any key and loops in step with the track (which is a whole number of its bars).
+		"deep_floe": _deep_floe,
+		"waddle_parade_tension": _tension.bind(60.0 / 112.0, 4, 2),
+		"aurora_tension": _tension.bind(1.0, 6, 1, 0.5, true),
+		"fishing_hole_tension": _tension.bind(60.0 / 84.0, 4, 2, 0.64),
+		"snowfall_waltz_tension": _tension.bind(60.0 / 90.0, 3, 2),
+		"last_mitten_tension": _tension.bind(60.0 / 138.0, 4, 2),
+		"boss_bull_tension": _tension.bind(60.0 / 96.0, 4, 2),
+		"boss_leopard_tension": _tension.bind(60.0 / 120.0, 4, 2),
+		"boss_storm_tension": _tension.bind(60.0 / 150.0, 4, 2),
+		"deep_floe_tension": _tension.bind(60.0 / 104.0, 4, 2),
 	}
 	print("file                         length    peak dBFS   RMS dBFS")
 	for track_name in tracks:
@@ -586,4 +600,82 @@ func _boss_storm() -> PackedFloat32Array:
 	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.13, d))
 	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f * 2.0, 0.05, d))
 	_reverb(cur, 0.25, 0.85, 0.78)
+	return cur
+
+
+# --- 9. Deep Floe ------------------------------------------------------------------------------
+## Endless's own track: a long drift out on the pack. A minor at 104 BPM: a marimba arpeggio in
+## eighths over an upright bass and a soft kick, brush and shaker; a music box takes the tune on
+## the second eight bars, and a flute a new one over strings on the last eight. 24 bars, 55 s.
+
+func _deep_floe() -> PackedFloat32Array:
+	var beat := 60.0 / 104.0
+	var bar := beat * 4.0
+	# [bass, chord notes...]
+	var Am := [45, 57, 60, 64]
+	var F := [41, 57, 60, 65]
+	var C := [48, 55, 60, 64]
+	var G := [43, 55, 59, 62]
+	var E := [40, 56, 59, 64]
+	var chords := [Am, F, C, G, Am, F, G, E, Am, F, C, G, Am, F, G, E, F, G, Am, Am, F, G, C, E]
+	var tune := [
+		[[76, 1], [72, .5], [69, .5], [72, 1], [76, 1]],
+		[[77, 1.5], [76, .5], [72, 2]],
+		[[67, 1], [72, 1], [76, 1], [79, 1]],
+		[[79, 1.5], [77, .5], [74, 2]],
+		[[76, 1], [72, .5], [69, .5], [72, 1], [76, .5], [77, .5]],
+		[[81, 2], [77, 1], [72, 1]],
+		[[79, 1], [77, 1], [74, 1], [71, 1]],
+		[[68, 2], [71, 1], [-1, 1]],
+	]
+	var flute := [
+		[[72, 2], [77, 2]], [[79, 3], [74, 1]], [[76, 4]], [[72, 2], [69, 2]],
+		[[77, 2], [81, 2]], [[79, 2], [83, 2]], [[84, 3], [79, 1]], [[80, 2], [76, 2]],
+	]
+	var order := [1, 2, 3, 2, 1, 2, 3, 2]
+	cur = _buffer(bar * 24)
+	for i in 24:
+		var c: Array = chords[i]
+		var at := i * bar
+		var last := i >= 16
+		_upright(cur, at, _midi(c[0]), 0.34, beat * 1.8)
+		_upright(cur, at + 2.0 * beat, _midi(c[0] + 7), 0.28, beat * 1.6)
+		for e in 8:
+			_marimba(cur, at + e * beat * 0.5, _midi(c[order[e]] + 12), 0.1 if e % 2 == 0 else 0.07)
+			_shaker(cur, at + e * beat * 0.5, 0.04 if e % 2 == 0 else 0.028)
+		_kick(cur, at, 0.34)
+		_kick(cur, at + 2.5 * beat, 0.24)
+		for k in [1, 3]:
+			_brush(cur, at + k * beat, 0.1)
+		if last:
+			for n in range(1, 4):
+				_string_pad(cur, at, _midi(c[n] - 12), 0.045, bar + 0.4)
+	_play_bars(tune, 8 * bar, beat, func(t, f, d): _music_box(cur, t, f, 0.14))
+	_play_bars(flute, 16 * bar, beat, func(t, f, d): _flute(cur, t, f, 0.16, d))
+	_reverb(cur, 0.35, 1.0, 0.82)
+	return cur
+
+
+# --- Tension stems -----------------------------------------------------------------------------
+## `bars` bars of `per_bar` beats at `beat` seconds: a low tom pulsing in eighths (accented on the
+## beat), ticking sixteenth hats and a breath of noise rising over the stem. `heart` makes it a
+## slow heartbeat instead (two thumps a beat, no hats), for the Aurora, which has no drums.
+func _tension(beat: float, per_bar: int, bars: int, swing := 0.5, heart := false) -> PackedFloat32Array:
+	var beats := per_bar * bars
+	var length := beat * beats
+	cur = _buffer(length)
+	for k in beats:
+		var at := k * beat
+		if heart:
+			_tone(cur, at, 0.3, 90.0, 50.0, 0.5, "sine", 0.004, 10.0, 0.04, true)
+			_tone(cur, at + 0.22, 0.3, 80.0, 45.0, 0.35, "sine", 0.004, 10.0, 0.04, true)
+			continue
+		var down := k % per_bar == 0
+		for half in 2:
+			var t := at + (_swing(k + half * 0.5, swing) - k) * beat
+			_tone(cur, t, 0.25, 120.0, 60.0, (0.42 if down else 0.32) if half == 0 else 0.2, "sine", 0.002, 12.0, 0.03, true)
+		for q in 4:
+			_hat(cur, at + (_swing(k + q * 0.25, swing) - k) * beat, 0.05 if q == 2 else 0.03)
+	_noise(cur, 0.0, length, 0.06, 300.0, 1800.0, 150.0, length * 0.8, 0.0, length * 0.15, true)
+	_reverb(cur, 0.15, 0.8, 0.75)
 	return cur

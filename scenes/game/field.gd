@@ -104,6 +104,16 @@ var _pulses: Array[Dictionary] = []
 var _rings: Array[Dictionary] = []
 var _particles: Array[Dictionary] = []
 var _floaters: Array[Dictionary] = []
+## Crews on the floe after their wall: cheering where a capture's halves set, slumped where a half
+## broke: {"at" (cells), "pose" ("cheer" or "slump"), "color", "t0"}. Each wall's set tips wait in
+## _wall_tips ([at, color] each) until its capture, or its end without one.
+var _crew_poses: Array[Dictionary] = []
+var _wall_tips := {}
+const CREW_POSE_TIME := 1.4
+## The stage's weather (StageTable.weather), shown by the sea.
+var weather := StageTable.WEATHER_PLAIN.duplicate()
+## Lost mittens on their way from the HUD to the floe: {"from" (HUD pip, canvas), "to" (cells), "t0"}.
+var _mittens: Array[Dictionary] = []
 var _locks_this_stage := 0
 var _tip_shown := ""
 var _tip_since := 0.0
@@ -128,16 +138,39 @@ var _final_zoom := {}
 var _last_lock := Vector2(-1, -1)
 ## Meltwater cells that carry a ripple mark (a sparse scatter of the board's pools), so pools
 ## never read by colour alone.
-var _ripples := PackedVector2Array()
 ## Where the HUD drew the mark showing which way the next wall grows (for the test state).
 var _direction_mark := Rect2()
 var _hud_layer: Node2D
+## The 2D overlay is split by how often it changes, because every draw_* call costs a GDScript
+## call on each redraw (the web build's frame budget at stage 12 is tight): the fish piles under
+## everything (drawn again when the grid or the view changes), the pen meters (when a meter
+## changes), and the floaters, tip and flash over them (each frame while any shows). This node's
+## own _draw keeps only what moves every frame.
+var _under_layer: Node2D
+var _under_drawn := ""
+var _meters_layer: Node2D
+var _meters_drawn := ""
+var _top_layer: Node2D
+var _top_busy := false
 ## The keyboard cursor's cell, and whether it (not the mouse) is aiming: arrow keys take over,
 ## moving the mouse gives the aim back.
 var key_cell := Vector2i(-1, -1)
 var _key_aiming := false
 ## What the HUD layer last drew (see _hud_key).
 var _hud_drawn := ""
+var _controls_layer: Node2D
+var _hud_play_layer: Node2D
+var _controls_drawn := ""
+## Frames until the HUD's key is checked again (see _process), and what forces it sooner.
+var _hud_wait := 0
+var _hud_events := false
+## A busy frame: the board's events or a click came this frame, or the HUD redraws on it. The pen
+## meters stay where they were on one.
+var _hud_events_now := false
+## The HUD's check waits for the frame after the events that forced it.
+var _hud_due := false
+var _hud_menu := false
+const HUD_CHECK_EVERY := 4
 ## Survey: each free creature's path over the next second, worked out every SURVEY_EVERY seconds.
 var _survey: Array[PackedVector2Array] = []
 var _survey_at := -1.0
@@ -170,14 +203,40 @@ func _ready() -> void:
 	_iso_board = preload("res://scenes/game/iso_board.gd").new()
 	_iso_board.field = self
 	add_child(_iso_board)
+	_under_layer = _new_layer(_draw_under_layer)
+	_under_layer.show_behind_parent = true
+	_meters_layer = _new_layer(_draw_meters_layer)
+	_top_layer = _new_layer(_draw_top_layer)
 	# The HUD (all but the experience bar) on its own canvas item, drawn again only when what
 	# it shows changes: text with outlines and slabs cost the web build a few ms a frame.
-	_hud_layer = Node2D.new()
-	_hud_layer.draw.connect(_draw_hud_layer)
-	add_child(_hud_layer)
+	_hud_layer = _new_layer(_draw_hud_layer)
+	# The controls' key slabs and words, the HUD's costliest part, change only when a setting or
+	# the wall's way does: they're a canvas item of their own, inside the HUD's (and its scale).
+	_controls_layer = Node2D.new()
+	_controls_layer.draw.connect(_draw_controls_layer)
+	_hud_layer.add_child(_controls_layer)
+	# The HUD's lines for play only (the goal, bounty, boss and abilities): drawn behind a menu
+	# too, too faint to see there, so a menu opening or closing never redraws the HUD.
+	_hud_play_layer = Node2D.new()
+	_hud_play_layer.draw.connect(_draw_hud_play_layer)
+	_hud_layer.add_child(_hud_play_layer)
+
+
+func _new_layer(drawer: Callable) -> Node2D:
+	var layer := Node2D.new()
+	layer.draw.connect(drawer)
+	add_child(layer)
+	return layer
 
 
 func show_board(new_board: Board, new_run: Run) -> void:
+	_hud_events = true
+	weather = StageTable.weather(new_run.plan(), new_run.mutators()) if new_run else StageTable.WEATHER_PLAIN.duplicate()
+	if not _glyphs_warm:
+		_top_layer.queue_redraw()
+	# The flying mitten's picture, made now: rasterising it as the first wall breaks stalled
+	# that frame.
+	Sprites.icon("mitten", MITTEN_SIZE)
 	if not _final_zoom.is_empty():
 		iso.zoom_at(_final_zoom["at"], 1.0 / _final_zoom["done"])
 		_final_zoom = {}
@@ -190,6 +249,9 @@ func show_board(new_board: Board, new_run: Run) -> void:
 	_flash = 0.0
 	_shake = 0.0
 	_wall_origins.clear()
+	_wall_tips.clear()
+	_crew_poses.clear()
+	_later_voices.clear()
 	_sweep.clear()
 	_snaps.clear()
 	_pulses.clear()
@@ -197,14 +259,10 @@ func show_board(new_board: Board, new_run: Run) -> void:
 	_particles.clear()
 	_floaters.clear()
 	_locks_this_stage = 0
-	_ripples.clear()
 	if _coop():
 		# The keyboard crew starts at the floe's middle, aiming, each stage.
 		_key_aiming = true
 		key_cell = Vector2i(board.grid.width / 2, board.grid.height / 2)
-	for cell in board.grid.pool_cells():
-		if hash(Vector2i(cell)) % 3 == 0:
-			_ripples.append(cell)
 	queue_redraw()
 
 
@@ -228,6 +286,11 @@ func _ease_final_zoom() -> void:
 		iso.zoom_at(_final_zoom["at"], want / _final_zoom["done"])
 		_final_zoom["done"] = want
 		_camera_moved()
+
+
+## How faint the controls and the HUD's play lines are behind a menu: not hidden, and not 0,
+## which the renderer skips, so they're drawn and ready as play starts.
+const UNDER_MENU_ALPHA := 0.01
 
 
 func _process(delta: float) -> void:
@@ -257,6 +320,8 @@ func _process(delta: float) -> void:
 				for event in board.take_events():
 					_emit(event)
 				stepped_once.emit()
+	if board and running and run:
+		Audio.tension(board.tension())
 	# Under the stepped clock the effects wait for the steps too, so a capture shows the moment
 	# it was taken at, however long the test took to look.
 	var effect_delta := stepped_seconds if stepped else delta
@@ -277,24 +342,55 @@ func _process(delta: float) -> void:
 	hover_cell = key_cell if _keys_aim() else _cell_at(_mouse())
 	_hud_layer.scale = Vector2.ONE * Settings.ui_scale()
 	queue_redraw()
-	var hud := _hud_key()
-	if hud != _hud_drawn:
-		_hud_drawn = hud
-		_hud_layer.queue_redraw()
+	# The HUD's key takes a while to build, and what it shows mostly changes with the board's
+	# events: it's checked on the frame after one with events (off that busy frame: a wall starting
+	# or breaking), when a menu opens or closes, and every few frames otherwise.
+	# Under a menu the controls and the play lines are drawn too faint to see: drawing them first
+	# as play started made that the stage's slowest frame on the web build.
+	_controls_layer.modulate.a = UNDER_MENU_ALPHA if menu_open else 1.0
+	_hud_play_layer.modulate.a = UNDER_MENU_ALPHA if menu_open else 1.0
+	_hud_wait -= 1
+	_hud_events_now = _hud_events
+	_hud_events = false
+	if _hud_events_now and not _hud_due and menu_open == _hud_menu:
+		_hud_due = true
+	elif _hud_wait <= 0 or _hud_due or _hud_events_now or menu_open != _hud_menu:
+		_hud_wait = HUD_CHECK_EVERY
+		_hud_due = false
+		_hud_menu = menu_open
+		var hud := _hud_key()
+		var hud_now := hud != _hud_drawn
+		if hud_now:
+			_hud_events_now = true
+			_hud_drawn = hud
+			_hud_layer.queue_redraw()
+			_hud_play_layer.queue_redraw()
+		var controls := _controls_key()
+		if controls != _controls_drawn:
+			if hud_now and not menu_open:
+				# Both change in play: the controls wait a frame, so the two redraws (each a
+				# few milliseconds on the web) don't land on one frame.
+				_hud_wait = 1
+			else:
+				_controls_drawn = controls
+				_controls_layer.queue_redraw()
+	_redraw_layers()
 	_iso_board.sync()
 
 
 ## What the 3D board's cells show at rest; it rebuilds them when this changes. (It animates
 ## sweeps, lock pulses and snaps over that on its own.)
-func _cells_signature() -> String:
+func _cells_signature() -> Array:
+	# An array, not a string: it's checked every frame, and formatting one cost more.
 	if board == null:
-		return "none %s" % get_viewport_rect().size
-	return "%d %d %d %d %s %s %s %s" % [board.get_instance_id(), board.grid.version, board.grid.open_count(), board.locked_count(),
+		return ["none", get_viewport_rect().size]
+	return [board.get_instance_id(), board.grid.version, board.grid.open_count(), board.locked_count(),
 		board.pens.size(), Settings.value("show_grid"), Palette.colorblind, get_viewport_rect().size]
 
 
 ## Plays an event's sound and effects, passes it on, then shows what it scored.
 func _emit(event: Dictionary) -> void:
+	_hud_events = true
 	var score_before := run.score if run else 0
 	var level_before := run.level if run else 0
 	_on_event(event)
@@ -344,15 +440,27 @@ func _on_event(event: Dictionary) -> void:
 			_wall_origins[event["wall_id"]] = event["cell"]
 			Audio.play("wall_start")
 			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 4.0, 26.0, 0.25, Palette.c("text"))
+		"wall_finished":
+			_wall_tips.erase(event["wall_id"])  # set without a capture: no cheer
 		"half_completed":
 			_snaps.append({"cells": _cells_bounds(event["cells"]), "t0": _now})
+			var set_cells: PackedVector2Array = event["cells"]
+			if not set_cells.is_empty():
+				var way := (set_cells[-1] - set_cells[0]).sign() if set_cells.size() > 1 else Vector2.ZERO
+				var tips: Array = _wall_tips.get(event["wall_id"], [])
+				tips.append([set_cells[-1] + Vector2(0.5, 0.5) + way * 0.3, _wall_color(event["wall_id"], way)])
+				_wall_tips[event["wall_id"]] = tips
 			Audio.play("snap", _rng.randf_range(0.97, 1.05))
 		"captured":
 			_start_sweep(event["wall_id"], event["cells"])
+			for tip: Array in _wall_tips.get(event["wall_id"], []):
+				_crew_poses.append({"at": tip[0], "pose": "cheer", "color": tip[1], "t0": _now})
+			_wall_tips.erase(event["wall_id"])
 			var size: int = event["cells"].size()
 			Audio.play("capture", clampf(1.25 - size / 1200.0, 0.8, 1.25))
 		"half_broken":
 			var rect := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT)
+			_slump_at(event["wall_id"], event["rect"])
 			if not event["spared"] and not event["costs_life"]:
 				_shards(event["rect"])  # another half of a wall that already cost a life this step
 			elif event["spared"]:
@@ -364,9 +472,14 @@ func _on_event(event: Dictionary) -> void:
 				_shake = SHAKE_BREAK
 				_hit_stop = HIT_STOP
 				Audio.play("break")
+				# The creature's indignant call a beat after the crack (and off the break's
+				# busy frames, where a second sound start cost the web build a frame).
+				_later_voices.append({"t": _now + BREAK_VOICE_DELAY, "kind": event["kind"], "at": event["at"]})
 				var cracked := "Turn over!" if run and run.versus else "Crack!"
 				_float(cracked if board.infinite_lives else "-1 mitten", rect.get_center(), Palette.c("bad"), 20)
 				_shards(event["rect"])
+				if not board.infinite_lives:
+					_lose_mitten((event["rect"] as Rect2).get_center())
 		"half_shielded":
 			var at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
 			_floor_ring((event["rect"] as Rect2).get_center(), 6.0, 40.0, 0.35, Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
@@ -378,7 +491,7 @@ func _on_event(event: Dictionary) -> void:
 			var step: int = LOCK_STEPS[mini(_locks_this_stage, LOCK_STEPS.size() - 1)]
 			_locks_this_stage += 1
 			Audio.play("lock", pow(2.0, step / 12.0))
-			_play_voice(event["region"])
+			_huddle_voices(event["region"])
 			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, 70.0, 0.7, Palette.c("good"))
 		"dove":
 			Audio.play("plop")
@@ -422,6 +535,7 @@ func _on_event(event: Dictionary) -> void:
 			if event["costs_life"]:
 				_flash = maxf(_flash, 0.7)
 				_shake = SHAKE_BREAK * 0.6
+				_lose_mitten(event["position"])
 			_burst(snap_at, Palette.c("tether"), 14, 120.0)
 		"fish_caught":
 			Audio.play("fish")
@@ -485,9 +599,6 @@ func _on_event(event: Dictionary) -> void:
 		"pools_thawed":
 			Audio.play("plop", 0.75)
 			_float("The ice thaws", _field_rect().get_center() + Vector2(0, -60), Palette.c("text"), 18)
-			for cell in event["cells"]:
-				if hash(Vector2i(cell)) % 3 == 0:
-					_ripples.append(cell)
 		"storm_warning":
 			Audio.play("storm_warn")
 			_float("Storm! Clear the edge", _field_rect().get_center() + Vector2(0, -60), Palette.c("bad"), 22)
@@ -502,6 +613,7 @@ func _on_event(event: Dictionary) -> void:
 				_hit_stop = maxf(_hit_stop, NEAR_MISS_STOP)
 		"cleared":
 			Audio.play("clear")
+			Audio.stinger()
 			for pen in board.pens:
 				_burst(_to_screen(pen.centroid), Palette.c("good"), 16, 140.0)
 			if not _reduced() and run and _last_lock.x >= 0.0:
@@ -511,6 +623,8 @@ func _on_event(event: Dictionary) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey or event is InputEventMouseButton:
+		_hud_events = true  # a key or click may turn, aim or use an active: check the HUD
 	if event is InputEventMouse:
 		_pointer = event.position
 		if event is InputEventMouseMotion and not _coop():
@@ -717,6 +831,7 @@ func _mouse() -> Vector2:
 ## Space: the next wall turns. With Diagonal Walls it cycles across, down, then the diagonals.
 ## `crew` 1 turns the keyboard crew's wall in co-op.
 func _turn(crew := 0) -> void:
+	_hud_events = true
 	var now_vertical := key_vertical if crew == 1 else vertical
 	var now_diagonal := key_diagonal if crew == 1 else diagonal
 	if board and board.diagonal_walls:
@@ -818,12 +933,17 @@ func _float(text: String, at: Vector2, color: Color, size: int) -> void:
 
 
 func _update_particles(delta: float) -> void:
+	while not _later_voices.is_empty() and _now >= float(_later_voices[0]["t"]):
+		var due: Dictionary = _later_voices.pop_front()
+		_voice_of(due["kind"], due["at"])
 	for p in _particles:
 		p["pos"] += p["vel"] * delta
 		p["vel"] *= exp(-3.0 * delta)
 	_particles = _particles.filter(func(p: Dictionary) -> bool: return _now - p["t0"] < p["life"])
 	_rings = _rings.filter(func(r: Dictionary) -> bool: return _now - r["t0"] < r["life"])
 	_floaters = _floaters.filter(func(f: Dictionary) -> bool: return _now - f["t0"] < 1.2)
+	_crew_poses = _crew_poses.filter(func(c: Dictionary) -> bool: return _now - c["t0"] < CREW_POSE_TIME)
+	_mittens = _mittens.filter(func(m: Dictionary) -> bool: return _now - m["t0"] < MITTEN_FLIGHT + MITTEN_REST)
 	_snaps = _snaps.filter(func(s: Dictionary) -> bool: return _now - s["t0"] < SNAP_TIME)
 	_pulses = _pulses.filter(func(p: Dictionary) -> bool: return _now - p["t0"] < LOCK_PULSE)
 
@@ -918,9 +1038,7 @@ func _xp_bar_rect() -> Rect2:
 func _draw() -> void:
 	if board == null:
 		return
-	_draw_ripples()
 	_draw_holes()
-	_draw_fish()
 	_draw_fault()
 	_draw_leopard()
 	if input_enabled:
@@ -937,34 +1055,62 @@ func _draw() -> void:
 	if board.fog:
 		_draw_fog()
 	if run:
-		if not TestHooks.planted("no_meter") and not menu_open:
-			_draw_pen_meters()
 		if not run.is_one_floe():
 			_draw_xp_bar()
+
+
+## What the layers show, as keys: a layer draws again only when its key changes (the top layer
+## each frame while it shows anything, and once more to clear).
+func _redraw_layers() -> void:
+	var under := ""
+	if board:
+		under = "%d %d %s %s %s %s" % [board.grid.get_instance_id(), board.grid.version, iso.scale, iso.anchor, iso.target, Palette.colorblind]
+	if under != _under_drawn:
+		_under_drawn = under
+		_under_layer.queue_redraw()
+	var meters := ""
+	if board and run and not TestHooks.planted("no_meter") and not menu_open:
+		# On a frame with the board's events (a wall starting, setting or breaking) the meters stay
+		# where they were until the next: placing them then made that frame the slowest.
+		if not _hud_events_now:
+			_place_meters()
+		meters = "%s %s" % [_meter_key, Palette.colorblind]
+		for pen in board.pens:
+			meters += " %d %d %.3f %s %s" % [pen.region, pen.area, pen.limit, _shows_locked(pen.locked), _meter_at.get(pen.region, pen.centroid)]
+	if meters != _meters_drawn:
+		_meters_drawn = meters
+		_meters_layer.queue_redraw()
+	var busy := board != null and (_flash > 0.0 or not menu_open and (tip != "" or not _floaters.is_empty() or not _mittens.is_empty()))
+	if busy or _top_busy:
+		_top_layer.queue_redraw()
+	_top_busy = busy
+
+
+func _draw_under_layer() -> void:
+	if board:
+		_draw_fish(_under_layer)
+
+
+func _draw_meters_layer() -> void:
+	if _meters_drawn != "":
+		_draw_pen_meters(_meters_layer)
+
+
+func _draw_top_layer() -> void:
+	if board == null:
+		return
+	var ci := _top_layer
+	if not _glyphs_warm:
+		_warm_glyphs(ci)
 	if not menu_open:
-		_draw_floaters()
-		_draw_tip()
+		_draw_mittens(ci)
+		_draw_floaters(ci)
+		_draw_tip(ci)
 	if _flash > 0.0:
 		var view := get_viewport_rect().size
 		var red := Palette.c("bad")
-		draw_rect(Rect2(-position, view), Color(red, FLASH_MAX * _flash))
-		draw_rect(_field_rect().grow(3.0), Color(red, _flash), false, 4.0)
-
-
-## A small wave on each rippled meltwater cell still open. It bobs gently (still under reduced
-## motion).
-func _draw_ripples() -> void:
-	var color := Palette.c("pool_ripple")
-	var bob := 0.0 if _reduced() else _now * 1.6
-	for cell in _ripples:
-		if not board.grid.is_pool(Vector2i(cell)):
-			continue
-		var shift := 0.08 * sin(bob + cell.x * 1.3 + cell.y * 0.7)
-		var points := PackedVector2Array()
-		for i in 7:
-			var t := i / 6.0
-			points.append(_to_screen(cell + Vector2(0.15 + 0.7 * t + shift, 0.5 + 0.1 * sin(t * TAU))))
-		_draw_strip(points, color, 1.5)
+		ci.draw_rect(Rect2(-position, view), Color(red, FLASH_MAX * _flash))
+		ci.draw_rect(_field_rect().grow(3.0), Color(red, _flash), false, 4.0)
 
 
 ## A snow lip round each open breathing hole, and a slow swell in it (still under reduced motion).
@@ -989,9 +1135,35 @@ func _draw_holes() -> void:
 ## A line through `points` as separate segments. Godot's web renderer turns a wide or
 ## antialiased polyline into a polygon with its own GPU buffer, made and freed on every redraw (at
 ## stage 12 that halved the frame rate); plain segments are batched with the rest of the frame.
+## One draw for all the segments (a wide line each is its own draw on the web build).
 func _draw_strip(points: PackedVector2Array, color: Color, width: float) -> void:
+	if points.size() < 2:
+		return
+	var pairs := PackedVector2Array()
+	pairs.resize((points.size() - 1) * 2)
 	for i in points.size() - 1:
-		draw_line(points[i], points[i + 1], color, width)
+		pairs[i * 2] = points[i]
+		pairs[i * 2 + 1] = points[i + 1]
+	draw_multiline(pairs, color, width)
+
+
+## A white disc, drawn tinted as a dot: dots as textured squares are drawn together, where
+## each draw_circle was a draw of its own.
+static var DISC: Texture2D = _disc(32)
+
+
+static func _disc(size: int) -> Texture2D:
+	var image := Image.create_empty(size, size, false, Image.FORMAT_LA8)
+	var centre := Vector2(size, size) * 0.5
+	for y in size:
+		for x in size:
+			var cover := clampf(size * 0.5 - Vector2(x + 0.5, y + 0.5).distance_to(centre) + 0.5, 0.0, 1.0)
+			image.set_pixel(x, y, Color(1, 1, 1, cover))
+	return ImageTexture.create_from_image(image)
+
+
+func _draw_dot(at: Vector2, radius: float, color: Color) -> void:
+	draw_texture_rect(DISC, Rect2(at - Vector2(radius, radius), Vector2(radius, radius) * 2.0), false, color)
 
 
 ## The wall a click would build. Its path shows only when the click would work, so a coloured
@@ -1080,9 +1252,26 @@ func _draw_direction_icon(centre: Vector2, color: Color, ci: CanvasItem = self, 
 ## A growing half's colour: its crew's parka. Two crews share a wall (blue digs up and left, orange
 ## down and right), except in co-op and versus, where each wall is one crew's.
 func _half_color(half: WallHalf) -> Color:
+	return _wall_color(half.wall_id, Vector2(half.direction))
+
+
+## The colour of a wall's half that grows `way`.
+func _wall_color(wall_id: int, way: Vector2) -> Color:
 	if run and (run.versus or _coop()):
-		return _crew_color(board.wall_crew(half.wall_id))
-	return Palette.c("half_a") if half.direction.x + half.direction.y < 0 else Palette.c("half_b")
+		return _crew_color(board.wall_crew(wall_id))
+	return Palette.c("half_a") if way.x + way.y < 0 else Palette.c("half_b")
+
+
+## A broken half's crew slumps at its tip: the end of its cells away from where the wall started.
+func _slump_at(wall_id: int, rect: Rect2) -> void:
+	var start := Vector2(_wall_origins.get(wall_id, Vector2i(rect.position))) + Vector2(0.5, 0.5)
+	var centre := rect.get_center()
+	var tip := centre
+	if rect.size.x >= rect.size.y:
+		tip.x = rect.end.x - 0.5 if start.x <= centre.x else rect.position.x + 0.5
+	if rect.size.y >= rect.size.x:
+		tip.y = rect.end.y - 0.5 if start.y <= centre.y else rect.position.y + 0.5
+	_crew_poses.append({"at": tip, "pose": "slump", "color": _wall_color(wall_id, (tip - start).sign()), "t0": _now})
 
 
 static func _crew_color(crew: int) -> Color:
@@ -1129,18 +1318,32 @@ func _draw_snaps() -> void:
 # Each mark has a shape as well as a colour, and holds still under reduced motion.
 
 
-## The voice of the most unusual creature in a pen that just locked (none for plain ones).
-func _play_voice(region: int) -> void:
-	var best := -1
+## The voices of a pen that just locked: its rarest two kinds (Voices), each panned toward
+## where its creature is on screen.
+func _huddle_voices(region: int) -> void:
+	var penned: Array[Ball] = []
 	for ball in board.balls:
-		if board.regions.region_at(ball.cell()) == region and ball.kind >= Ball.Kind.SKATER:
-			best = maxi(best, ball.kind)
-	if best >= 0:
-		Audio.play("voice_" + Ball.KIND_NAMES[best].to_lower(), 1.0, -4.0)
+		if board.regions.region_at(ball.cell()) == region:
+			penned.append(ball)
+	for ball in Voices.speakers(penned):
+		_voice_of(ball.kind, ball.position, -4.0)
+
+
+## Voices waiting for their moment: {t (effect clock), kind, at}, soonest first.
+var _later_voices: Array[Dictionary] = []
+const BREAK_VOICE_DELAY := 0.3
+
+
+## A creature's voice from where it is (cells), panned by where that is on screen. Nothing for
+## kind -1 (the leopard seal, which has its own sounds).
+func _voice_of(kind: int, at: Vector2, gain_db := 0.0) -> void:
+	if kind < 0:
+		return
+	Audio.voice(Voices.sound_for(kind), Voices.pan(_to_screen(at).x, get_viewport_rect().size.x), gain_db)
 
 
 ## A small fish on each fish-pile cell still open.
-func _draw_fish() -> void:
+func _draw_fish(ci: CanvasItem) -> void:
 	var fish_key := "%d %d" % [board.grid.get_instance_id(), board.grid.version]
 	if _fish_key != fish_key:
 		_fish_key = fish_key
@@ -1150,18 +1353,40 @@ func _draw_fish() -> void:
 	var body := Palette.c("fish")
 	var edge := Palette.c("ink")
 	var size := clampf(iso.scale * 0.28, 2.0, 9.0)
+	# Every fish as one list of triangles: a draw each (four a fish) cost the web build 2 ms
+	# whenever the floe changed.
+	var points := PackedVector2Array()
+	var colors := PackedColorArray()
 	for c in _fish_cells:
 		if not board.grid.is_open(Vector2i(c)):
 			continue
 		var at := _to_screen(c + Vector2(0.5, 0.5))
 		var flip := 1.0 if int(c.x + c.y) % 2 == 0 else -1.0
 		var tail := at + Vector2(-size * 1.3 * flip, 0.0)
-		draw_colored_polygon(PackedVector2Array([tail, tail + Vector2(-size * 0.7 * flip, -size * 0.6), tail + Vector2(-size * 0.7 * flip, size * 0.6)]), body)
-		draw_set_transform(at, 0.0, Vector2(1.0, 0.55))
-		draw_circle(Vector2.ZERO, size * 1.25, edge)
-		draw_circle(Vector2.ZERO, size, body)
-		draw_set_transform(Vector2.ZERO)
-		draw_circle(at + Vector2(size * 0.5 * flip, -size * 0.12), maxf(1.0, size * 0.18), edge)
+		points.append_array([tail, tail + Vector2(-size * 0.7 * flip, -size * 0.6), tail + Vector2(-size * 0.7 * flip, size * 0.6)])
+		colors.append_array([body, body, body])
+		_add_fan(points, colors, at, Vector2(size * 1.25, size * 1.25 * 0.55), edge)
+		_add_fan(points, colors, at, Vector2(size, size * 0.55), body)
+		var eye := maxf(1.0, size * 0.18)
+		_add_fan(points, colors, at + Vector2(size * 0.5 * flip, -size * 0.12), Vector2(eye, eye), edge)
+	if points.is_empty():
+		return
+	var indices := PackedInt32Array()
+	indices.resize(points.size())
+	for i in points.size():
+		indices[i] = i
+	RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), indices, points, colors)
+
+
+## An ellipse (radii `radii`) around `centre`, as FAN_STEPS triangles added to a triangle list.
+const FAN_STEPS := 16
+static var FAN_RING := _unit_ring(FAN_STEPS)
+
+
+static func _add_fan(points: PackedVector2Array, colors: PackedColorArray, centre: Vector2, radii: Vector2, color: Color) -> void:
+	for i in FAN_STEPS:
+		points.append_array([centre, centre + FAN_RING[i] * radii, centre + FAN_RING[i + 1] * radii])
+		colors.append_array([color, color, color])
 
 
 ## The fault line (Cracks): the cracked part as a dark jagged line, the rest of its course faint
@@ -1240,7 +1465,7 @@ func _draw_crumbling() -> void:
 
 
 ## Each mated pair's tether as a dashed rope (red once it's pulled tight); a sleeping seal's
-## "Zz"; a netted creature's net; Swap's two picks joined by a dashed line.
+## "Zz" and a sleeping huddle's; a netted creature's net; Swap's two picks joined by a dashed line.
 ## The Storm's warning: every cell of the ring about to sink, hatched and outlined, flashing (held
 ## steady under reduced motion), so it reads without colour or motion.
 func _draw_storm() -> void:
@@ -1276,6 +1501,22 @@ func _draw_tethers() -> void:
 				var off := (k - 1) * r * 0.6
 				draw_line(_to_screen(ball.position + Vector2(-r * 0.8, off)), _to_screen(ball.position + Vector2(r * 0.8, off)), Color(Palette.c("net"), 0.8), 1.5)
 				draw_line(_to_screen(ball.position + Vector2(off, -r * 0.8)), _to_screen(ball.position + Vector2(off, r * 0.8)), Color(Palette.c("net"), 0.8), 1.5)
+	# A huddle asleep in its pile: one "Zz" over it.
+	for pen in board.pens:
+		if not _shows_locked(pen.locked) or pen.balls.is_empty():
+			continue
+		var sum := Vector2.ZERO
+		var top := 0.0
+		var asleep := true
+		for ball in pen.balls:
+			asleep = asleep and ball.in_pile() and ball.settled
+			sum += ball.position
+			top = maxf(top, ball.radius)
+		if asleep:
+			var bob := 0.0 if _reduced() else sin(_now * 1.6 + pen.region) * 3.0
+			var at := _to_screen(sum / pen.balls.size()) + Vector2(6, -top * iso.scale * 3.4 + bob)
+			draw_string_outline(heading, at, "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 5, Palette.c("ink"))
+			draw_string(heading, at, "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Palette.c("text"))
 	var pair := board.swap_pair()
 	if pair.size() == 2:
 		for ball in pair:
@@ -1287,10 +1528,13 @@ func _draw_tethers() -> void:
 func _draw_dashed(a: Vector2, b: Vector2, color: Color, width: float) -> void:
 	var length := a.distance_to(b)
 	var dashes := maxi(1, int(length / 0.5))
+	var pairs := PackedVector2Array()
 	for i in range(0, dashes, 2):
 		var t0 := float(i) / dashes
 		var t1 := minf(1.0, float(i + 1) / dashes)
-		draw_line(_to_screen(a.lerp(b, t0)), _to_screen(a.lerp(b, t1)), color, width)
+		pairs.append(_to_screen(a.lerp(b, t0)))
+		pairs.append(_to_screen(a.lerp(b, t1)))
+	draw_multiline(pairs, color, width)
 
 
 ## Blowing snow along the wind: short streaks drifting downwind (standing still under reduced
@@ -1301,17 +1545,22 @@ func _draw_wind() -> void:
 	var way := board.wind
 	var color := Color(Palette.c("ball_mark"), 0.55)
 	var span := Vector2(board.grid.width, board.grid.height)
+	var on_floor := iso.floor_transform()
+	var reduced := _reduced()
+	var streak := on_floor.basis_xform(way * 1.4)
+	var left := -streak.normalized().rotated(0.5) * 6.0
+	var right := -streak.normalized().rotated(-0.5) * 6.0
+	var lines := PackedVector2Array()
 	for i in 28:
 		var seed_at := Vector2(fposmod(i * 7.31, 1.0), fposmod(i * 3.77 + 0.13, 1.0))
-		var drift := Vector2.ZERO if _reduced() else way * _now * (5.0 + (i % 4))
-		var at := Vector2(fposmod(seed_at.x * span.x + drift.x, span.x), fposmod(seed_at.y * span.y + drift.y, span.y))
-		draw_line(_to_screen(at), _to_screen(at + way * 1.4), color, 1.5)
+		var drift := Vector2.ZERO if reduced else way * _now * (5.0 + (i % 4))
+		var at := on_floor * Vector2(fposmod(seed_at.x * span.x + drift.x, span.x), fposmod(seed_at.y * span.y + drift.y, span.y))
+		var tip := at + streak
+		lines.append_array([at, tip])
 		# An arrowhead on every fourth, so the way reads from a still frame too.
 		if i % 4 == 0:
-			var tip := _to_screen(at + way * 1.4)
-			var back := (_to_screen(at) - tip).normalized() * 6.0
-			draw_line(tip, tip + back.rotated(0.5), color, 1.5)
-			draw_line(tip, tip + back.rotated(-0.5), color, 1.5)
+			lines.append_array([tip, tip + left, tip, tip + right])
+	draw_multiline(lines, color, 1.5)
 
 
 ## Survey: where each free creature slides in the next second, as a dotted path. The bot's
@@ -1345,7 +1594,7 @@ func _draw_survey() -> void:
 			continue
 		var path := _survey[i]
 		for j in range(1, path.size()):
-			draw_circle(_to_screen(path[j]), 2.0 if j < path.size() - 1 else 3.5, Color(color, 1.0 - 0.6 * j / path.size()))
+			_draw_dot(_to_screen(path[j]), 2.0 if j < path.size() - 1 else 3.5, Color(color, 1.0 - 0.6 * j / path.size()))
 
 
 ## Fog: dark beyond FOG_RADIUS of the pointer, with a soft edge. The HUD and the meters are
@@ -1380,7 +1629,7 @@ func _draw_balls() -> void:
 				# kicked up while it's in the air, which shows the hop from above too.
 				var heading := (_to_screen(ball.position + ball.velocity.normalized()) - floor_at).normalized()
 				for i in 3:
-					draw_circle(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22))
+					_draw_dot(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22))
 			Ball.Kind.BIG:
 				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
 			Ball.Kind.BULL:
@@ -1391,17 +1640,33 @@ func _draw_balls() -> void:
 			_draw_floor_ring(ball.position, ball.radius + 0.15, Color(Palette.c("frozen"), 0.9), false)
 
 
+## A unit circle in 32 steps, closed.
+static var UNIT_RING := _unit_ring(32)
+
+
+static func _unit_ring(steps: int) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	for i in steps + 1:
+		var angle := TAU * i / steps
+		points.append(Vector2(cos(angle), sin(angle)))
+	return points
+
+
 ## A circle lying on the ice (an ellipse as drawn), dashed or solid.
 func _draw_floor_ring(centre: Vector2, radius: float, color: Color, dashed: bool) -> void:
+	var on_floor := iso.floor_transform()
 	var points := PackedVector2Array()
-	for i in 33:
-		var angle := TAU * i / 32.0
-		points.append(_to_screen(centre + Vector2(cos(angle), sin(angle)) * radius))
+	points.resize(UNIT_RING.size())
+	for i in UNIT_RING.size():
+		points[i] = on_floor * (centre + UNIT_RING[i] * radius)
 	if not dashed:
 		_draw_strip(points, color, 2.0)
 		return
+	var dashes := PackedVector2Array()
 	for i in range(0, 32, 2):
-		draw_line(points[i], points[i + 1], color, 2.0)
+		dashes.append(points[i])
+		dashes.append(points[i + 1])
+	draw_multiline(dashes, color, 2.0)
 
 
 func _draw_rings_and_particles() -> void:
@@ -1429,8 +1694,9 @@ func _shows_locked(locked: bool) -> bool:
 	return locked and not TestHooks.planted("hide_locks")
 
 
-func _draw_pen_meters() -> void:
-	_place_meters()
+func _draw_pen_meters(ci: CanvasItem) -> void:
+	if not _hud_events_now:
+		_place_meters()
 	for pen in board.pens:
 		var limit := floori(pen.limit)
 		var shown_locked := _shows_locked(pen.locked)
@@ -1442,15 +1708,15 @@ func _draw_pen_meters() -> void:
 		var width := maxf(64.0, font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 22.0)
 		var chip := Rect2(at + Vector2(-width * 0.5, -13.0), Vector2(width, 28.0))
 		var side := Palette.c("good") if shown_locked else Color(Palette.c("ink"), 0.6)
-		UiStyle.draw_slab(self, chip, Color(Palette.c("ink"), 0.85), side, 3)
-		draw_string(font, at + Vector2(-width * 0.5, 3.0), text, HORIZONTAL_ALIGNMENT_CENTER, width, 14, color)
+		UiStyle.draw_slab(ci, chip, Color(Palette.c("ink"), 0.85), side, 3)
+		ci.draw_string(font, at + Vector2(-width * 0.5, 3.0), text, HORIZONTAL_ALIGNMENT_CENTER, width, 14, color)
 		# How close it is to fitting: full when area <= limit.
 		var bar := Rect2(chip.position + Vector2(11.0, 17.0), Vector2(width - 22.0, 3.0))
 		var fill := clampf(pen.limit / maxf(1.0, pen.area), 0.0, 1.0)
-		draw_rect(bar, Color(Palette.c("text_dim"), 0.3))
-		draw_rect(Rect2(bar.position, Vector2(maxf(3.0, bar.size.x * fill), bar.size.y)), color if shown_locked else Palette.c("xp"))
+		ci.draw_rect(bar, Color(Palette.c("text_dim"), 0.3))
+		ci.draw_rect(Rect2(bar.position, Vector2(maxf(3.0, bar.size.x * fill), bar.size.y)), color if shown_locked else Palette.c("xp"))
 		if shown_locked:
-			_draw_lock_icon(at + Vector2(0, -24), Palette.c("good"))
+			_draw_lock_icon(at + Vector2(0, -24), Palette.c("good"), ci)
 
 
 ## Puts each pen's meter at the open cell nearest its centre that has room around it (5 by 3
@@ -1458,16 +1724,17 @@ func _draw_pen_meters() -> void:
 ## rectangle on the canvas, so it is checked against each path cell's raised box there too.
 ## Worked out again only when walls start or set, or the camera moves.
 func _place_meters() -> void:
-	var paths: Array[Rect2] = []
-	var key := "%d %d %d" % [board.get_instance_id(), board.grid.open_count(), board.pens.size()]
+	var key := "%d %d %d" % [board.get_instance_id(), board.grid.version, board.pens.size()]
 	for half in board.halves:
-		key += " %d%s" % [half.wall_id, half.direction]
-		var path := WallHalf.new(half.wall_id, half.origin, half.direction)
-		path.length = path.target_length(board.grid)
-		paths.append(path.rect())
+		key += " %d%s%s" % [half.wall_id, half.origin, half.direction]
 	if key == _meter_key:
 		return
 	_meter_key = key
+	var paths: Array[Rect2] = []
+	for half in board.halves:
+		var path := WallHalf.new(half.wall_id, half.origin, half.direction)
+		path.length = path.target_length(board.grid)
+		paths.append(path.rect())
 	_meter_at.clear()
 	if TestHooks.planted("meter_at_centre"):
 		return
@@ -1489,9 +1756,10 @@ func _place_meters() -> void:
 	var w := board.grid.width
 	var centre := func(index: int) -> Vector2:
 		return origin + step_x * (index % w + 0.5) + step_y * (index / w + 0.5)
+	var pen_rings := _pen_rings()
 	for pen in board.pens:
 		# The pen's cells in rings around its centre, nearest first; the first that fits wins.
-		var rings := _rings_around(pen.centroid, pen.region)
+		var rings: Array[PackedInt32Array] = pen_rings[pen.region]
 		for ring in rings:
 			for index in ring:
 				if _meter_fits(Vector2i(index % w, index / w), pen.region, paths, drawn):
@@ -1515,6 +1783,28 @@ func _place_meters() -> void:
 					break
 			if _meter_at.has(pen.region):
 				break
+
+
+## _rings_around(pen.centroid, pen.region) for every pen at once, by region, in one pass over the
+## grid (a pass a pen cost the web build 2 ms each time a wall started or set).
+func _pen_rings() -> Dictionary:
+	var by_region := {}
+	var centres := {}
+	for pen in board.pens:
+		by_region[pen.region] = [] as Array[PackedInt32Array]
+		centres[pen.region] = pen.centroid
+	var labels := board.regions.labels
+	var w := board.grid.width
+	for index in labels.size():
+		var region := labels[index]
+		if not centres.has(region):
+			continue
+		var d := int(Vector2(index % w + 0.5, index / w + 0.5).distance_to(centres[region]))
+		var rings: Array[PackedInt32Array] = by_region[region]
+		while rings.size() <= d:
+			rings.append(PackedInt32Array())
+		rings[d].append(index)
+	return by_region
 
 
 ## The grid's cells in `region` (every cell for -1) by their distance from `point`, in rings a
@@ -1563,9 +1853,9 @@ func _meter_on_walls(at: Vector2, drawn: Array) -> bool:
 
 
 ## A small padlock, the mark of a locked pen.
-func _draw_lock_icon(centre: Vector2, color: Color) -> void:
+func _draw_lock_icon(centre: Vector2, color: Color, ci: CanvasItem = self) -> void:
 	var icon := Sprites.icon("lock", 20.0, color)
-	draw_texture(icon, centre - icon.get_size() * 0.5)
+	ci.draw_texture(icon, centre - icon.get_size() * 0.5)
 
 
 ## The HUD: bare readings in the screen's corners, no panels. Lives top left, how many are
@@ -1588,12 +1878,12 @@ func _draw_xp_bar() -> void:
 func _hud_key() -> String:
 	if board == null or run == null:
 		return ""
-	return "%s %s %s %s %d %s %s %s %s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %s %d %s %s %s %s %s %s" % [
+	return "%s %s %s %s %d %s %s %s %s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %d %s %s %s %s %s %s" % [
 		diagonal, board.second_active, board.second_charge, board.second_cost, int(board.active_ready(1)),
 		board.wind.snapped(Vector2(0.01, 0.01)) if board.wind_on else Vector2.ZERO, run.bounty, "%s%s" % [run.bounty_paid, board.swap_armed()],
 		get_viewport_rect().size, board.lives, run.max_lives(),
 		board.shield_hits, board.close_calls, board.locked_count(), board.balls.size(), run.stage, run.score,
-		menu_open, Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
+		Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
 		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage(),
 		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor"),
 		_boss_line()[0], run.mutators()] + " %s %s %d %s %s" % [str(run.versus.scores) + str(run.versus.turn) + str(run.versus.walls_left()) if run.versus else "",
@@ -1602,9 +1892,31 @@ func _hud_key() -> String:
 
 func _draw_hud_layer() -> void:
 	if board == null or run == null:
-		_direction_mark = Rect2()
 		return
 	_draw_hud(_hud_layer)
+
+
+func _draw_hud_play_layer() -> void:
+	if board != null and run != null and _hud_drawn != "":
+		_draw_hud_play(_hud_play_layer)
+
+
+## What the controls show, as a key: "" while there's no board or a menu is open.
+func _controls_key() -> String:
+	# Drawn behind a menu too (the stage's intro), only see-through there: drawing them first as
+	# play started made that frame the slowest of the stage on the web build.
+	if board == null or run == null:
+		return ""
+	return "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s" % [Settings.value("show_controls"), Settings.value("keyboard_cursor"),
+		_coop(), board.crossbeam, board.diagonal_walls, _shows_direction(), vertical, diagonal, key_vertical,
+		key_diagonal, Palette.colorblind, _hud_view(), iso.axis(false).snapped(Vector2(0.01, 0.01)),
+		iso.axis(true).snapped(Vector2(0.01, 0.01)), run.versus != null]
+
+
+func _draw_controls_layer() -> void:
+	_direction_mark = Rect2()
+	if _controls_drawn != "":
+		_draw_controls(_controls_layer)
 
 
 ## The HUD's canvas, in its own units: the window shrunk by the Text size setting (the HUD layer
@@ -1672,29 +1984,6 @@ func _draw_hud(ci: CanvasItem) -> void:
 			UiStyle.draw_caps(ci, Vector2(right - 300.0, 66), "Over par", Palette.c("xp"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
 	else:
 		UiStyle.draw_text(ci, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	# The stage's goal under the score: dim while open, green once met, red once out of reach,
-	# and each says so in words, so it never reads by colour alone.
-	var goal_state := run.goal_state()
-	if goal_state != "none" and not menu_open:
-		var goal_color: Color = {"met": Palette.c("good"), "failed": Palette.c("bad")}.get(goal_state, c_dim)
-		var mark: String = {"met": "Goal met  ·  ", "failed": "Goal missed  ·  "}.get(goal_state, "Goal  ·  ")
-		var goal_text: String = mark + run.goal["text"]
-		UiStyle.draw_caps(ci, Vector2(right - 420.0, 66), goal_text, goal_color, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	# Bounty: the kind of wall it names, then "paid" in words once built.
-	if run.bounty != "" and not menu_open:
-		var paid := run.bounty_paid
-		var bounty_text: String = ("Bounty paid  ·  " if paid else "Bounty ×%d  ·  " % Run.BOUNTY_TIMES) + Run.BOUNTIES[run.bounty]
-		UiStyle.draw_caps(ci, Vector2(right - 420.0, 84), bounty_text, Palette.c("good") if paid else c_dim, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	# The boss and the stage's mutators, under the bounty: what the boss is up to, in words.
-	if not menu_open:
-		var boss_line := _boss_line()
-		if boss_line[0] != "":
-			UiStyle.draw_caps(ci, Vector2(right - 420.0, 102), boss_line[0], boss_line[1], 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
-		var names: Array[String] = []
-		for id in run.mutators():
-			names.append(StageTable.MUTATORS[id]["name"])
-		if not names.is_empty():
-			UiStyle.draw_caps(ci, Vector2(right - 420.0, 120), "  ·  ".join(names), Palette.c("epic"), 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
 	# Wind: an arrow the way it blows, as drawn, under the huddle count.
 	if board.wind_on:
 		var centre := Vector2(view.x * 0.5 + 30.0, 64.0)
@@ -1704,9 +1993,41 @@ func _draw_hud(ci: CanvasItem) -> void:
 		ci.draw_line(centre + way * 12.0, centre + way * 12.0 - way.rotated(0.55) * 8.0, c_text, 3.0)
 		ci.draw_line(centre + way * 12.0, centre + way * 12.0 - way.rotated(-0.55) * 8.0, c_text, 3.0)
 
-	if not menu_open:
-		_draw_controls(ci)
-		_draw_active(ci)
+
+## The HUD's lines for play only, on their own canvas item (faint behind a menu).
+func _draw_hud_play(ci: CanvasItem) -> void:
+	var view := _hud_view()
+	var c_dim := Palette.c("text_dim")
+	if run.versus:
+		var versus := run.versus
+		var left_walls := versus.walls_left()
+		var turn_text := "%s  ·  %d wall%s left this turn" % [Versus.player_name(versus.turn), left_walls, "" if left_walls == 1 else "s"]
+		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, 66), turn_text, _crew_color(versus.turn), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
+		return
+	var right := view.x - HUD_MARGIN
+	# The stage's goal under the score: dim while open, green once met, red once out of reach,
+	# and each says so in words, so it never reads by colour alone.
+	var goal_state := run.goal_state()
+	if goal_state != "none":
+		var goal_color: Color = {"met": Palette.c("good"), "failed": Palette.c("bad")}.get(goal_state, c_dim)
+		var mark: String = {"met": "Goal met  ·  ", "failed": "Goal missed  ·  "}.get(goal_state, "Goal  ·  ")
+		var goal_text: String = mark + run.goal["text"]
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 66), goal_text, goal_color, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	# Bounty: the kind of wall it names, then "paid" in words once built.
+	if run.bounty != "":
+		var paid := run.bounty_paid
+		var bounty_text: String = ("Bounty paid  ·  " if paid else "Bounty ×%d  ·  " % Run.BOUNTY_TIMES) + Run.BOUNTIES[run.bounty]
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 84), bounty_text, Palette.c("good") if paid else c_dim, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	# The boss and the stage's mutators, under the bounty: what the boss is up to, in words.
+	var boss_line := _boss_line()
+	if boss_line[0] != "":
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 102), boss_line[0], boss_line[1], 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	var names: Array[String] = []
+	for id in run.mutators():
+		names.append(StageTable.MUTATORS[id]["name"])
+	if not names.is_empty():
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 120), "  ·  ".join(names), Palette.c("epic"), 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	_draw_active(ci)
 
 
 ## Versus: each crew's score in its corner, in its colour and by name; whose turn it is, and the
@@ -1729,11 +2050,6 @@ func _draw_versus_hud(ci: CanvasItem) -> void:
 	var all_in := locked == board.balls.size()
 	ci.draw_texture(Sprites.icon("lock", 20.0, Palette.c("good") if all_in else Palette.c("text_dim")), Vector2(left, 20))
 	UiStyle.draw_text(ci, Vector2(left + 26.0, 39), count, heading, 24, Palette.c("good") if all_in else Palette.c("text"))
-	if not menu_open:
-		var left_walls := versus.walls_left()
-		var turn_text := "%s  ·  %d wall%s left this turn" % [Versus.player_name(versus.turn), left_walls, "" if left_walls == 1 else "s"]
-		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, 66), turn_text, _crew_color(versus.turn), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
-		_draw_controls(ci)
 
 
 ## The HUD's boss line: [text, colour]; text "" when there's no boss.
@@ -1765,7 +2081,6 @@ func _boss_line() -> Array:
 func _draw_controls(ci: CanvasItem) -> void:
 	var view := _hud_view()
 	var bottom := view.y - HUD_MARGIN
-	_direction_mark = Rect2()
 	if not Settings.value("show_controls"):
 		if _shows_direction():
 			var centre := Vector2(HUD_MARGIN + 14.0, bottom - 10.0)
@@ -1835,7 +2150,7 @@ func _draw_active(ci: CanvasItem) -> void:
 		bottom -= 58.0
 
 
-func _draw_floaters() -> void:
+func _draw_floaters(ci: CanvasItem) -> void:
 	var reduced := _reduced()
 	for f in _floaters:
 		var k: float = (_now - f["t0"]) / 1.2
@@ -1843,8 +2158,83 @@ func _draw_floaters() -> void:
 		var alpha := minf(1.0, (1.0 - k) * 2.5)
 		var at: Vector2 = f["at"] + Vector2(-150, -rise)
 		var font := UiStyle.heading()
-		draw_string_outline(font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"] + 2, 6, Color(Palette.c("ink"), alpha * 0.8))
-		draw_string(font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"] + 2, Color(f["color"], alpha))
+		ci.draw_string_outline(font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"] + 2, 6, Color(Palette.c("ink"), alpha * 0.8))
+		ci.draw_string(font, at, f["text"], HORIZONTAL_ALIGNMENT_CENTER, 300, f["size"] + 2, Color(f["color"], alpha))
+
+
+## A lost mitten flies from its place in the HUD (the pip that just emptied) onto the floe
+## where it was lost, tumbling, and lies there a moment before it fades. Under reduced motion it
+## doesn't fly: it shows where it was lost, still, and fades.
+const MITTEN_FLIGHT := 0.75
+const MITTEN_REST := 0.6
+const MITTEN_SIZE := 26.0
+
+
+func _lose_mitten(at_cells: Vector2) -> void:
+	# The HUD draws mitten i at (HUD_MARGIN + 27 i, 16) in its own units, scaled by Text size.
+	var pip := Vector2(HUD_MARGIN + 27.0 * maxi(board.lives, 0), 16.0) + Vector2.ONE * MITTEN_SIZE * 0.5
+	_mittens.append({"from": pip * Settings.ui_scale(), "to": at_cells, "t0": _now})
+
+
+## Where a lost mitten is drawn now: [centre, turn, scale, alpha].
+func _mitten_pose(m: Dictionary) -> Array:
+	var t: float = _now - m["t0"]
+	var land := _to_screen(m["to"], IsoProjection.TILE_HEIGHT)
+	var rest_alpha := clampf(1.0 - (t - MITTEN_FLIGHT) / MITTEN_REST, 0.0, 1.0)
+	if _reduced():
+		return [land, 0.0, 1.0, clampf(1.0 - t / (MITTEN_FLIGHT + MITTEN_REST), 0.0, 1.0)]
+	if t >= MITTEN_FLIGHT:
+		return [land, 2.6, 0.8, rest_alpha]
+	var k := t / MITTEN_FLIGHT
+	var eased := 1.0 - pow(1.0 - k, 2.0)
+	var from: Vector2 = m["from"]
+	# Up and over in an arc, landing on the floe.
+	var lift := sin(PI * k) * minf(160.0, from.distance_to(land) * 0.35)
+	var at := from.lerp(land, eased) + Vector2(0.0, -lift)
+	return [at, k * 2.6, lerpf(1.25, 0.8, k), 1.0]
+
+
+func _draw_mittens(ci: CanvasItem) -> void:
+	if _mittens.is_empty():
+		return
+	var texture := Sprites.icon("mitten", MITTEN_SIZE)
+	var half := texture.get_size() * 0.5
+	for m in _mittens:
+		var pose := _mitten_pose(m)
+		ci.draw_set_transform(pose[0], pose[1], Vector2.ONE * pose[2])
+		ci.draw_texture(texture, -half, Color(1, 1, 1, pose[3]))
+	ci.draw_set_transform(Vector2.ZERO)
+
+
+## The floaters' letters at their sizes, drawn once off the screen when the first stage starts:
+## a font draws a letter at a size for the first time slowly (it renders it then), and the first
+## "Crack!" made its frame the stage's slowest on the web build.
+static var _glyphs_warm := false
+const FLOATER_SIZES: Array[int] = [17, 18, 19, 20, 22, 24, 26, 30]
+
+
+func _warm_glyphs(ci: CanvasItem) -> void:
+	_glyphs_warm = true
+	var letters := ""
+	for code in range(33, 127):
+		letters += char(code)
+	letters += "×·"
+	var font := UiStyle.heading()
+	for size in FLOATER_SIZES:
+		ci.draw_string_outline(font, Vector2(-4000, -4000), letters, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 6, Color.BLACK)
+		ci.draw_string(font, Vector2(-4000, -4000), letters, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color.WHITE)
+	# The controls' keycaps and words, which first show as play starts (rasterising them then
+	# made that frame the stage's slowest on the web build).
+	var off := Vector2(-4000, -4000)
+	ci.draw_string(UiStyle.heading(), off, letters, HORIZONTAL_ALIGNMENT_LEFT, -1, UiStyle.KEY_SIZE, Color.WHITE)
+	for pair in [[_font, 14], [UiStyle.body(), 12]]:
+		ci.draw_string_outline(pair[0], off, letters, HORIZONTAL_ALIGNMENT_LEFT, -1, pair[1], 5, Color.BLACK)
+		ci.draw_string(pair[0], off, letters, HORIZONTAL_ALIGNMENT_LEFT, -1, pair[1], Color.WHITE)
+	# The tips' letters, which first show as play starts.
+	ci.draw_string(_font, Vector2(-4000, -4000), letters, HORIZONTAL_ALIGNMENT_LEFT, -1, TIP_SIZE, Color.WHITE)
+	# A sleeping huddle's or seal's "Zz" (its own size and outline).
+	ci.draw_string_outline(font, Vector2(-4000, -4000), "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 5, Color.BLACK)
+	ci.draw_string(font, Vector2(-4000, -4000), "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
 
 
 ## The tutorial tip: a slab of dark ice at the bottom of the field, with Tab (which hides tips)
@@ -1903,26 +2293,36 @@ func _place_tip(delta: float) -> void:
 	_tip_fade = move_toward(_tip_fade, fade_to, delta * 5.0)
 
 
-func _draw_tip() -> void:
+func _draw_tip(ci: CanvasItem) -> void:
 	if tip == "":
 		return
 	var alpha := clampf((_now - _tip_since) / 0.3, 0.0, 1.0) * (1.0 - 0.75 * _tip_fade)
 	var box := _tip_box(_tip_top)
-	UiStyle.draw_slab(self, box, Color(Palette.c("ink"), 0.9 * alpha), Color(Palette.c("xp"), alpha), 4)
+	UiStyle.draw_slab(ci, box, Color(Palette.c("ink"), 0.9 * alpha), Color(Palette.c("xp"), alpha), 4)
 	var text_size := _font.get_multiline_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE)
 	var top := box.position.y + (box.size.y - 4.0 - text_size.y) * 0.5 + _font.get_ascent(TIP_SIZE)
-	draw_multiline_string(_font, Vector2(box.position.x + 28.0, top), tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE, -1, Color(Palette.c("text"), alpha))
+	ci.draw_multiline_string(_font, Vector2(box.position.x + 28.0, top), tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE, -1, Color(Palette.c("text"), alpha))
 	var key_at := Vector2(box.end.x - 22.0 - UiStyle.key_width("Tab"), box.position.y + (box.size.y - 4.0 - UiStyle.KEY_HEIGHT) * 0.5)
-	UiStyle.draw_key(self, key_at, "Tab", alpha * 0.8)
+	UiStyle.draw_key(ci, key_at, "Tab", alpha * 0.8)
 
 
 ## Effects now on screen, for the test state (reduced-motion checks).
 func effects_state() -> Dictionary:
 	return {"offset": [snappedf(position.x, 0.01), snappedf(position.y, 0.01)], "shake": snappedf(_shake, 0.01),
 		"flash": snappedf(_flash, 0.01), "particles": _particles.size() + _iso_board.shard_count(), "rings": _rings.size(),
+		"mittens": _mittens_state(),
 		"sweeping": _sweep.size(), "tip_box": _tip_rect_state(), "preview": _preview_mode,
 		"danger": _danger_count, "meters": _meter_state(),
 		"direction_mark": _scaled_mark(), "key_cell": [key_cell.x, key_cell.y] if _keys_aim() else []}
+
+
+## Each lost mitten in flight or at rest: [x, y, alpha] on the canvas.
+func _mittens_state() -> Array:
+	var found: Array = []
+	for m in _mittens:
+		var pose := _mitten_pose(m)
+		found.append([roundi(pose[0].x), roundi(pose[0].y), snappedf(pose[3], 0.01)])
+	return found
 
 
 ## The direction mark on the canvas (the HUD layer draws it scaled by Text size).

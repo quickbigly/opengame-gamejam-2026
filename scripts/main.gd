@@ -27,6 +27,9 @@ extends Node
 
 enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE, EDITOR }
 
+## The victory's view: the floe drawn large with its middle low on the screen, so the colony
+## gathers under the end screen's buttons with the aurora above.
+const VICTORY_VIEW := Rect2(-200, 280, 1680, 720)
 ## The save's [run] section: a run saved between stages (SaveFile).
 const RUN_SECTION := "run"
 ## The save's puzzle stars ([puzzles]: id -> {stars, walls}) and the editor's floe ([editor] draft:
@@ -37,7 +40,6 @@ const EDITOR_SECTION := "editor"
 const BUILD_ID_PATH := "res://build_id.txt"
 ## Pause after the last pen locks or the last life goes, before the screen changes.
 const END_DELAY := 1.2
-const TITLE_BALLS := 3
 
 var screen := Screen.TITLE
 var run: Run
@@ -234,15 +236,13 @@ func _show_title() -> void:
 	_editor.close()
 	_field.refit()
 	Palette.biome = ""
+	Palette.set_day(Palette.DAY)
 	_tutorial = null
 	_in_settings = false
 	Audio.duck(false)
 	Audio.music("menu")
-	var rng := RandomNumberGenerator.new()
-	rng.seed = _seed
-	var demo := Board.new(0.2)  # 3 balls x 20% is far less than the field, so nothing locks
-	demo.spawn_balls(TITLE_BALLS, rng)
-	_field.show_board(demo, null)
+	# A small floe with three penguins sliding about on it, behind the menu.
+	_field.show_board(Showcase.title_board(_seed), null)
 	_field.tip = ""
 	_field.running = true
 	_field.input_enabled = false
@@ -316,6 +316,7 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 ## Plays the run's floe or run again: the same puzzle, the editor's floe, the same versus floe, or
 ## a run of the same mode (and seed, for a seeded one).
 func _restart() -> void:
+	_field.refit()  # from the victory's view
 	if run and run.mode == "puzzle":
 		_start_puzzle(run.puzzle)
 	elif run and run.mode == "custom":
@@ -368,6 +369,7 @@ func _open_editor() -> void:
 	_in_settings = false
 	_tutorial = null
 	Palette.biome = ""
+	Palette.set_day(Palette.DAY)
 	Audio.music("menu")
 	var floe := FloeLayout.from_code(_editor_draft) if _editor_draft != "" else null
 	_editor.open(floe if floe else FloeLayout.new())
@@ -434,6 +436,7 @@ func _continue_run() -> void:
 func _begin_stage() -> void:
 	screen = Screen.INTRO
 	Palette.biome = run.biome()
+	Palette.set_day(run.day_time())
 	Audio.music(stage_music(run))
 	_field.show_board(run.start_stage(), run)
 	if _records():
@@ -602,6 +605,7 @@ func _go_endless() -> void:
 	if screen != Screen.OVER or run == null:
 		return
 	run.endless = true
+	_field.refit()  # from the victory's view
 	_after_clear()
 
 
@@ -646,6 +650,15 @@ func _show_end(victory: bool) -> void:
 		_save_progress()
 		_apply_wardrobe()
 	_clear_saved_run()
+	if victory:
+		# Behind the victory screen, the colony gathers into one huddle under the aurora.
+		Palette.biome = ""
+		Palette.set_day(1.0)
+		_field.show_board(Showcase.colony_board(_field._reduced()), null)
+		_field.fit_to(VICTORY_VIEW)
+		_field.tip = ""
+		_field.running = true
+		_field.input_enabled = false
 	_screens.show_end(run, victory, best_score, new_best, rewards)
 
 

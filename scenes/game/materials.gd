@@ -41,10 +41,29 @@ uniform vec4 drift : source_color = vec4(1.0);
 uniform vec4 thin : source_color = vec4(0.5);
 uniform vec4 thin_line : source_color = vec4(0.0, 0.0, 0.0, 1.0);
 uniform vec4 fish : source_color = vec4(1.0);
+uniform vec4 ripple : source_color = vec4(1.0);
+// The cells' own data (IsoBoard._build_cells): the grid's layers stacked (filled, fixed, water,
+// terrain, igloo, berg; one byte a cell), each cell's region (32 bits, all ones for none) and each
+// region's lock (0 open, 1 locked, up to 255 at the height of a lock pulse). Each box finds its
+// cell from where its instance stands. The colours are raw, as the instance colours were.
+uniform sampler2D cell_layers : filter_nearest;
+uniform sampler2D cell_labels : filter_nearest;
+uniform sampler2D cell_regions : filter_nearest;
+uniform ivec2 cell_size = ivec2(1, 1);
+uniform float cell_grid = 0.0;
+uniform vec4 c_open;
+uniform vec4 c_pool;
+uniform vec4 c_hole;
+uniform vec4 c_filled;
+uniform vec4 c_border;
+uniform vec4 c_pen_locked;
+uniform vec4 c_berg;
 varying vec3 world;
+varying vec3 cell_color;
 varying float up;
 // r: which sides get a rim (1 -x, 2 +x, 4 -z, 8 +z); g: 1 in a locked pen; b: 1 to draw grid lines;
-// a: the tile's terrain (2 slick, 3 drift, 4 thin, 5 fish; 0 and 1 draw nothing more).
+// a: the tile's terrain (2 slick, 3 drift, 4 thin, 5 fish, 7 meltwater with a ripple; 0 and 1
+// draw nothing more).
 varying flat vec4 marks;
 
 // Half a grid line's width, and a rim's width, in cells.
@@ -56,10 +75,92 @@ float wave(float u, float t) {
 	return u * (0.065 * sin(p) + 0.018 * sin(p * 2.3 + 1.0));
 }
 
+int layer(ivec2 c, int k) {
+	return int(texelFetch(cell_layers, ivec2(c.x, c.y + k * cell_size.y), 0).r * 255.0 + 0.5);
+}
+
+// Snow a rim faces: filled and not water (the grid's edge is border).
+bool snow_at(ivec2 c) {
+	return layer(c, 0) == 1 && layer(c, 2) == 0;
+}
+
+// What IsoBoard's cells look like at rest, from the grid: the box's height and width, its colour,
+// and its marks (rims, locked, grid lines, terrain).
+void cell_box(ivec2 c, out float height, out float side, out vec3 color, out vec4 m) {
+	const float TILE = 0.01;
+	const float BLOCK = 0.6;
+	const float BORDER = 0.8;
+	height = TILE;
+	side = 1.0;
+	color = c_open.rgb;
+	m = vec4(0.0);
+	int terrain = layer(c, 3);
+	if (layer(c, 2) == 1) {
+		side = 0.0;
+		height = 0.0;
+	} else if (layer(c, 0) == 1) {
+		bool border = layer(c, 1) == 1 && layer(c, 4) == 0;
+		height = border ? BORDER : BLOCK;
+		color = border ? c_border.rgb : c_filled.rgb;
+		if (layer(c, 5) == 1) {
+			// A drifting berg: taller than snow, glassy blue-white.
+			height = BORDER * 1.25;
+			color = c_berg.rgb;
+		}
+	} else {
+		m.a = (terrain > 1 && terrain < 6) ? float(terrain) : 0.0;
+		bool pool = terrain == 1;
+		if (pool) {
+			color = c_pool.rgb;
+			// A third of the meltwater cells, chosen by the cell, carry a ripple.
+			if (fract(sin(dot(vec2(c), vec2(12.9898, 78.233))) * 43758.5453) < 0.3333) {
+				m.a = 7.0;
+			}
+		} else if (terrain == 6) {
+			color = c_hole.rgb;
+		}
+		vec4 label = texelFetch(cell_labels, c, 0);
+		if (label.a < 0.5) {
+			int region = int(label.r * 255.0 + 0.5) + int(label.g * 255.0 + 0.5) * 256 + int(label.b * 255.0 + 0.5) * 65536;
+			float lock = texelFetch(cell_regions, ivec2(region, 0), 0).r * 255.0;
+			if (lock > 0.5) {
+				m.g = 1.0;
+				vec3 pen = mix(c_pen_locked.rgb, vec3(1.0), 0.45 * clamp((lock - 1.0) / 254.0, 0.0, 1.0));
+				color = pool ? mix(pen, c_pool.rgb, 0.45) : pen;
+			}
+		}
+		int sides = 0;
+		if (c.x > 0 && snow_at(c + ivec2(-1, 0))) { sides += 1; }
+		if (c.x < cell_size.x - 1 && snow_at(c + ivec2(1, 0))) { sides += 2; }
+		if (c.y > 0 && snow_at(c + ivec2(0, -1))) { sides += 4; }
+		if (c.y < cell_size.y - 1 && snow_at(c + ivec2(0, 1))) { sides += 8; }
+		m.r = float(sides);
+		m.b = cell_grid;
+	}
+}
+
 void vertex() {
+	marks = vec4(0.0);
+	cell_color = vec3(1.0);
+	if (cells) {
+		ivec2 c = ivec2(floor(MODEL_MATRIX[3].xz));
+		float height;
+		float side;
+		vec3 color;
+		cell_box(c, height, side, color, marks);
+		// An animation's override (IsoBoard._animate_cells): 1 height and colour, 2 height only.
+		if (INSTANCE_CUSTOM.x > 0.5) {
+			height = INSTANCE_CUSTOM.y;
+			if (INSTANCE_CUSTOM.x < 1.5) {
+				color = COLOR.rgb;
+				marks = vec4(0.0, 0.0, INSTANCE_CUSTOM.z, 0.0);
+			}
+		}
+		cell_color = color;
+		VERTEX = VERTEX * vec3(side, height, side) + vec3(0.0, height * 0.5, 0.0);
+	}
 	world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	up = NORMAL.y;
-	marks = cells ? INSTANCE_CUSTOM : vec4(0.0);
 	if (mode == 3) {
 		COLOR.rgb = mix(pow((COLOR.rgb + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), COLOR.rgb * (1.0 / 12.92), lessThan(COLOR.rgb, vec3(0.04045)));
 		// Each flag waves in its own time, from where it stands.
@@ -106,6 +207,16 @@ vec3 floor_marks(vec3 c) {
 		c = mix(c, thin_line.rgb, max(line(k, 0.03, fw.x * 0.8), line(k2, 0.025, fw.y * 0.7)) * 0.9);
 	} else if (terrain == 5) {
 		c = mix(c, fish.rgb, 0.18);
+	} else if (terrain == 7) {
+		// A small wave across the cell, bobbing sideways (`time` is held at 0 under reduced
+		// motion). It was drawn on the 2D overlay, which cost the web build a millisecond a frame.
+		vec2 cell = floor(world.xz);
+		float shift = 0.08 * sin(time * 1.6 + cell.x * 1.3 + cell.y * 0.7);
+		float t = (f.x - 0.15 - shift) / 0.7;
+		if (t >= 0.0 && t <= 1.0) {
+			float y = 0.5 + 0.1 * sin(t * 6.2831853);
+			c = mix(c, ripple.rgb, line(abs(f.y - y), 0.035, fw.y) * ripple.a);
+		}
 	}
 	if (marks.b > 0.5) {
 		vec2 e = min(f, 1.0 - f);
@@ -124,7 +235,7 @@ void fragment() {
 	ROUGHNESS = roughness;
 	SPECULAR = specular;
 	if (mode == 0) {
-		ALBEDO = albedo.rgb * COLOR.rgb;
+		ALBEDO = albedo.rgb * (cells ? cell_color : COLOR.rgb);
 		if (cells && up > 0.5) {
 			ALBEDO = floor_marks(ALBEDO);
 		}

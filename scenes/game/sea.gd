@@ -3,12 +3,13 @@ extends Node3D
 ## The sea around the floe (iso_board.gd): open water full of pack ice. The water is paler
 ## near the floe, with light shifting through it and foam lapping at every edge; small floes
 ## drift and bob, some with seals or penguins resting on them; fish schools pass under the
-## surface; gulls cross overhead with their shadows on the water; snow falls. It is scenery
+## surface; gulls cross overhead with their shadows on the water; snow falls; now and then a whale
+## breaches, a pod of orcas swims past and ice cracks far off (SeaLife's timetable). It is scenery
 ## only: nothing here touches the board's rules, the picking or the HUD.
 ##
 ## The layout is seeded, so the same floes are always in the same places. Motion runs on the
 ## field's effect clock. Reduced motion holds the water, ice and fish still, and stops the
-## gulls and the snow.
+## gulls, the snow, the whale and the orcas.
 ##
 ## World space as in IsoProjection: x along the grid's columns, z along its rows, one unit a
 ## cell, the floe's floor at y = 0.
@@ -37,6 +38,8 @@ const FLOE_TRIES := 2000
 const FLOE_RADIUS := Vector2(1.1, 4.6)
 ## How far a floe drifts from its home (cells, along x and z), and how wide its foam skirt is.
 const DRIFT := Vector2(0.7, 0.45)
+## The floes move in this many turns (see sync()).
+const FLOE_SLICES := 10
 const SKIRT := 1.0
 const LAYOUT_SEED := 20261202
 
@@ -59,6 +62,12 @@ const SCHOOLS := [
 const FISH_SIZE := Vector2(1.4, 0.62)
 
 const SNOW_AMOUNT := 700
+## How snow falls with no wind, and how far sideways a strong wind blows it for each cell it falls.
+const SNOW_FALL := Vector3(0.24, -0.96, 0.1)
+const SNOW_BLOW := 1.3
+## How far a thick haze (StageTable.weather) pulls the sea toward the fog's colour, far and near.
+const HAZE_FAR := 0.75
+const HAZE_NEAR := 0.35
 const SNOW_LIFETIME := 9.0
 const SNOW_HEIGHT := 12.0
 ## How far across the square of falling snow is, centred on what the camera looks at.
@@ -83,6 +92,17 @@ const GLACIER_DEEP := Color("#6fa6c8")
 const GLACIER_SNOW := Color("#f7fbfd")
 const AURORA_GREEN := Color("#6dffb8")
 const AURORA_VIOLET := Color("#b78cff")
+const WHALE_BACK := Color("#3b4656")
+const WHALE_BELLY := Color("#c7d1da")
+const ORCA_BLACK := Color("#15181f")
+const ORCA_WHITE := Color("#eef3f6")
+## The whale's splash: how wide it spreads (cells) and how long it lasts (seconds).
+const SPLASH_SIZE := 7.0
+const SPLASH_TIME := 1.4
+## Room a whale or a fin keeps from the pack ice, in cells; the pack ice is bucketed in squares
+## of ICE_BUCKET cells so that check stays cheap.
+const LIFE_ROOM := 3.0
+const ICE_BUCKET := 8.0
 
 ## Shore distance fields by grid shape and size, made once each.
 static var _shores := {}
@@ -104,6 +124,14 @@ var _grid: Grid
 var _floe_key := ""
 
 
+## The weather (StageTable.weather) and the board's wind (cells; zero when still).
+var _weather := StageTable.WEATHER_PLAIN.duplicate()
+var _wind := Vector2.ZERO
+var _fall := Vector3.ZERO
+## What the water's colours were last set for (see sync).
+var _look := []
+## Which schools of fish move this frame (see _sync_fish).
+var _fish_turn := 0
 ## Which half of the floes sync() moves this frame.
 var _parity := 0
 ## The Endless biome shown (Palette.biome): the glacier front's ice cliffs behind the floe, the
@@ -112,6 +140,23 @@ var _biome := ""
 var _glacier: Node3D
 var _aurora: Node3D
 var _aurora_materials: Array[ShaderMaterial] = []
+## Sea life (SeaLife): the whale and its splash, the orcas' fins, the pack ice by bucket
+## (Vector2i to [[home, reach]]), and the clock the last sounds were checked at.
+var _whale: Node3D
+var _splash: MeshInstance3D
+var _splash_material: ShaderMaterial
+var _fins: Array[Node3D] = []
+var _ice_buckets := {}
+var _heard_at := -1.0
+## The breach and pod of the current passes (SeaLife), worked out once a pass; the next sound due.
+var _whale_index := -999999
+var _breach := {}
+var _pod_index := -999999
+var _pod := {}
+var _next_sound := {}
+var _sound_seen := true
+## Whether sea life may be heard (in play, not the title or a menu); set by IsoBoard.
+var sounds := false
 
 
 func _ready() -> void:
@@ -124,23 +169,32 @@ func _ready() -> void:
 	_build_fish()
 	_build_gulls()
 	_build_snow()
+	_build_life()
 
 
 ## Moves everything to the clock `now`; `target` is the floor point the camera is centred on.
 func sync(now: float, reduced: bool, target: Vector3) -> void:
 	var t := 0.0 if reduced else now
-	_water_material.set_shader_parameter("near", Palette.c("sea_near"))
-	_water_material.set_shader_parameter("far", Palette.c("sea_far"))
-	_water_material.set_shader_parameter("foam", Palette.c("foam"))
+	var haze: float = _weather["haze"]
+	# The colours change only with the palette, the time of day and the weather: each material
+	# update costs on the web, so they're set only then.
+	var look := [Palette.colorblind, Palette.biome, Palette.day, haze]
+	if look != _look:
+		_look = look
+		var fog := Color(Palette.c("fog"), 1.0)
+		_water_material.set_shader_parameter("near", Palette.c("sea_near").lerp(fog, haze * HAZE_NEAR))
+		_water_material.set_shader_parameter("far", Palette.c("sea_far").lerp(fog, haze * HAZE_FAR))
+		_water_material.set_shader_parameter("foam", Palette.c("foam"))
+		_flank_material.set_shader_parameter("top", Palette.c("grid_line"))
+		_skirt_material.set_shader_parameter("foam", Color(Palette.c("foam"), 0.8))
 	_water_material.set_shader_parameter("time", t)
-	_flank_material.set_shader_parameter("top", Palette.c("grid_line"))
-	_skirt_material.set_shader_parameter("foam", Color(Palette.c("foam"), 0.8))
 	_skirt_material.set_shader_parameter("time", t)
-	# Pack ice drifts slowly: half the floes move each frame, the other half the next (each still
-	# moves 30 or more times a second), which halves this loop's cost on the web. Held still
-	# (reduced motion), every floe goes straight to its place.
-	_parity = 1 - _parity
-	for i in range(0 if reduced else _parity, _floes.size(), 1 if reduced else 2):
+	# Pack ice drifts slowly (a tenth of a cell a second at most): a tenth of the floes move each
+	# frame, in turn, so each moves a fraction of a pixel at a time even at 30 frames a second.
+	# With 200 floes this loop was over a millisecond a frame on the web at the weak-laptop speed.
+	# Held still (reduced motion), every floe goes straight to its place.
+	_parity = (_parity + 1) % FLOE_SLICES
+	for i in range(0 if reduced else _parity, _floes.size(), 1 if reduced else FLOE_SLICES):
 		var floe: Dictionary = _floes[i]
 		var node: Node3D = floe["node"]
 		var p: float = floe["phase"]
@@ -152,18 +206,34 @@ func sync(now: float, reduced: bool, target: Vector3) -> void:
 		for seal: Array in floe["seals"]:
 			var lift := pow(maxf(0.0, sin(t * 0.3 + float(seal[1]))), 4.0)
 			(seal[0] as Node3D).rotation.z = 0.08 + 0.45 * lift
-	set_biome(Palette.biome)
+	set_biome(Palette.biome if Palette.biome != "" else ("aurora" if Palette.aurora_out() else ""))
 	if _aurora and _aurora.visible:
-		# The ribbons breathe slowly; held at their middle brightness under reduced motion.
-		for i in _aurora_materials.size():
-			var color: Color = AURORA_GREEN if i != 1 else AURORA_VIOLET
-			color.a = 0.5 + (0.0 if reduced else 0.18 * sin(now * 0.4 + i * 1.3))
-			_aurora_materials[i].set_shader_parameter("albedo", color)
+		# The ribbons breathe slowly (one a frame, in turn, which is plenty for so slow a
+		# breath); held at their middle brightness under reduced motion.
+		var i := _parity % _aurora_materials.size()
+		var color: Color = AURORA_GREEN if i != 1 else AURORA_VIOLET
+		color.a = 0.5 + (0.0 if reduced else 0.18 * sin(now * 0.4 + i * 1.3))
+		_aurora_materials[i].set_shader_parameter("albedo", color)
 	_sync_fish(t)
 	_sync_gulls(now, reduced)
+	_sync_life(now, reduced)
 	_snow.visible = not reduced
 	_snow_material.set_shader_parameter("time", t)
 	_snow_material.set_shader_parameter("fall_centre", Vector2(target.x, target.z))
+
+
+## Sets the weather: how many flakes fall, which way they blow, how hazy the sea is.
+func set_weather(weather: Dictionary, wind: Vector2) -> void:
+	_weather = weather
+	_wind = wind if weather.get("windy", false) else Vector2.ZERO
+	var flakes := int(SNOW_AMOUNT * clampf(float(weather.get("snow", 0.0)), 0.0, 1.0))
+	if _snow.multimesh.visible_instance_count != flakes:
+		_snow.multimesh.visible_instance_count = flakes
+	var blow := _wind.normalized() * SNOW_BLOW if _wind != Vector2.ZERO else Vector2.ZERO
+	var fall := SNOW_FALL + Vector3(blow.x, 0.0, blow.y)
+	if fall != _fall:
+		_fall = fall
+		_snow_material.set_shader_parameter("fall_dir", fall)
 
 
 # --- Biomes -----------------------------------------------------------------------------------
@@ -499,7 +569,7 @@ func _add_floe(floe: Dictionary) -> void:
 				penguin.rotation.y = rng.randf() * TAU
 				penguin.scale = Vector3.ONE * PENGUIN_SIZE
 				node.add_child(penguin)
-	_floes.append({"node": node, "home": floe["at"], "yaw": floe["yaw"], "phase": floe["phase"],
+	_floes.append({"node": node, "home": floe["at"], "radius": floe["radius"], "yaw": floe["yaw"], "phase": floe["phase"],
 		"speed": floe["speed"], "seals": seals})
 
 
@@ -621,8 +691,15 @@ func _build_fish() -> void:
 
 
 func _sync_fish(t: float) -> void:
+	# The first school one frame, the other two the next: dim shapes under the water, they move
+	# well enough at half the rate, and it halves their cost.
+	_fish_turn = 1 - _fish_turn
 	var i := 0
-	for school: Array in SCHOOLS:
+	for n in SCHOOLS.size():
+		var school: Array = SCHOOLS[n]
+		if (n == 0) != (_fish_turn == 0) and t != 0.0:
+			i += int(school[3])
+			continue
 		var centre: Vector2 = school[0]
 		var radii: Vector2 = school[1]
 		var turn := TAU / float(school[2])
@@ -724,6 +801,153 @@ static func _gull_wing_mesh(side: float) -> ArrayMesh:
 	var b := Creature.Builder.new()
 	b.ellipsoid(Vector3(-0.03, 0.0, 0.48 * side), Vector3(0.17, 0.025, 0.48), func(d: Vector3) -> Color:
 		return GULL_TIP if d.z * side > 0.72 else GULL_GREY)
+	return b.mesh()
+
+
+# --- Whale and orcas --------------------------------------------------------------------------
+
+func _build_life() -> void:
+	for floe in _floes:
+		var home: Vector2 = floe["home"]
+		var key := Vector2i((home / ICE_BUCKET).floor())
+		if not _ice_buckets.has(key):
+			_ice_buckets[key] = []
+		_ice_buckets[key].append([home, reach(float(floe["radius"]))])
+	_whale = Node3D.new()
+	var body := MeshInstance3D.new()
+	body.mesh = _cached("whale", _whale_mesh)
+	body.material_override = _lit_material()
+	_whale.add_child(body)
+	_whale.visible = false
+	add_child(_whale)
+	_splash = MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2.ONE
+	_splash.mesh = plane
+	_splash_material = Materials.picture(_soft_dot(), Color(1, 1, 1, 0))
+	_splash.material_override = _splash_material
+	_splash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_splash.visible = false
+	add_child(_splash)
+	for i in 3:
+		var fin := Node3D.new()
+		var mesh := MeshInstance3D.new()
+		mesh.mesh = _cached("orca", _orca_mesh)
+		mesh.material_override = _lit_material()
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fin.add_child(mesh)
+		fin.visible = false
+		add_child(fin)
+		_fins.append(fin)
+
+
+## How far `at` is from the nearest pack floe's reach (capped at LIFE_ROOM * 2), and 0 inside the
+## glacier's band while it shows.
+func _open_water(at: Vector2) -> float:
+	if _biome == "glacier" and _behind_floe(at, 4.0):
+		return 0.0
+	var best := LIFE_ROOM * 2.0
+	var key := Vector2i((at / ICE_BUCKET).floor())
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			for ice: Array in _ice_buckets.get(key + Vector2i(dx, dy), []):
+				best = minf(best, maxf(0.0, (ice[0] as Vector2).distance_to(at) - float(ice[1])))
+	return best
+
+
+func _sync_life(now: float, reduced: bool) -> void:
+	# The whale: once a pass, the first of a few spots that's clear of the pack ice (none, and it
+	# stays under).
+	var index := floori(now / SeaLife.WHALE_PERIOD)
+	if index != _whale_index:
+		_whale_index = index
+		_breach = {}
+		for salt in 4:
+			var tried := SeaLife.whale_pass(index, FLOE, salt)
+			if _open_water(tried["at"]) >= LIFE_ROOM:
+				_breach = tried
+				break
+	var u := -1.0
+	if not reduced and not _breach.is_empty():
+		u = (now - float(_breach["start"])) / SeaLife.WHALE_TIME
+	var breaching := u >= 0.0 and u <= SeaLife.WHALE_DONE
+	_whale.visible = breaching and u <= 1.0
+	_splash.visible = false
+	if breaching:
+		var heading: Vector2 = _breach["heading"]
+		var at: Vector2 = _breach["at"] + heading * (minf(u, 1.0) - 0.5) * SeaLife.WHALE_TRAVEL
+		if _whale.visible:
+			# Nose up out of the water, over in an arc, and back in nose first.
+			var yaw := atan2(-heading.y, heading.x)
+			_whale.position = Vector3(at.x, LEVEL - 2.4 + 4.8 * sin(PI * u), at.y)
+			_whale.basis = Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, lerpf(1.2, -0.9, u))
+		var since := (u - SeaLife.WHALE_SPLASH) * SeaLife.WHALE_TIME
+		if since >= 0.0 and since <= SPLASH_TIME:
+			var k := since / SPLASH_TIME
+			_splash.visible = true
+			_splash.position = Vector3(at.x, LEVEL + 0.03, at.y)
+			_splash.scale = Vector3.ONE * lerpf(2.0, SPLASH_SIZE, sqrt(k))
+			_splash_material.set_shader_parameter("albedo", Color(1, 1, 1, 0.85 * (1.0 - k)))
+	# The orcas: each fin rises and dives; one near the pack ice stays under.
+	var pod_index := floori(now / SeaLife.ORCA_PERIOD)
+	if pod_index != _pod_index:
+		_pod_index = pod_index
+		_pod = SeaLife.pod(pod_index, FLOE)
+	var into := now - pod_index * SeaLife.ORCA_PERIOD
+	var fins: Array[Dictionary] = []
+	if not reduced and into <= SeaLife.ORCA_TIME:
+		fins = SeaLife.pod_at(_pod, into)
+	for i in _fins.size():
+		var fin := _fins[i]
+		var rise := 0.0
+		if i < fins.size():
+			var at: Vector2 = fins[i]["at"]
+			rise = float(fins[i]["rise"])
+			if rise > 0.05:
+				rise *= clampf(_open_water(at) / LIFE_ROOM, 0.0, 1.0)
+			var heading: Vector2 = fins[i]["heading"]
+			fin.position = Vector3(at.x, LEVEL - 1.1 + rise * 1.1, at.y)
+			fin.rotation.y = atan2(-heading.y, heading.x)
+		fin.visible = rise > 0.05
+	# Sounds: far ice cracking, and the whale's splash when it shows. The next one due is worked
+	# out ahead, and again whenever the clock jumps or the sea goes quiet and back.
+	var seen := not reduced
+	if not sounds:
+		_next_sound = {}
+	elif _next_sound.is_empty() or seen != _sound_seen or now < _heard_at or now - _heard_at >= 1.0:
+		_sound_seen = seen
+		_next_sound = SeaLife.next_sound(now, seen)
+	elif now >= float(_next_sound["time"]):
+		var due := _next_sound
+		_next_sound = SeaLife.next_sound(now, seen)
+		if due["name"] != "whale" or breaching:
+			Audio.play(due["name"], due["pitch"])
+	_heard_at = now
+
+
+## A humpback, nose along +x: a long dark body with a pale belly, long white flippers and flukes.
+static func _whale_mesh() -> ArrayMesh:
+	var b := Creature.Builder.new()
+	b.ellipsoid(Vector3.ZERO, Vector3(2.6, 0.75, 0.8), func(d: Vector3) -> Color:
+		return WHALE_BELLY if d.y < -0.35 and d.x > -0.4 else WHALE_BACK)
+	b.ellipsoid(Vector3(-2.3, 0.05, 0.0), Vector3(0.6, 0.3, 0.35), WHALE_BACK)
+	b.ellipsoid(Vector3(-2.9, 0.1, 0.0), Vector3(0.32, 0.06, 1.0), WHALE_BACK)
+	b.ellipsoid(Vector3(1.4, 0.2, 0.0), Vector3(0.6, 0.35, 0.55), WHALE_BACK)
+	for side in [1.0, -1.0]:
+		b.ellipsoid(Vector3(0.7, -0.35, 0.95 * side), Vector3(0.35, 0.07, 0.9), WHALE_BELLY,
+			Basis(Vector3.UP, 0.5 * side))
+		b.ellipsoid(Vector3(2.0, 0.15, 0.5 * side), Vector3.ONE * 0.06, EYE)
+	return b.mesh()
+
+
+## An orca's back at the surface, nose along +x: a tall black fin, the curve of its back and the
+## white patch by its eye.
+static func _orca_mesh() -> ArrayMesh:
+	var b := Creature.Builder.new()
+	b.ellipsoid(Vector3(0.0, -0.3, 0.0), Vector3(1.3, 0.32, 0.45), ORCA_BLACK)
+	b.cone(Vector3(0.0, -0.1, 0.0), Vector3(-0.35, 1.1, 0.0), 0.4, 0.07, ORCA_BLACK)
+	for side in [1.0, -1.0]:
+		b.ellipsoid(Vector3(0.85, -0.2, 0.36 * side), Vector3(0.22, 0.07, 0.06), ORCA_WHITE)
 	return b.mesh()
 
 

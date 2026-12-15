@@ -8,6 +8,9 @@ extends Node3D
 ## Flags stand on a snow cairn, their swallowtail cloth waving on the game clock. Pines stand
 ## alone or in twos and threes, snow on every tier. Polar bears stand (now and then with a cub)
 ## or lie in the snow, slowly turning their heads to sniff the air. Boulders wear snow caps.
+## Snowmen (stick arms and a carrot; now and then a scarf and a bucket hat) and fishing holes (a
+## dark hole in a snow lip, a rod bent over it, a bucket or the day's catch beside) say the crews
+## have time on their hands.
 ##
 ## Model space: one unit is one cell, the snow's top is y = 0, and +X is forward (an igloo's
 ## door, the way a flag flies, where a bear faces). Meshes are cached per variant and shared. The board places
@@ -86,21 +89,30 @@ const BOULDERS := [
 		[Vector3(0.1, 0.0, 0.42), Vector3(0.2, 0.17, 0.18), 1.4]],
 ]
 
+const CARROT := Color("#f08a3c")
+const COAL := Color("#232733")
+const SCARF := Color("#e5484d")
+const HOLE := Color("#0f3346")
+const HOLE_DEEP := Color("#08202e")
+const FISH := Color("#8fb3c9")
+
 ## How long a new one takes to rise out of the snow, in seconds.
 const POP_TIME := 0.5
 
-enum Kind { IGLOO, FLAG, PINES, BEAR, ROCKS }
+enum Kind { IGLOO, FLAG, PINES, BEAR, ROCKS, SNOWMAN, FISHING }
 
 ## How many variants each kind has.
-const VARIANTS := {Kind.IGLOO: 3, Kind.FLAG: 2, Kind.PINES: 3, Kind.BEAR: 3, Kind.ROCKS: 2}
+const VARIANTS := {Kind.IGLOO: 3, Kind.FLAG: 2, Kind.PINES: 3, Kind.BEAR: 3, Kind.ROCKS: 2, Kind.SNOWMAN: 2, Kind.FISHING: 2}
 ## How often each kind turns up, out of the total.
-const WEIGHTS := {Kind.IGLOO: 6, Kind.FLAG: 3, Kind.PINES: 6, Kind.BEAR: 3, Kind.ROCKS: 2}
+const WEIGHTS := {Kind.IGLOO: 6, Kind.FLAG: 3, Kind.PINES: 6, Kind.BEAR: 3, Kind.ROCKS: 2, Kind.SNOWMAN: 3, Kind.FISHING: 3}
 
 var kind := Kind.IGLOO
 ## Its full size; it pops up to this.
 var size := 1.0
 
 var _born := -1.0
+## Whether it has popped up all the way (its scale then stays).
+var _up := false
 ## A bear's heads (a cub's too): [the neck it turns on, its resting tilt, its own time offset].
 var _heads := []
 
@@ -155,6 +167,14 @@ static func make(of_kind: Kind, variant: int, h := 0) -> Decor:
 		Kind.ROCKS:
 			decor._build_rocks(variant)
 			decor.rotation.y = ((h >> 5) % 8) * TAU / 8.0
+		Kind.SNOWMAN:
+			# Facing the camera (+x, +z), a little either way.
+			decor._build_one(Kind.SNOWMAN, "snowman %d" % variant, func() -> ArrayMesh: return _snowman_mesh(variant))
+			decor.rotation.y = -PI * 0.25 + ((h >> 5) % 5 - 2) * 0.2
+			decor.size = 0.9 + ((h >> 9) % 4) * 0.05
+		Kind.FISHING:
+			decor._build_one(Kind.FISHING, "fishing %d" % variant, func() -> ArrayMesh: return _fishing_mesh(variant))
+			decor.rotation.y = ((h >> 5) % 8) * TAU / 8.0
 	decor.scale = Vector3.ONE * decor.size
 	return decor
 
@@ -196,11 +216,14 @@ func animate(now: float, reduced: bool) -> void:
 	if _born < 0.0:
 		_born = now
 	var k := 1.0 if reduced else clampf((now - _born) / POP_TIME, 0.0, 1.0)
-	# Ease out with a little overshoot, wider than tall on the way up.
-	var c := 1.70158
-	var e := 1.0 + (c + 1.0) * pow(k - 1.0, 3.0) + c * pow(k - 1.0, 2.0)
-	var squash := 0.0 if k >= 1.0 else sin(k * PI) * 0.12
-	scale = Vector3(1.0 + squash, 1.0 - squash, 1.0 + squash) * size * e
+	# Once it's up its scale stays: setting it each frame moved every piece of decor on the web.
+	if not _up:
+		# Ease out with a little overshoot, wider than tall on the way up.
+		var c := 1.70158
+		var e := 1.0 + (c + 1.0) * pow(k - 1.0, 3.0) + c * pow(k - 1.0, 2.0)
+		var squash := 0.0 if k >= 1.0 else sin(k * PI) * 0.12
+		scale = Vector3(1.0 + squash, 1.0 - squash, 1.0 + squash) * size * e
+		_up = k >= 1.0
 	for head: Array in _heads:
 		var neck: Node3D = head[0]
 		var t: float = now + float(head[2])
@@ -230,6 +253,11 @@ func _build_flag(variant: int) -> void:
 func _build_pines(variant: int) -> void:
 	kind = Kind.PINES
 	_add(_cached("pines %d" % variant, func() -> ArrayMesh: return _pines_mesh(variant)), _lit_material())
+
+
+func _build_one(of_kind: Kind, key: String, make_mesh: Callable) -> void:
+	kind = of_kind
+	_add(_cached(key, make_mesh), _lit_material())
 
 
 func _build_rocks(variant: int) -> void:
@@ -689,3 +717,63 @@ static func _add_boulder(b: Creature.Builder, at: Vector3, radii: Vector3, turn:
 		var stone := ROCK.lerp(ROCK_DARK, clampf(0.6 - d.y, 0.0, 1.0) * 0.6 + _noise(seed, int(u * 6.0) + int(v * 5.0) * 7) * 0.2)
 		return stone.lerp(SNOW, smoothstep(edge - 0.06, edge + 0.06, d.y))
 	b.surface(shape, paint, 24, 14, at)
+
+
+## A snowman of three rolled balls with coal eyes and buttons, a carrot nose and stick arms;
+## variant 1 wears a red scarf and an upturned bucket for a hat.
+static func _snowman_mesh(variant: int) -> ArrayMesh:
+	var b := Creature.Builder.new()
+	_add_base_drift(b, Vector3.ZERO, 0.2, 0.55, 0.05)
+	var shade := func(d: Vector3) -> Color: return SNOW_TOP.lerp(SNOW_SHADE, clampf(-d.y * 0.8 + 0.1, 0.0, 1.0))
+	b.ellipsoid(Vector3(0.0, 0.2, 0.0), Vector3(0.3, 0.26, 0.3), shade, Basis.IDENTITY, 10, 18)
+	b.ellipsoid(Vector3(0.0, 0.55, 0.0), Vector3(0.22, 0.2, 0.22), shade, Basis.IDENTITY, 9, 16)
+	b.ellipsoid(Vector3(0.0, 0.84, 0.0), Vector3(0.15, 0.15, 0.15), shade, Basis.IDENTITY, 8, 14)
+	# Facing +X: coal eyes, a carrot, two buttons.
+	for z in [-0.055, 0.055]:
+		b.ellipsoid(Vector3(0.13, 0.89, z), Vector3.ONE * 0.022, COAL, Basis.IDENTITY, 4, 6)
+	b.cone(Vector3(0.14, 0.84, 0.0), Vector3(0.34, 0.83, 0.0), 0.03, 0.03, CARROT, 8)
+	for y in [0.5, 0.6]:
+		b.ellipsoid(Vector3(0.21, y, 0.0), Vector3.ONE * 0.022, COAL, Basis.IDENTITY, 4, 6)
+	# Stick arms, out and up, with a twig at each end.
+	for side in [-1.0, 1.0]:
+		var shoulder := Vector3(0.0, 0.6, 0.19 * side)
+		var hand := Vector3(0.05, 0.82, 0.5 * side)
+		b.cylinder(shoulder, hand, 0.016, BARK, 5)
+		b.cylinder(hand.lerp(shoulder, 0.25), hand + Vector3(0.06, 0.1, 0.02 * side), 0.011, BARK, 4)
+	if variant == 1:
+		b.striped_torus(Vector3(0.0, 0.7, 0.0), 0.15, 0.04, [SCARF, SNOW], 8, 3, 8)
+		b.cylinder(Vector3(0.0, 0.94, 0.0), Vector3(0.0, 1.12, 0.0), 0.11, COAL, 12)
+		b.cylinder(Vector3(0.0, 0.94, 0.0), Vector3(0.0, 0.96, 0.0), 0.15, COAL, 12)
+	return b.mesh()
+
+
+## A fishing hole: dark water in a lip of snow, a rod propped over it with its line in the water,
+## and beside it a bucket (variant 0) or the catch laid on the snow (variant 1).
+static func _fishing_mesh(variant: int) -> ArrayMesh:
+	var b := Creature.Builder.new()
+	var lip := func(u: float, v: float) -> Vector3:
+		var r := lerpf(0.28, 0.48, v)
+		return Vector3(r * cos(TAU * u), 0.06 * sin(PI * v) + 0.004, r * sin(TAU * u))
+	var lip_paint := func(_u: float, v: float) -> Color: return SNOW_TOP.lerp(SNOW_SHADE, 0.5 * (1.0 - sin(PI * v)))
+	b.surface(lip, lip_paint, 24, 4, Vector3(0.0, -5.0, 0.0))
+	var water := func(u: float, v: float) -> Vector3:
+		var r := 0.3 * v
+		return Vector3(r * cos(TAU * u), 0.012, r * sin(TAU * u))
+	var water_paint := func(_u: float, v: float) -> Color: return HOLE_DEEP.lerp(HOLE, v)
+	b.surface(water, water_paint, 24, 2, Vector3(0.0, -5.0, 0.0))
+	# The rod: butt in the snow behind the hole, tip out over it, the line straight down.
+	var butt := Vector3(-0.62, 0.02, -0.2)
+	var tip := Vector3(0.05, 0.62, 0.0)
+	b.cylinder(butt, tip, 0.014, WOOD, 5)
+	b.cylinder(tip, Vector3(0.05, 0.015, 0.0), 0.004, SNOW_SHADE.darkened(0.4), 3)
+	b.ellipsoid(butt.lerp(tip, 0.18), Vector3.ONE * 0.035, STEEL, Basis.IDENTITY, 4, 6)
+	if variant == 0:
+		b.cylinder(Vector3(0.0, 0.0, 0.58), Vector3(0.0, 0.2, 0.58), 0.1, STEEL, 12)
+		b.cylinder(Vector3(0.0, 0.2, 0.58), Vector3(0.0, 0.215, 0.58), 0.085, HOLE, 12)
+	else:
+		for i in 3:
+			var at := Vector3(0.1 + i * 0.12, 0.03, 0.55 - i * 0.05)
+			var turn := Basis(Vector3.UP, 0.4 + i * 0.5)
+			b.ellipsoid(at, Vector3(0.1, 0.03, 0.035), FISH, turn, 5, 8)
+			b.cone(at + turn * Vector3(-0.08, 0.0, 0.0), at + turn * Vector3(-0.15, 0.0, 0.0), 0.04, 0.012, FISH.darkened(0.2), 4)
+	return b.mesh()

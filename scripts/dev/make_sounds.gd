@@ -67,6 +67,11 @@ func _initialize() -> void:
 		"ice_block": _ice_block, "swap": _swap, "rewind": _rewind,
 		# Phase 3, after the rest so they stay byte-identical: the Old Bull and the Storm.
 		"voice_bull": _voice_bull, "bull_push": _bull_push, "storm_warn": _storm_warn, "storm_sink": _storm_sink,
+		# Phase 6, after the rest so they stay byte-identical: the five creatures that had no
+		# voice, the sea far off, and the stinger on the last huddle.
+		"voice_basic": _voice_basic, "voice_swift": _voice_swift, "voice_big": _voice_big,
+		"voice_splitter": _voice_splitter, "voice_drifter": _voice_drifter,
+		"ice_far": _ice_far, "whale": _whale, "stinger": _stinger,
 	}
 	_attack_floor = MIN_ATTACK
 	for sound_name in sounds:
@@ -1000,6 +1005,81 @@ func _storm_sink() -> PackedFloat32Array:
 	_crunch(b, 0.0, 0.35, 0.9, 2200.0, 1800.0, 300.0, 0.004, 6.0)
 	_tone(b, 0.05, 0.4, 80.0, 40.0, 0.7, "sine", 0.004, 6.0)
 	_noise(b, 0.2, 0.8, 0.6, 1800.0, 500.0, 150.0, 0.01, 4.0, 0.2)
+	return b
+
+
+# --- Phase 6: voices, the sea far off, the stinger --------------------------------------------
+
+
+## Penguin: a plain, short honk that dips.
+func _voice_basic() -> PackedFloat32Array:
+	var b := _buffer(0.4)
+	_honk(b, 0.0, 0.22, 440.0, 380.0, 0.45)
+	return b
+
+
+## Puffin: a low, purring growl.
+func _voice_swift() -> PackedFloat32Array:
+	var b := _buffer(0.5)
+	_sweep(b, 0.0, 0.35, 210.0, 180.0, 0.5, "reed", 0.03, 2.0, 0.08, 1.0, 28.0, 1.0)
+	_noise(b, 0.0, 0.3, 0.12, 900.0, 600.0, 150.0, 0.03, 3.0, 0.06)
+	return b
+
+
+## Walrus: a deep bellow with a snort at the end.
+func _voice_big() -> PackedFloat32Array:
+	var b := _buffer(0.8)
+	_sweep(b, 0.0, 0.5, 110.0, 85.0, 0.65, "reed", 0.04, 1.6, 0.12, 1.0, 12.0, 0.8)
+	_noise(b, 0.45, 0.15, 0.35, 1200.0, 500.0, 200.0, 0.01, 12.0, 0.04)
+	return b
+
+
+## Splitter: two muffled peeps, one a little behind the other.
+func _voice_splitter() -> PackedFloat32Array:
+	var b := _buffer(0.35)
+	_peep(b, 0.0, 1500.0, 0.3, 0.07)
+	_peep(b, 0.05, 1350.0, 0.28, 0.07)
+	return b
+
+
+## Drifter: a long rising "whee" as it slides.
+func _voice_drifter() -> PackedFloat32Array:
+	var b := _buffer(0.6)
+	_sweep(b, 0.0, 0.42, _midi(67.0), _midi(76.0), 0.38, "sine", 0.03, 1.5, 0.1, 0.8, 6.0, 0.25)
+	_noise(b, 0.0, 0.4, 0.1, 1800.0, 2400.0, 800.0, 0.05, 2.0, 0.08)
+	return b
+
+
+## Ice cracking far off: a low rumble and a muffled, distant snap.
+func _ice_far() -> PackedFloat32Array:
+	var b := _buffer(1.4)
+	_crunch(b, 0.0, 0.25, 0.5, 900.0, 900.0, 150.0, 0.01, 6.0)
+	_tone(b, 0.02, 0.9, 65.0, 45.0, 0.6, "sine", 0.05, 2.5, 0.3)
+	_noise(b, 0.05, 1.0, 0.25, 500.0, 200.0, 60.0, 0.05, 2.0, 0.3)
+	_reverb(b, 0.35, 1.2, 0.8, 0.5, false)
+	return b
+
+
+## A whale breaches: a rush of water up, then a heavy splash.
+func _whale() -> PackedFloat32Array:
+	var b := _buffer(1.6)
+	_noise(b, 0.0, 0.5, 0.35, 400.0, 1600.0, 120.0, 0.25, 0.0, 0.08)
+	_tone(b, 0.55, 0.5, 90.0, 45.0, 0.8, "sine", 0.004, 5.0)
+	_noise(b, 0.55, 0.9, 0.8, 2600.0, 500.0, 150.0, 0.004, 3.5, 0.2)
+	_reverb(b, 0.2, 1.0, 0.75, 0.4, false)
+	return b
+
+
+## The last huddle: the music's own "ta-da", under the stage-clear tune: a deep drum, a string
+## chord swelling in on C major, and a high shimmer.
+func _stinger() -> PackedFloat32Array:
+	var b := _buffer(1.6)
+	_tone(b, 0.0, 0.6, 85.0, 45.0, 0.7, "sine", 0.004, 5.0)
+	_noise(b, 0.0, 0.08, 0.2, 1200.0, 600.0, 150.0, 0.002, 40.0)
+	for note in [48.0, 55.0, 60.0, 64.0, 67.0]:
+		_sweep(b, 0.02, 1.2, _midi(note), _midi(note), 0.16, "string", 0.06, 1.8, 0.25, 1.0, 5.0, 0.12)
+	_bell(b, 0.1, _midi(91.0), 0.08, 1.2)
+	_reverb(b, 0.25, 1.0, 0.8, 0.4, false)
 	return b
 
 

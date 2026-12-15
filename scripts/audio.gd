@@ -16,6 +16,8 @@ const SOUNDS := [
 	"voice_emperor", "voice_seal", "voice_krill", "leopard_warn", "leopard_surface", "crumble",
 	"fish", "tether_snap", "wind", "net", "ice_block", "swap", "rewind",
 	"voice_bull", "bull_push", "storm_warn", "storm_sink",
+	"voice_basic", "voice_swift", "voice_big", "voice_splitter", "voice_drifter",
+	"ice_far", "whale", "stinger",
 ]
 ## Playback level per effect, in dB. The files peak at -3 dBFS (interface at -6). Set by meter:
 ## after the softening pass (make_sounds.gd's _soften), each effect plays as loud (loudest 50 ms,
@@ -46,6 +48,11 @@ const LEVELS := {
 	# (by snap), the Storm's warning and sinking at -15.7 and -16.2 (left at 0 dB, so not raised).
 	# Not yet heard by a person.
 	"voice_bull": -5.4, "bull_push": -0.3, "storm_warn": 0.0, "storm_sink": 0.0,
+	# Phase 6, set the same way: the new voices with the others (-17.5), the far ice crack at -21
+	# and the whale at -18 (scenery, under play), the stinger at -14 (by the stage-clear tune it
+	# plays under). Not yet heard by a person.
+	"voice_basic": -12.1, "voice_swift": -12.1, "voice_big": -9.6, "voice_splitter": -8.3,
+	"voice_drifter": -10.8, "ice_far": -2.0, "whale": -2.7, "stinger": -0.4,
 }
 ## The effects bus glues overlapping effects with a gentle compressor (only peaks above
 ## SFX_GLUE_DB are touched), and the master has a limiter so a pile-up (a capture, a snap and a
@@ -63,13 +70,43 @@ const MUSIC_LEVELS := {
 	"menu": -14.0, "waddle_parade": -9.0, "aurora": -9.0, "fishing_hole": -9.0,
 	"snowfall_waltz": -9.0, "last_mitten": -9.0,
 	"boss_bull": -9.8, "boss_leopard": -11.8, "boss_storm": -8.7,
+	"deep_floe": -7.6,
 }
+## Each track's tension stem (music_<track>_tension, two bars of unpitched pulse at its tempo), at
+## the level it fades up to: about 6 dB under its track by RMS. It fades in while tension(true)
+## holds (a creature near a growing wall) and out TENSION_HOLD after it stops. It plays only then
+## (a second loop playing all the time cost the web build every frame), started where its track
+## is in its two bars, so it falls in step.
+const TENSION_LEVELS := {
+	"waddle_parade": -15.0, "aurora": -14.9, "fishing_hole": -13.6, "snowfall_waltz": -14.1,
+	"last_mitten": -16.1, "boss_bull": -14.4, "boss_leopard": -15.3, "boss_storm": -16.3,
+	"deep_floe": -14.5,
+}
+const TENSION_IN := 0.5
+const TENSION_OUT := 1.5
+const TENSION_HOLD := 1.5
+## How long the music dips (and by how much) under the stinger on the last huddle.
+const STINGER_DIP := -6.0
+const STINGER_HOLD := 1.4
 ## The gameplay tracks, in rotation order (Settings' "music_track" options list them in this order).
 ## With the setting on "all", play moves to the next track once the current one has played whole
 ## loops for about ROTATE_AFTER seconds (at least one loop), and each new run starts on the next.
 const PLAYLIST := ["waddle_parade", "aurora", "fishing_hole", "snowfall_waltz", "last_mitten"]
 const ROTATE_AFTER := 90.0
-const VOICES := 10
+const ROTATE_CHECK := 0.25
+## Players per effect. Each keeps its own effect: on the web, giving a player another stream
+## throws away the old one's sample in the browser, and playing it again builds it afresh, which
+## cost 3 to 12 ms a play at the weak-laptop speed (longer sounds cost more).
+const VOICES_EACH := 2
+## On the web, starting an effect costs about 2 ms of the frame at the weak-laptop speed (the
+## browser builds an audio graph for it), and a capture can start four at once. So effects start
+## at the top of the next frame, not in the busy frame that asked for them, and at most this many
+## a frame; the rest wait a frame each, in order (a capture's lock chime comes a frame after its
+## pour), and any that waited longer than WAIT_MOST are dropped. At most WAITING_MAX wait at once
+## (the oldest gives way).
+const STARTS_PER_FRAME := 1
+const WAIT_MOST := 0.15
+const WAITING_MAX := 4
 const MIN_GAP := 0.04
 const PITCH_JITTER := 0.025
 const MUSIC_FADE := 1.2
@@ -78,9 +115,17 @@ const PAUSE_DUCK := -8.0
 
 var _streams := {}
 var _players: Array[AudioStreamPlayer] = []
+## Effect name to its players.
+var _pools := {}
 var _last_played := {}
+var _web := OS.has_feature("web")
+var _started := 0
+## Effects waiting for their frame: [name, pitch, gain_db, asked at], and a voice's pan after.
+var _waiting: Array[Array] = []
+## The current loop's player, then the one before it (fading out or idle).
 var _music: Array[AudioStreamPlayer] = []
-var _music_streams := {}
+## Loop name to its own player (see VOICES_EACH for why a player keeps its stream).
+var _music_players := {}
 ## What the game asked for: "menu", "play" or "".
 var _mode := ""
 ## The loop playing now: a key of MUSIC_LEVELS, or "".
@@ -89,12 +134,25 @@ var _current_music := ""
 ## playback position seen (a drop means the loop wrapped).
 var _rotation := -1
 var _loops_left := 0
+var _rotate_check := 0.0
 var _last_position := 0.0
 var _ducked := false
 var _fades := {}
 var _rng := RandomNumberGenerator.new()
 ## Seconds of engine time, so MIN_GAP holds on the game's clock (and under `--write-movie`).
 var _clock := 0.0
+## Loop name to its tension stem's player; the stem playing now (null for none); whether tension
+## is up, and until when it holds.
+var _tension_players := {}
+var _stem: AudioStreamPlayer
+var _tension_on := false
+var _tension_until := -1.0
+## Until when the music dips under the stinger.
+var _dip_until := -1.0
+## Creature voices: one panned player per voice, and those sounding now, oldest first (at most
+## Voices.MAX_AT_ONCE).
+var _voice_players := {}
+var _voices_on: Array[AudioStreamPlayer2D] = []
 
 
 func _ready() -> void:
@@ -115,19 +173,54 @@ func _ready() -> void:
 		var path := "res://audio/%s.wav" % sound_name
 		if ResourceLoader.exists(path):
 			_streams[sound_name] = load(path)
-	for i in VOICES:
-		var player := AudioStreamPlayer.new()
-		player.bus = "SFX"
-		add_child(player)
-		_players.append(player)
+	for sound_name: String in _streams:
+		var pool: Array[AudioStreamPlayer] = []
+		for i in VOICES_EACH:
+			var player := AudioStreamPlayer.new()
+			player.bus = "SFX"
+			player.stream = _streams[sound_name]
+			add_child(player)
+			_players.append(player)
+			pool.append(player)
+		_pools[sound_name] = pool
+	# On the web an effect becomes a browser sample the first time it plays, which stalls that
+	# frame for several milliseconds at the weak-laptop speed (decoding and copying the whole
+	# effect). Every effect does it here instead, while the game loads.
+	if OS.has_feature("web"):
+		for stream: AudioStream in _streams.values():
+			if stream.can_be_sampled() and not AudioServer.is_stream_registered_as_sample(stream):
+				AudioServer.register_stream_as_sample(stream)
 	for loop_name in MUSIC_LEVELS:
-		_music_streams[loop_name] = load("res://audio/music_%s.wav" % loop_name)
-	for i in 2:
 		var player := AudioStreamPlayer.new()
 		player.bus = "Music"
 		player.volume_db = -80.0
+		player.stream = load("res://audio/music_%s.wav" % loop_name)
 		add_child(player)
-		_music.append(player)
+		_music_players[loop_name] = player
+	for loop_name in TENSION_LEVELS:
+		var path := "res://audio/music_%s_tension.wav" % loop_name
+		if ResourceLoader.exists(path):
+			var stem := AudioStreamPlayer.new()
+			stem.bus = "Music"
+			stem.volume_db = -80.0
+			stem.stream = load(path)
+			add_child(stem)
+			_tension_players[loop_name] = stem
+			# A stem first plays in the middle of a stage, so on the web it becomes a browser
+			# sample now, while the game loads (see the effects above).
+			if _web and stem.stream.can_be_sampled() and not AudioServer.is_stream_registered_as_sample(stem.stream):
+				AudioServer.register_stream_as_sample(stem.stream)
+	for sound_name: String in _streams:
+		if sound_name.begins_with("voice_"):
+			var voice := AudioStreamPlayer2D.new()
+			voice.bus = "SFX"
+			voice.stream = _streams[sound_name]
+			voice.attenuation = 0.0  # panned only, never quieter for being off to one side
+			voice.max_distance = 1.0e6
+			add_child(voice)
+			_voice_players[sound_name] = voice
+	var silent: AudioStreamPlayer = _music_players["menu"]
+	_music = [silent, silent]
 
 
 ## The glue compressor on SFX and the limiter on Master (once each, however often this runs).
@@ -151,36 +244,169 @@ func _add_bus_chain() -> void:
 
 func _process(delta: float) -> void:
 	_clock += delta
+	_start_waiting()
 	_rotate_music()
+	_update_tension()
+	if _dip_until >= 0.0 and _clock >= _dip_until:
+		_dip_until = -1.0
+		_refade(0.8)
 
 
 func _exit_tree() -> void:
-	for player in _players + _music:
+	for player in _players:
+		player.stop()
+	for player: AudioStreamPlayer in _music_players.values():
+		player.stop()
+	for player: AudioStreamPlayer in _tension_players.values():
 		player.stop()
 
 
-## Plays an effect. `pitch` scales its pitch (and speed); `gain_db` adds to its level.
+## Plays an effect. `pitch` scales its pitch (and speed); `gain_db` adds to its level. On the web
+## it starts at the top of the next frame, at most STARTS_PER_FRAME a frame (see there).
 func play(sound_name: String, pitch := 1.0, gain_db := 0.0) -> void:
-	var stream: AudioStream = _streams.get(sound_name)
-	if stream == null:
+	if not _streams.has(sound_name):
 		push_warning("No sound named " + sound_name)
 		return
 	var now := _clock
 	if now - _last_played.get(sound_name, -1.0) < MIN_GAP:
 		return
 	_last_played[sound_name] = now
-	var player := _free_player()
-	player.stream = stream
+	if _web:
+		if _waiting.size() >= WAITING_MAX:
+			_waiting.pop_front()
+		_waiting.append([sound_name, pitch, gain_db, now])
+		return
+	_start(sound_name, pitch, gain_db)
+
+
+func _start(sound_name: String, pitch: float, gain_db: float) -> void:
+	_started += 1
+	var player := _free_player(_pools[sound_name])
 	player.volume_db = LEVELS.get(sound_name, -6.0) + gain_db
 	player.pitch_scale = pitch * (1.0 + _rng.randf_range(-PITCH_JITTER, PITCH_JITTER))
 	player.play()
 	played.emit(sound_name)
 
 
-## The first idle player, or else the one that has played longest.
-func _free_player() -> AudioStreamPlayer:
-	var oldest := _players[0]
-	for player in _players:
+## Starts the effects that waited for a frame of their own, while they're still fresh.
+func _start_waiting() -> void:
+	_started = 0
+	while not _waiting.is_empty() and _started < STARTS_PER_FRAME:
+		var next: Array = _waiting.pop_front()
+		if _clock - float(next[3]) > WAIT_MOST:
+			continue
+		if next.size() > 4:
+			_start_voice(next[0], next[4], next[2])
+		else:
+			_start(next[0], next[1], next[2])
+
+
+## A creature's voice (Voices.sound_for), panned by `pan` (-1 left to 1 right). At most
+## Voices.MAX_AT_ONCE sound at once: a third stops the oldest. Same MIN_GAP as play().
+func voice(sound_name: String, pan := 0.0, gain_db := 0.0) -> void:
+	var player: AudioStreamPlayer2D = _voice_players.get(sound_name)
+	if player == null:
+		play(sound_name, 1.0, gain_db)
+		return
+	if _clock - _last_played.get(sound_name, -1.0) < MIN_GAP:
+		return
+	_last_played[sound_name] = _clock
+	if _web:
+		if _waiting.size() >= WAITING_MAX:
+			_waiting.pop_front()
+		_waiting.append([sound_name, 1.0, gain_db, _clock, pan])
+		return
+	_start_voice(sound_name, pan, gain_db)
+
+
+func _start_voice(sound_name: String, pan: float, gain_db: float) -> void:
+	_started += 1
+	var player: AudioStreamPlayer2D = _voice_players[sound_name]
+	_voices_on = _voices_on.filter(func(p: AudioStreamPlayer2D) -> bool: return p.playing and p != player)
+	while _voices_on.size() >= Voices.MAX_AT_ONCE:
+		_voices_on.pop_front().stop()
+	# The 2D listener sits in the middle of the screen; a player half a screen to one side is
+	# panned fully that way.
+	var size := get_viewport().get_visible_rect().size
+	player.position = size * 0.5 + Vector2(pan * size.x * 0.5, 0.0)
+	player.volume_db = LEVELS.get(sound_name, -6.0) + gain_db
+	player.pitch_scale = 1.0 + _rng.randf_range(-PITCH_JITTER, PITCH_JITTER)
+	player.play()
+	_voices_on.append(player)
+	played.emit(sound_name)
+
+
+## The voices sounding now, for the test state.
+func voices_playing() -> int:
+	return _voices_on.filter(func(p: AudioStreamPlayer2D) -> bool: return p.playing).size()
+
+
+## Asks for the tension stem (true while a creature is near a growing wall). It fades in at once
+## and out TENSION_HOLD after the last true.
+func tension(on: bool) -> void:
+	if on:
+		_tension_until = _clock + TENSION_HOLD
+	_update_tension()
+
+
+## Whether the tension stem is up, for the test state.
+func tension_on() -> bool:
+	return _tension_on
+
+
+func _update_tension() -> void:
+	var want := _clock < _tension_until and _mode != "menu"
+	if want == _tension_on:
+		return
+	_tension_on = want
+	if _stem == null:
+		return
+	if want and not _stem.playing:
+		_start_stem()
+	elif _stem.playing:
+		_fade(_stem, _stem_level(), TENSION_IN if want else TENSION_OUT, not want)
+
+
+## Starts the current track's stem where the track is in its bars (the track is a whole number
+## of the stem's length), silent, and fades it up.
+func _start_stem() -> void:
+	var track := _music[0]
+	var at := 0.0
+	if track.playing:
+		at = fposmod(track.get_playback_position(), _stem.stream.get_length())
+	_stem.volume_db = -60.0
+	_stem.play(at)
+	_fade(_stem, _stem_level(), TENSION_IN, false)
+
+
+## The last huddle: the stinger, with the music dipping under it for STINGER_HOLD, and the
+## tension let go.
+func stinger() -> void:
+	play("stinger")
+	_tension_until = -1.0
+	_update_tension()
+	_dip_until = _clock + STINGER_HOLD
+	_refade(0.15)
+
+
+## Fades the track and its stem to where they should be now (after a duck or a dip).
+func _refade(seconds: float) -> void:
+	if _current_music != "" and _music[0].playing:
+		_fade(_music[0], _music_level(), seconds, false)
+	if _stem and _stem.playing and _tension_on:
+		_fade(_stem, _stem_level(), seconds, false)
+
+
+func _stem_level() -> float:
+	if not _tension_on:
+		return -60.0
+	return TENSION_LEVELS.get(_current_music, -15.0) + (PAUSE_DUCK if _ducked else 0.0) + (STINGER_DIP if _dip_until >= 0.0 else 0.0)
+
+
+## The first idle player of a pool, or else the one that has played longest.
+func _free_player(pool: Array[AudioStreamPlayer]) -> AudioStreamPlayer:
+	var oldest := pool[0]
+	for player in pool:
 		if not player.playing:
 			return player
 		if player.get_playback_position() > oldest.get_playback_position():
@@ -211,6 +437,10 @@ func now_playing() -> String:
 
 ## In play with the rotation on: crossfades to the next track as the current one ends its last loop.
 func _rotate_music() -> void:
+	# Four times a second is often enough (asking a web player where it is costs a little).
+	if _clock < _rotate_check:
+		return
+	_rotate_check = _clock + ROTATE_CHECK
 	if _mode != "play" or Settings.value("music_track") != "all" or not _music[0].playing:
 		return
 	var position := _music[0].get_playback_position()
@@ -235,24 +465,29 @@ func _on_settings_changed() -> void:
 
 
 ## Crossfades to a loop (a key of MUSIC_LEVELS, or "" for silence). Does nothing if it's playing.
-## _music[0] is the current loop's player; _music[1] is the one fading out or idle.
+## _music[0] is the current loop's player; _music[1] the one fading out.
 func _switch_to(loop_name: String) -> void:
 	if loop_name == _current_music:
 		return
 	_current_music = loop_name
 	var outgoing := _music[0]
-	var incoming := _music[1]
-	_music.reverse()
 	if outgoing.playing:
 		_fade(outgoing, -60.0, MUSIC_FADE, true)
+	if _stem and _stem.playing:
+		_fade(_stem, -60.0, MUSIC_FADE, true)
+	_stem = _tension_players.get(loop_name)
 	if loop_name == "":
+		_music = [outgoing, outgoing]
 		return
-	incoming.stream = _music_streams[loop_name]
+	var incoming: AudioStreamPlayer = _music_players[loop_name]
+	_music = [incoming, outgoing]
 	_loops_left = maxi(1, roundi(ROTATE_AFTER / incoming.stream.get_length()))
 	_last_position = 0.0
 	incoming.volume_db = -40.0
 	incoming.play()
 	_fade(incoming, _music_level(), MUSIC_FADE, false)
+	if _stem and _tension_on:
+		_start_stem()
 
 
 ## Lowers the music while the game is paused.
@@ -260,8 +495,7 @@ func duck(on: bool) -> void:
 	if on == _ducked:
 		return
 	_ducked = on
-	if _music[0].playing:
-		_fade(_music[0], _music_level(), 0.25, false)
+	_refade(0.25)
 
 
 func _fade(player: AudioStreamPlayer, to_db: float, seconds: float, then_stop: bool) -> void:
@@ -276,4 +510,4 @@ func _fade(player: AudioStreamPlayer, to_db: float, seconds: float, then_stop: b
 
 
 func _music_level() -> float:
-	return MUSIC_LEVELS.get(_current_music, -12.0) + (PAUSE_DUCK if _ducked else 0.0)
+	return MUSIC_LEVELS.get(_current_music, -12.0) + (PAUSE_DUCK if _ducked else 0.0) + (STINGER_DIP if _dip_until >= 0.0 else 0.0)

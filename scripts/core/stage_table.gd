@@ -83,13 +83,41 @@ const ENDLESS_MUTATORS_FROM := 14
 const ENDLESS_BIOME_STAGES := 6
 const BIOME_ORDER: Array[String] = ["pack", "glacier", "aurora"]
 const BIOMES := {
-	"pack": {"name": "Pack ice", "music": "waddle_parade", "hazards": [
+	"pack": {"name": "Pack ice", "music": "deep_floe", "hazards": [
 		{"leopard": true, "cracks": true, "holes": 2}, {"slick": 2, "drift": 2}, {"wind": true, "fish": 2}, {"thin": 3, "berg": 1}]},
 	"glacier": {"name": "Glacier front", "music": "last_mitten", "hazards": [
 		{"cracks": true, "thin": 2}, {"berg": 2, "drift": 2}, {"wind": true, "thin": 3}, {"cracks": true, "berg": 1}]},
 	"aurora": {"name": "Aurora field", "music": "aurora", "hazards": [
 		{"leopard": true, "holes": 2, "fish": 2}, {"slick": 3}, {"leopard": true, "holes": 2, "wind": true}, {"slick": 2, "fish": 2}]},
 }
+
+## The weather a stage shows, scenery only (Sea): how much snow falls (a share of the most),
+## whether it blows along the board's wind, and how thick the haze over the sea is (0 to 1). A
+## plain stage has a light fall; wind (Blizzard, a windy floe) brings a heavy fall blown along it,
+## and the Storm the heaviest; Midnight (fog) a thick haze and only a little snow; Thaw almost
+## none. In order, so Thaw's melt beats a windy floe's snow and the fog's haze thins any fall.
+const WEATHER_PLAIN := {"snow": 0.35, "windy": false, "haze": 0.0}
+const WEATHER_WIND_SNOW := 0.8
+const WEATHER_STORM_SNOW := 1.0
+const WEATHER_FOG_SNOW := 0.2
+const WEATHER_FOG_HAZE := 0.7
+const WEATHER_THAW_SNOW := 0.08
+
+
+static func weather(plan: Dictionary, mutators: Array) -> Dictionary:
+	var found := WEATHER_PLAIN.duplicate()
+	if plan.get("wind", false) or mutators.has("blizzard"):
+		found["snow"] = WEATHER_WIND_SNOW
+		found["windy"] = true
+	if plan.get("boss", "") == "storm":
+		found["snow"] = WEATHER_STORM_SNOW
+	if plan.get("fog", false) or mutators.has("midnight"):
+		found["snow"] = minf(found["snow"], WEATHER_FOG_SNOW)
+		found["haze"] = WEATHER_FOG_HAZE
+	if mutators.has("thaw"):
+		found["snow"] = WEATHER_THAW_SNOW
+	return found
+
 
 ## Every hazard key a stage can hold, for first_with and the intro.
 const HAZARDS: Array[String] = ["slick", "drift", "fish", "thin", "wind", "berg", "leopard", "cracks"]

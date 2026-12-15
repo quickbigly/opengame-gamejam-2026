@@ -254,6 +254,13 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_clock += delta
+	# A few of the old screens' nodes a frame, each freed after its children (so each is a leaf
+	# by then), until a millisecond has gone.
+	var started := Time.get_ticks_usec()
+	while not _trash.is_empty() and Time.get_ticks_usec() - started < TRASH_BUDGET_USEC:
+		var old: Node = _trash.pop_front()
+		if is_instance_valid(old):
+			old.free()
 	_fit_root()
 
 
@@ -277,15 +284,32 @@ func is_open() -> bool:
 	return _root.visible
 
 
+## Nodes of the screens hidden by hide_all(), waiting to be freed: each after its children.
+var _trash: Array[Node] = []
+const TRASH_BUDGET_USEC := 1000
+
+
 func hide_all() -> void:
+	# The old screen is hidden now and freed a little at a time after (_process): freeing a whole
+	# screen at once made the first frames of play the slowest of the stage on the web build.
 	for child in _root.get_children():
-		_root.remove_child(child)
-		child.queue_free()
+		if child.is_queued_for_deletion() or not child.visible and child.process_mode == Node.PROCESS_MODE_DISABLED:
+			continue
+		child.visible = false
+		child.process_mode = Node.PROCESS_MODE_DISABLED
+		_queue_trash(child)
 	_cards.clear()
 	_back_action = Callable()
 	_card_action = Callable()
 	_editor_refresh = Callable()
 	_root.visible = false
+
+
+## `node` and everything under it, deepest first, onto the trash.
+func _queue_trash(node: Node) -> void:
+	for child in node.get_children():
+		_queue_trash(child)
+	_trash.append(node)
 
 
 ## The title. `bests`: per difficulty key, {score, stage}; "daily": {date, score} for today.
@@ -1282,7 +1306,8 @@ func show_pick(run: Run) -> void:
 ## The end of a run. `rewards` (Progress.finish_run): the field notes it earned and what it
 ## unlocked.
 func show_end(run: Run, victory: bool, best_score: int, new_best: bool, rewards := {}) -> void:
-	var box := _open(560)
+	# A victory's veil is light, like the title's: the colony is gathering behind it.
+	var box := _open(560, 0.5 if victory else 0.85)
 	box.add_child(_caps("   ·   ".join(PackedStringArray([_stage_name(run.stage)] + _run_tags(run)))))
 	if victory:
 		box.add_child(_label("Iced in", 60, Palette.c("good")))

@@ -420,6 +420,16 @@ func boss() -> String:
 	return plan().get("boss", "")
 
 
+## Where the stage stands in the day arc (Palette.DAY_ARC): dawn on stage 1, the aurora's night on
+## the last table stage, and night on through Endless. One-floe modes keep the plain day.
+func day_time() -> float:
+	if is_one_floe():
+		return Palette.DAY
+	if is_endless_stage():
+		return 1.0
+	return clampf(float(stage - 1) / float(maxi(1, stage_count() - 1)), 0.0, 1.0)
+
+
 ## The Endless biome the stage is in, or "" before Endless.
 func biome() -> String:
 	return StageTable.biome(stage)

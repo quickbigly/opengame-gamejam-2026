@@ -222,24 +222,24 @@ Build them in this order (cheapest habit first):
 
 The frame-time fix comes first: stage 12 already misses the weak-laptop target (p99 of 33.4 ms against 33 ms), and every item after it adds cost.
 
-- [ ] **Stage 12 frame time** (M). Profile with `perf.mjs` and get p99 under 33 ms. After that, each item below must hold it.
-- [ ] **Mitten loss** (S). The mitten flies from the HUD onto the floe.
-- [ ] **Huddle celebration** (M). Locked creatures waddle together and settle into a sleeping pile, in place and never past the pen's cells.
-- [ ] **Crews on the floe** (M). Small crew figures at each tip: digging, cheering on a capture, slumping when a wall breaks.
-- [ ] **Captured snow** (M). Snowmen and fishing holes join the igloos and flags on big snowfields.
-- [ ] **Day arc** (M). The light and sky move from dawn at stage 1 through polar night to an aurora at stage 12. It's one palette track in `palette.gd` and `sea.gd`, checked for contrast under both palettes.
-- [ ] **Victory scene** (M). The colony gathers under the aurora behind the victory screen.
-- [ ] **Title as a live scene** (M). A small floe with three penguins sliding behind the title menu, replacing `TITLE_BALLS`.
-- [ ] **Weather** (M). Snow density, wind streaks and fog to match the mutators in 3.1.
-- [ ] **More sea life** (S). Whale breaches, orca fins and distant ice cracking.
-- [ ] **Creature voices** (M). A voice for each kind, panned by screen position and capped at two at once.
-- [ ] **Adaptive music** (L). A tension layer, generated as a stem beside each track, that fades in when any creature is within 3 cells of a growing tip. A stinger plays on the last huddle.
-- [ ] **More tracks** (M). One for bosses and one for Endless, from `make_music.gd`.
+- [ ] **Stage 12 frame time** (M). Profile with `perf.mjs` and get p99 under 33 ms. After that, each item below must hold it. (Not yet held. The Phase 5 build measured p99 62 ms in P9's way; with this phase's items in, it's 24.9 to 33.4 ms and the check passed 5 of the last 8 runs. What's left is spread over frames at 29 to 34 ms: the first frames of play when the intro is skipped at once, a wall starting and a wall breaking. Done so far: shader parameters, light colours and sprite pictures set only on change; stems and voices registered as web samples at load; the controls and the HUD's play lines drawn faintly under the intro rather than first at play; the HUD redrawn on the frame after the board's events; the old screen freed a millisecond a frame; every decor variant built at load; settled decor not moved each frame.)
+- [x] **Mitten loss** (S). The mitten flies from the HUD onto the floe. (Built: it tumbles from the pip that emptied, in an arc, rests on the floe and fades; under reduced motion it shows where it was lost, still, and fades.)
+- [x] **Huddle celebration** (M). Locked creatures waddle together and settle into a sleeping pile, in place and never past the pen's cells. (Built: `Huddle.pile` picks each place on a half-cell lattice inside the space's cells, clear of snow, biggest creature first; `Board` assigns them as the pens are measured, and `Ball.copy()` copies the pile. A sleeping creature shows "Zz". A space that unlocks wakes its pile, and a wall dug into a pile wakes the creature it reaches: asleep, the Old Bull never moved off a half he shoved back, and the balance bot found a stage that never ended.)
+- [x] **Crews on the floe** (M). Small crew figures at each tip: digging, cheering on a capture, slumping when a wall breaks. (Built: a cheer stands on the set tip for 1.4 s and hops; a slump sits on the ice where the half broke. Poses are pictures, not motion, so they read still and under reduced motion.)
+- [x] **Captured snow** (M). Snowmen and fishing holes join the igloos and flags on big snowfields.
+- [x] **Day arc** (M). The light and sky move from dawn at stage 1 through polar night to an aurora at stage 12. It's one palette track in `palette.gd` and `sea.gd`, checked for contrast under both palettes. (Built: `Palette.DAY_ARC` and `Run.day_time`; Endless stays at night and biomes win over it. `test_presentation.gd` checks the HUD's text and the floe against every key in both palettes.)
+- [x] **Victory scene** (M). The colony gathers under the aurora behind the victory screen. (Built: `Showcase.colony`, one of each kind and penguins, walking in from a ring into one sleeping huddle, drawn large and low so it sits under the buttons.)
+- [x] **Title as a live scene** (M). A small floe with three penguins sliding behind the title menu, replacing `TITLE_BALLS`. (Built: `Showcase.title`, an ordinary board with no walls whose limit is too small to lock.)
+- [x] **Weather** (M). Snow density, wind streaks and fog to match the mutators in 3.1. (Built: `StageTable.weather`: wind and Blizzard snow harder with streaks, the Storm hardest, fog and Midnight thin the snow and haze the sea, Thaw almost stops it.)
+- [x] **More sea life** (S). Whale breaches, orca fins and distant ice cracking. (Built: `SeaLife`, a timetable from the clock alone: a breach at most every 67 s, an orca pod every 43 s that dives near ice, a far crack every 29 s, each with its sound, all in open water 7 to 16 cells off the floe. Under reduced motion the sea life stays under.)
+- [x] **Creature voices** (M). A voice for each kind, panned by screen position and capped at two at once. (Built: `Voices`; five new calls for the penguin, puffin, walrus, snowball and tuber, the rest keep theirs. A huddle of many kinds voices its rarest two; a break's call comes 0.3 s after the crack.)
+- [x] **Adaptive music** (L). A tension layer, generated as a stem beside each track, that fades in when any creature is within 3 cells of a growing tip. A stinger plays on the last huddle. (Built: `Board.tension`; a stem of toms, hats and a swell for each play, boss and Endless track, started at the track's place only while wanted, in over 0.5 s and out over 1.5 s after a 1.5 s hold. The stinger dips the music 6 dB for 1.4 s.)
+- [x] **More tracks** (M). One for bosses and one for Endless, from `make_music.gd`. (Built: the bosses had theirs from Phase 3; Deep Floe, A minor at 104 BPM, 55 s, is the pack-ice biome's.)
 
 ### Gate
 
-- [ ] p99 under 33 ms on stage 12 at 4× CPU slowdown.
-- [ ] The owner listens through a full run again.
+- [ ] p99 under 33 ms on stage 12 at 4× CPU slowdown. (Passed 5 of the last 8 runs; see the first item.)
+- [ ] The owner listens through a full run again. (The eight new sounds, the nine stems and Deep Floe have only been checked by meter, and their levels set by meter.)
 
 ## Phase 7: Reach and tech
 

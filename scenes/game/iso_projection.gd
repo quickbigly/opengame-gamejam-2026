@@ -24,12 +24,33 @@ const ZOOM_MAX := 3.0
 var pitch_deg := PITCH_DEG
 var yaw_deg := YAW_DEG
 ## Canvas pixels per world unit.
-var scale := 20.0
+var scale := 20.0:
+	set(value):
+		scale = value
+		_stale = true
 ## Where `target` sits on the canvas.
-var anchor := Vector2(640, 384)
+var anchor := Vector2(640, 384):
+	set(value):
+		anchor = value
+		_stale = true
 ## The floor point the view is centred on, in world units.
-var target := Vector3(24, 0, 16)
-var basis := Basis()
+var target := Vector3(24, 0, 16):
+	set(value):
+		target = value
+		_stale = true
+var basis := Basis():
+	set(value):
+		basis = value
+		_stale = true
+
+# The projection is affine: the canvas point of the world origin and the canvas step for one
+# world unit along x, y and z, worked out again only after the view changes. The overlays
+# project thousands of points a frame, and this is the cheapest way to do it in GDScript.
+var _stale := true
+var _origin := Vector2.ZERO
+var _step_x := Vector2.ZERO
+var _step_y := Vector2.ZERO
+var _step_z := Vector2.ZERO
 
 var _size := Vector2(48, 32)
 var _fit_scale := 20.0
@@ -51,15 +72,34 @@ func centre() -> Vector3:
 	return Vector3(_size.x * 0.5, 0.0, _size.y * 0.5)
 
 
+func _refresh() -> void:
+	_stale = false
+	_step_x = scale * Vector2(basis.x.x, -basis.y.x)
+	_step_y = scale * Vector2(basis.x.y, -basis.y.y)
+	_step_z = scale * Vector2(basis.x.z, -basis.y.z)
+	_origin = anchor - (_step_x * target.x + _step_y * target.y + _step_z * target.z)
+
+
 ## A point in world space, on the canvas.
 func to_screen(world: Vector3) -> Vector2:
-	var d := world - target
-	return anchor + scale * Vector2(d.dot(basis.x), -d.dot(basis.y))
+	if _stale:
+		_refresh()
+	return _origin + _step_x * world.x + _step_y * world.y + _step_z * world.z
 
 
 ## A point on the floor (in cells), raised `height` cells, on the canvas.
 func cell_to_screen(cells: Vector2, height := 0.0) -> Vector2:
-	return to_screen(Vector3(cells.x, height, cells.y))
+	if _stale:
+		_refresh()
+	return _origin + _step_x * cells.x + _step_y * height + _step_z * cells.y
+
+
+## The canvas map of the floor raised `height` cells: cell (x, y) lands at the transform of
+## Vector2(x, y). With draw_set_transform_matrix, shapes can be drawn in cells.
+func floor_transform(height := 0.0) -> Transform2D:
+	if _stale:
+		_refresh()
+	return Transform2D(_step_x, _step_z, _origin + _step_y * height)
 
 
 ## The point on the plane `height` cells above the floor under a canvas point, in cells.
@@ -148,5 +188,4 @@ func pan(delta: Vector2) -> void:
 
 ## Keeps the centre of the view over the field.
 func _clamp_target() -> void:
-	target.x = clampf(target.x, 0.0, _size.x)
-	target.z = clampf(target.z, 0.0, _size.y)
+	target = Vector3(clampf(target.x, 0.0, _size.x), target.y, clampf(target.z, 0.0, _size.y))

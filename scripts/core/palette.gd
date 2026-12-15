@@ -9,6 +9,8 @@ extends RefCounted
 ## from the same ice: snow-white slabs and dark sea ink, with the beak's orange for the way on.
 const DEFAULT := {
 	"background": Color("0f4a57"),
+	## The sunlight on the floe (the day arc tints it).
+	"sun": Color("ffffff"),
 	## The sea around the floe (Sea): paler near the floe, deeper far out, and its foam.
 	"sea_near": Color("176a79"),
 	"sea_far": Color("092f3a"),
@@ -103,14 +105,121 @@ const BIOMES := {
 }
 
 
-static var colorblind := false
+## The day arc: the scenery's light over a run, from dawn at stage 1 through day and dusk into
+## polar night, with the aurora over the last stage (Run.day_time). Each key is a time (0 dawn,
+## 1 the aurora's night) and the scenery's colours then; between keys they blend. Like the biomes
+## it recolours the scenery only, so nothing that carries meaning changes (test_presentation.gd
+## checks the HUD's text and the floe against every key, in both palettes). DAY is the plain look
+## (the title, menus and one-floe modes), and its key is DEFAULT's own colours.
+const DAY := 0.3
+const DAY_ARC := [
+	[0.0, {
+		"background": Color("2c4460"),
+		"sea_near": Color("2d6577"),
+		"sea_far": Color("182b45"),
+		"foam": Color("ffeef0"),
+		"grid_line": Color("b9c6dd"),
+		"sun": Color("ffeedf"),
+	}],
+	[DAY, {
+		"background": Color("0f4a57"),
+		"sea_near": Color("176a79"),
+		"sea_far": Color("092f3a"),
+		"foam": Color("e6f8ff"),
+		"grid_line": Color("8fbfd6"),
+		"sun": Color("ffffff"),
+	}],
+	[0.7, {
+		"background": Color("0d2d44"),
+		"sea_near": Color("124b60"),
+		"sea_far": Color("061a29"),
+		"foam": Color("dcefff"),
+		"grid_line": Color("8db0cc"),
+		"sun": Color("e6edff"),
+	}],
+	[1.0, {
+		"background": Color("081a30"),
+		"sea_near": Color("135a5c"),
+		"sea_far": Color("050f24"),
+		"foam": Color("d2ffe9"),
+		"grid_line": Color("86c3cf"),
+		"sun": Color("dce8ff"),
+	}],
+]
+## From this late in the day the aurora's ribbons show on the sea (Sea).
+const AURORA_FROM := 0.95
+
+
+static var colorblind := false:
+	set(value):
+		colorblind = value
+		_resolved.clear()
 ## The Endless biome on show ("" for none): set by the game as each stage begins.
-static var biome := ""
+static var biome := "":
+	set(value):
+		biome = value
+		_resolved.clear()
+## The time in the day arc (set_day), and its colours.
+static var day := DAY
+static var _arc := arc_colors(DAY)
+## Each colour as c() last worked it out, until the palette, biome or time of day changes (the
+## board and HUD ask for hundreds a frame).
+static var _resolved := {}
 
 
 static func c(color_name: String) -> Color:
+	var known: Variant = _resolved.get(color_name)
+	if known != null:
+		return known
+	var found: Color
 	if colorblind and COLORBLIND.has(color_name):
-		return COLORBLIND[color_name]
-	if biome != "" and BIOMES.has(biome) and BIOMES[biome].has(color_name):
-		return BIOMES[biome][color_name]
-	return DEFAULT[color_name]
+		found = COLORBLIND[color_name]
+	elif biome != "" and BIOMES.has(biome) and BIOMES[biome].has(color_name):
+		found = BIOMES[biome][color_name]
+	elif _arc.has(color_name):
+		found = _arc[color_name]
+	else:
+		found = DEFAULT[color_name]
+	_resolved[color_name] = found
+	return found
+
+
+## Moves the scenery to a time in the day arc (0 dawn to 1 the aurora's night).
+static func set_day(time: float) -> void:
+	day = clampf(time, 0.0, 1.0)
+	_arc = arc_colors(day)
+	_resolved.clear()
+
+
+## The day arc's colours at a time: the two keys either side, blended.
+static func arc_colors(time: float) -> Dictionary:
+	var t := clampf(time, 0.0, 1.0)
+	for i in DAY_ARC.size() - 1:
+		var from: Array = DAY_ARC[i]
+		var to: Array = DAY_ARC[i + 1]
+		if is_equal_approx(t, float(to[0])):
+			return (to[1] as Dictionary).duplicate()
+		if t <= float(to[0]):
+			var k := (t - float(from[0])) / (float(to[0]) - float(from[0]))
+			var blend := {}
+			for key: String in from[1]:
+				blend[key] = (from[1][key] as Color).lerp(to[1][key], k)
+			return blend
+	return (DAY_ARC[-1][1] as Dictionary).duplicate()
+
+
+## Whether it's late enough in the day for the aurora.
+static func aurora_out() -> bool:
+	return biome == "aurora" or biome == "" and day >= AURORA_FROM
+
+
+## WCAG contrast ratio of two colours (1 to 21).
+static func contrast(a: Color, b: Color) -> float:
+	var la := _luminance(a)
+	var lb := _luminance(b)
+	return (maxf(la, lb) + 0.05) / (minf(la, lb) + 0.05)
+
+
+static func _luminance(color: Color) -> float:
+	var linear := func(v: float) -> float: return v / 12.92 if v <= 0.04045 else pow((v + 0.055) / 1.055, 2.4)
+	return 0.2126 * linear.call(color.r) + 0.7152 * linear.call(color.g) + 0.0722 * linear.call(color.b)

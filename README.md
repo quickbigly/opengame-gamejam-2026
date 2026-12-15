@@ -29,7 +29,7 @@ dev -Balance --no-terrain :: stages without igloos, breathing holes or hazards (
 dev -Balance --mode=weekly :: another mode: weekly (a different ISO week a run), coop (two bots) or versus (who wins)
 dev -Puzzles      :: plays each puzzle floe with the bots and prints its fewest walls and that clear's moves (--seeds=N --only=0,5)
 dev -Sounds       :: regenerate the synthesised sound effects and music in audio\
-dev -Shots --out=C:\temp\shots :: screenshot tour of every screen, on a scratch save (--phase=4: just the camp and a saved run; --phase=5: the weekly, puzzle, editor, versus and co-op screens)
+dev -Shots --out=C:\temp\shots :: screenshot tour of every screen, on a scratch save (--phase=4: just the camp and a saved run; --phase=5: the weekly, puzzle, editor, versus and co-op screens; --phase=6: the live title, the day arc, weather, crews, the mitten, sea life and the victory colony)
 dev -Web          :: export the web build to build\web, with receipt.json (file hashes)
 dev -WebTest      :: export the test build (state, stepped clock, plants) to build\web-test
 dev -Editor       :: open the Godot editor

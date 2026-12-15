@@ -99,7 +99,7 @@ func test_music_track_setting_lists_the_playlist() -> void:
 
 func test_music_loops() -> void:
 	var levels: Dictionary = load("res://scripts/audio.gd").get_script_constant_map()["MUSIC_LEVELS"]
-	check_equal(levels.size(), 9, "the menu loop, five gameplay tracks and three boss tracks")
+	check_equal(levels.size(), 10, "the menu loop, five gameplay tracks, three boss tracks and Endless's")
 	for loop_name in levels:
 		var stream: AudioStreamWAV = load("res://audio/music_%s.wav" % loop_name)
 		check(stream != null, loop_name + " loads")

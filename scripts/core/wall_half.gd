@@ -20,6 +20,10 @@ var speed := 1.0
 var grace := 0.0
 ## Cells it may reach, origin included, before it stops short; -1 for no limit.
 var stop_reach := -1
+## reach() as last worked out, and for which grid, grid version and stop: a half asks every step
+## while it grows, and the answer only changes with the grid.
+var _reach_key := []
+var _reach := 0
 
 
 func _init(id: int, start: Vector2i, dir: Vector2i) -> void:
@@ -49,9 +53,14 @@ func is_diagonal() -> bool:
 ## How many cells, origin included, lie between the origin and the first filled cell ahead (or
 ## where it was told to stop).
 func reach(grid: Grid) -> int:
+	var key := [grid.get_instance_id(), grid.version, stop_reach, origin, direction]
+	if key == _reach_key:
+		return _reach
 	var n := 1
 	while grid.is_open(origin + direction * n) and (stop_reach < 0 or n < stop_reach):
 		n += 1
+	_reach_key = key
+	_reach = n
 	return n
 
 
@@ -89,6 +98,8 @@ func boxes() -> Array[Rect2]:
 
 ## Whether a circle touches the half.
 func touches(center: Vector2, radius: float) -> bool:
+	if not is_diagonal():
+		return Ball.circle_overlaps_rect(center, radius, rect())
 	for box in boxes():
 		if Ball.circle_overlaps_rect(center, radius, box):
 			return true
@@ -97,6 +108,9 @@ func touches(center: Vector2, radius: float) -> bool:
 
 ## How far a circle's edge is from the half (negative when it overlaps).
 func gap_to(center: Vector2, radius: float) -> float:
+	if not is_diagonal():
+		var box := rect()
+		return center.distance_to(center.clamp(box.position, box.end)) - radius
 	var best := INF
 	for box in boxes():
 		best = minf(best, center.distance_to(center.clamp(box.position, box.end)) - radius)

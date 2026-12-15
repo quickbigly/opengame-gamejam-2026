@@ -6,9 +6,9 @@ extends RefCounted
 ##
 ## Events are dictionaries with a "type" key:
 ##   wall_started   {wall_id, cell, vertical, cross, diagonal, crew}
-##   half_broken    {wall_id, rect, spared, costs_life}  a ball (or the leopard seal) hit a growing
-##                  half. It costs a life unless spared (Close Call) or the same ball just broke
-##                  another half of it
+##   half_broken    {wall_id, rect, spared, costs_life, kind, at}  a ball (or the leopard seal) hit
+##                  a growing half. It costs a life unless spared (Close Call) or the same ball just
+##                  broke another half of it. kind is the ball's (-1 for the seal), at where it hit
 ##   half_shielded  {wall_id, rect, igloo}   a ball hit a growing half, which a shield (or Igloo,
 ##                  for the stage's first wall) saved
 ##   half_completed {wall_id, cells}         a half turned solid
@@ -846,6 +846,26 @@ func _give_head_start(half: WallHalf) -> void:
 		half.length = maxf(0.0, half.length - 0.25)
 
 
+## Adaptive music (Audio.tension): whether any free creature is within TENSION_CELLS of a growing
+## half's tip (measured from its edge).
+const TENSION_CELLS := 3.0
+
+
+func tension() -> bool:
+	if state != State.PLAYING:
+		return false
+	for half in halves:
+		if not half.is_growing():
+			continue
+		var tip := Vector2(half.origin) + Vector2(0.5, 0.5) + Vector2(half.direction) * half.length
+		for ball in balls:
+			if ball.locked or ball.is_still():
+				continue
+			if ball.position.distance_to(tip) - ball.radius <= TENSION_CELLS:
+				return true
+	return false
+
+
 # --- Steering -----------------------------------------------------------------------------------
 
 ## What steers the creatures now (see interact): the pointer, the growing tips, the wind, Slow
@@ -1041,6 +1061,11 @@ func _stop_short(half: WallHalf) -> void:
 ## A ball (or the leopard seal, `ball` null) hits a growing half: a shield or Igloo saves it, or
 ## it breaks and costs a life, unless it's the same hit on another half of the wall.
 func _hit(half: WallHalf, ball: Ball) -> void:
+	# A wall dug into a sleeping huddle wakes the creature it reaches, which slides on as a
+	# huddled one did before piles (its place is given again once the grid changes): asleep, the
+	# Old Bull never moved off a half he shoved back, so it grew into him again for ever.
+	if ball and ball.in_pile():
+		ball.wake_from_pile()
 	var previous: Dictionary = _wall_hits.get(half.wall_id, {})
 	var repeat: bool = previous.get("ball") == ball and time < previous.get("until", 0.0) and not previous.is_empty()
 	if ball and ball.kind == Ball.Kind.BULL:
@@ -1072,7 +1097,8 @@ func _hit(half: WallHalf, ball: Ball) -> void:
 		_forget_near(half.wall_id)
 		if not repeat:
 			_wall_hits[half.wall_id] = {"ball": ball, "until": time + REPEAT_HIT_TIME, "kind": "broken"}
-		_events.append({"type": "half_broken", "wall_id": half.wall_id, "rect": half.rect(), "spared": spared, "costs_life": not repeat and not spared})
+		_events.append({"type": "half_broken", "wall_id": half.wall_id, "rect": half.rect(), "spared": spared, "costs_life": not repeat and not spared,
+				"kind": ball.kind if ball else -1, "at": ball.position if ball else half.rect().get_center()})
 
 
 ## The Old Bull bumps a growing half: he shoves it back BULL_PUSH cells (no mitten lost) and
@@ -1098,11 +1124,11 @@ func _watch_near_misses() -> void:
 		for ball in balls:
 			if ball.locked or ball.is_airborne() or ball.is_still():
 				continue
-			var key := "%d:%d" % [half.wall_id, ball.get_instance_id()]
-			if _near_done.has(key):
-				continue
 			var gap := half.gap_to(ball.position, ball.radius)
-			if gap > 0.0 and gap < NEAR_MISS:
+			if gap <= 0.0 or gap >= NEAR_MISS:
+				continue
+			var key := "%d:%d" % [half.wall_id, ball.get_instance_id()]
+			if not _near_done.has(key):
 				now[key] = ball.position
 	for key in _near:
 		if not now.has(key):
@@ -1743,9 +1769,33 @@ func _update_pens(fresh := true, wall_id := -1) -> void:
 	for pen in pens:
 		for ball in pen.balls:
 			ball.snug = huddle_instinct and not pen.locked and pen.area < 2.0 * pen.limit
+	_settle_piles()
 
 	if state == State.PLAYING and not balls.is_empty() and locked_count() == balls.size():
 		_clear_stage()
+
+
+## Gives each locked huddle's creatures their places in its pile (Huddle), keeping the places of
+## a pile that still fits its space.
+func _settle_piles() -> void:
+	for pen in pens:
+		if not pen.locked:
+			continue
+		var fits := true
+		for ball in pen.balls:
+			if ball.pile_at.x < 0.0 or regions.region_at(Vector2i(ball.pile_at.floor())) != pen.region \
+					or grid.circle_hits_filled(ball.pile_at, ball.radius):
+				fits = false
+				break
+		if fits:
+			continue
+		var spots := Huddle.pile(grid, regions.cells(pen.region), pen.centroid, pen.balls)
+		for i in pen.balls.size():
+			var ball: Ball = pen.balls[i]
+			if ball.pile_at != spots[i]:
+				ball.pile_at = spots[i]
+				ball.pile_stuck = 0.0
+				ball.settled = false
 
 
 func _clear_stage() -> void:
@@ -1768,6 +1818,8 @@ func _lock_pen(pen: Pen, wall_id: int, by_domino: bool) -> bool:
 		ball.locked = pen.locked
 		if pen.locked:
 			ball.netted = false
+		elif ball.pile_at.x >= 0.0:
+			ball.wake_from_pile()
 	if newly_locked:
 		_events.append({"type": "pen_locked", "region": pen.region, "area": pen.area, "limit": pen.limit,
 			"cell": pen.balls[0].cell(), "wall_id": wall_id, "domino": by_domino, "kinds": kinds})

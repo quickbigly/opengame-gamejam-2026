@@ -166,6 +166,21 @@ func animate(now: float, dt: float, speed: float, still: bool) -> void:
 				_flippers[i].rotation = Vector3(-side * (0.22 + flap), 0.0, 0.0)
 
 
+## Asleep in a huddle's pile (Huddle): the rest pose, then a penguin leans in with its head down
+## and a walrus or seal slumps nose down, breathing slowly (held still under reduced motion).
+func sleep(now: float, reduced: bool) -> void:
+	animate(now, 0.0, 0.0, true)
+	if _body == null or kind in [Ball.Kind.DRIFTER, Ball.Kind.KRILL]:
+		return
+	var breath := 0.0 if reduced else sin((now + _phase) * 2.4) * 0.025
+	if kind in [Ball.Kind.BIG, Ball.Kind.SEAL, Ball.Kind.BULL]:
+		_body.rotation = Vector3(0.0, 0.0, -0.18)
+		_body.position.y = breath
+	else:
+		_body.rotation = Vector3(0.0, 0.0, -0.32)
+		_body.position.y = -0.06 + breath
+
+
 # --- Rigs -------------------------------------------------------------------------------------
 
 const SNOW_RADIUS := 1.15
