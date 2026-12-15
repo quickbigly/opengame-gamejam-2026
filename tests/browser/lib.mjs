@@ -71,7 +71,7 @@ export async function checkReceipt(url, dir) {
 
 /** A fresh browser profile on one page. Options: viewport, scale (device pixel ratio),
  * reducedMotion, cpu (throttle rate), network ({mbps, latencyMs}), headed, storageFrom (a
- * previous session's storage state, for a return visit). */
+ * previous session's storage state, for a return visit), touch (a phone: touch screen, mobile). */
 export async function launch(opts = {}) {
   const browser = await chromium.launch({
     channel: process.env.BOXED_BROWSER === "bundled" ? undefined : "chrome",
@@ -84,6 +84,8 @@ export async function launch(opts = {}) {
     reducedMotion: opts.reducedMotion ? "reduce" : "no-preference",
     serviceWorkers: "block",
     storageState: opts.storageFrom,
+    hasTouch: !!opts.touch,
+    isMobile: !!opts.touch,
   });
   const page = await context.newPage();
   const log = { console: [], errors: [], failed: [] };
@@ -179,6 +181,32 @@ export async function clickControl(page, s, text, opts) {
 }
 
 export const press = (page, key) => page.keyboard.press(key);
+
+// --- Touch (a phone's fingers, through the DevTools protocol) -------------------------------------
+
+/** Fingers down, moved or lifted: `points` are [x, y] in canvas pixels, one per finger (its id is
+ * its place in the list). type: touchStart, touchMove, touchEnd or touchCancel. */
+export async function touch(page, cdp, type, points) {
+  const touchPoints = [];
+  for (let i = 0; i < points.length; i++) {
+    const [x, y] = await toPage(page, ...points[i]);
+    touchPoints.push({ x, y, id: i });
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" || type === "touchCancel" ? [] : touchPoints });
+}
+
+/** One finger down and up at canvas point [x, y]. */
+export async function tap(page, cdp, x, y, holdMs = 60) {
+  await touch(page, cdp, "touchStart", [[x, y]]);
+  await page.waitForTimeout(holdMs);
+  await touch(page, cdp, "touchEnd", []);
+}
+
+export async function tapControl(page, cdp, s, text) {
+  const c = control(s, text);
+  if (!c) throw new Error(`no control "${text}" on ${s.screen}; have: ${(s.controls ?? []).map(c => c.text ?? c.kind).join(" | ")}`);
+  await tap(page, cdp, c.rect[0] + c.rect[2] / 2, c.rect[1] + c.rect[3] / 2);
+}
 
 /** Stepped clock (?step): runs n board steps of 1/120 s and waits for them to be taken. */
 export async function step(page, n) {

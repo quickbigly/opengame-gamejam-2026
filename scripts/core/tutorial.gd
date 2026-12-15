@@ -6,12 +6,14 @@ extends RefCounted
 
 ## Each step: text, and either "until" (an event type that ends it) or "seconds" (how long it
 ## shows). A step with neither shows for the rest of the stage. "skip_after" ends a step anyway
-## once that many walls have been started.
+## once that many walls have been started. "touch" is the text said with touch (text()).
 const STEPS := {
 	1: [
 		{"text": "Click open ice to start a snow wall. Two crews dig it both ways from where you click.",
+			"touch": "Tap open ice to start a snow wall. Two crews dig it both ways from where you tap.",
 			"until": "wall_started"},
 		{"text": "Right-click or Space turns your next wall. The outline shows which way it will go.",
+			"touch": "The Turn button turns your next wall. The outline shows which way it will go.",
 			"until": "turned", "skip_after": 4},
 		{"text": "A penguin that bumps a wall still being dug knocks it down, and you lose a mitten. Finished walls are safe.",
 			"seconds": 7.0},
@@ -27,6 +29,8 @@ const STEPS := {
 }
 
 var tip := ""
+## The current step's words for touch ("" when they're the same as tip's).
+var _touch_tip := ""
 var _steps: Array = []
 var _index := -1
 var _timer := 0.0
@@ -42,6 +46,11 @@ func _init(stage: int) -> void:
 
 static func has_tips(stage: int) -> bool:
 	return STEPS.has(stage)
+
+
+## The tip in the player's words: with touch, taps and the Turn button for clicks and keys.
+func text(touch: bool) -> String:
+	return _touch_tip if touch and _touch_tip != "" else tip
 
 
 func on_event(type: String) -> void:
@@ -69,7 +78,9 @@ func _next() -> void:
 		_index += 1
 	if _index >= _steps.size():
 		tip = ""
+		_touch_tip = ""
 		return
 	var step: Dictionary = _steps[_index]
 	tip = step["text"]
+	_touch_tip = step.get("touch", "")
 	_timer = step.get("seconds", 0.0)

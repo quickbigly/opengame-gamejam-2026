@@ -28,7 +28,7 @@ func _initialize() -> void:
 ## sliding above.
 func _icon() -> Image:
 	var size := 128
-	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var image := Image.create_empty(size, size, false, Image.FORMAT_RGBA8)
 	image.fill(Palette.c("background"))
 	var rim := Palette.c("filled_rim")
 	image.fill_rect(Rect2i(12, 12, 104, 104), rim)
@@ -59,7 +59,7 @@ func _splash() -> Image:
 		columns += LETTERS[ch][0].length() + 1
 	columns -= 1
 	var pad := 24
-	var image := Image.create(columns * cell + pad * 2, 5 * cell + pad * 2, false, Image.FORMAT_RGBA8)
+	var image := Image.create_empty(columns * cell + pad * 2, 5 * cell + pad * 2, false, Image.FORMAT_RGBA8)
 	image.fill(Palette.c("background"))
 	var column := 0
 	for ch in text:

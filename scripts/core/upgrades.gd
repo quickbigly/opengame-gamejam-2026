@@ -28,7 +28,7 @@ const ALL: Array[Dictionary] = [
 	{"id": "hardened_tip", "name": "Packed Snow", "rarity": Rarity.RARE, "max": 1,
 		"text": "Your walls shrug off the first 2 penguin bumps each stage."},
 	{"id": "crossbeam", "name": "Snow Cross", "rarity": Rarity.EPIC, "max": 1,
-		"text": "Hold Shift as you click to dig a + wall: four crews at once, 30% faster."},
+		"text": "Hold Shift as you click (or hold a finger on the ice) to dig a + wall: four crews at once, 30% faster."},
 	{"id": "long_handles", "name": "Long Handles", "rarity": Rarity.COMMON, "max": 2,
 		"text": "Each crew starts 2 cells already dug, short of any penguin in the way."},
 	{"id": "slow_tip", "name": "Slow Tip", "rarity": Rarity.RARE, "max": 1,

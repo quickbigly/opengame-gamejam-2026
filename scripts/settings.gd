@@ -26,6 +26,10 @@ const SCHEMA: Array[Dictionary] = [
 	{"key": "show_grid", "label": "Grid", "default": true},
 	{"key": "reduced_motion", "label": "Reduced motion", "default": false},
 	{"key": "colorblind", "label": "Colour-blind palette", "default": false},
+	# Every creature outlined in ink, on a darker shadow, with its floor mark drawn bolder.
+	{"key": "high_contrast", "label": "High-contrast creatures", "default": false},
+	# Each sound that means something said in words at the bottom of the screen (Captions).
+	{"key": "sound_captions", "label": "Sound captions", "default": false},
 	{"key": "ui_scale", "label": "Text size", "default": "1.0", "options": ["1.0", "1.25", "1.5"],
 		"option_labels": ["100%", "125%", "150%"]},
 	# The title's difficulty: the ladder's rungs (expedition_1 to _5) show once Progress unlocks them.
@@ -54,6 +58,8 @@ func reload() -> void:
 			value = config.get_value(SECTION, key)
 		elif key == "reduced_motion":
 			value = _system_prefers_reduced_motion()
+		elif key == "ui_scale" and small_screen():
+			value = "1.5"  # a phone: the interface starts at its largest
 		_values[key] = sanitize(key, value)
 	apply()
 
@@ -72,6 +78,15 @@ func set_value(key: String, new_value: Variant) -> void:
 ## A copy of every setting, for the test state.
 func values() -> Dictionary:
 	return _values.duplicate()
+
+
+## A phone-sized touch screen (its short side under 600 CSS pixels), where the interface starts
+## at 150%. Only the web build asks; the desktop build never is one.
+static func small_screen() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	var short_side: Variant = JavaScriptBridge.eval("Math.min(screen.width, screen.height)", true)
+	return DisplayServer.is_touchscreen_available() and (short_side is float or short_side is int) and float(short_side) < 600.0
 
 
 func reduced_motion() -> bool:

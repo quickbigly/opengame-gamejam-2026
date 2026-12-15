@@ -118,7 +118,7 @@ static func _rasterise(art_name: String, tint: Color, scale: float, mipmaps: boo
 	var error := image.load_svg_from_string(svg, scale)
 	if error != OK:
 		push_error("Sprites: could not rasterise '%s' (error %d)" % [art_name, error])
-		image = Image.create(maxi(1, int(art[1] * scale)), maxi(1, int(art[2] * scale)), false, Image.FORMAT_RGBA8)
+		image = Image.create_empty(maxi(1, int(art[1] * scale)), maxi(1, int(art[2] * scale)), false, Image.FORMAT_RGBA8)
 		image.fill(Color.MAGENTA)
 	if mipmaps:
 		image.generate_mipmaps()

@@ -34,6 +34,8 @@ const DEFAULT := {
 	"crack": Color("0b2d40"),
 	"leopard": Color("06212c", 0.45),
 	"tether": Color("ffd25a"),
+	## A Daily Floe's ghost: the day's best run's walls, faint on the ice (a violet no crew wears).
+	"ghost": Color("8f7dff"),
 	"net": Color("f5f9fc"),
 	"fog": Color("0a2a33", 0.88),
 	## Card strips: a trade-off's cost line (the colour-blind palette's vermilion in both) and
@@ -69,7 +71,8 @@ const DEFAULT := {
 }
 
 const COLORBLIND := {
-	"pen_locked": Color("efe7a4"),
+	# A darker gold than the ice, so a locked huddle differs from open ice in lightness too (grey).
+	"pen_locked": Color("b5a332"),
 	"half_a": Color("0072b2"),
 	"half_b": Color("e69f00"),
 	"preview_blocked": Color("d55e00", 0.34),

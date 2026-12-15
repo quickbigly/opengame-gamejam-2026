@@ -37,6 +37,7 @@ const PLANTS := {
 	"no_direction_icon": "The next wall's direction shows only while hovering open space.",
 	"meter_at_centre": "Pen meters sit at the pen's centre, on walls or not.",
 	"no_danger_cue": "A growing wall gives no warning when a ball comes close.",
+	"no_replay": "A finished run keeps no replay, so the end screen offers none.",
 }
 
 var enabled := false

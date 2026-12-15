@@ -20,7 +20,13 @@ render_mode blend_mix, depth_draw_opaque, cull_disabled, diffuse_burley, specula
 // 2 stripe: a growing wall, striped along `dir` and scrolling.
 // 3 cloth: a flag waving in the wind.
 // 4 glow: lit from inside (an igloo's window), the same from every side.
+// 5 outline: a creature's outline (High-contrast creatures), drawn as a second pass over its mesh
+//   (material_overlay): the mesh grown outline_width along its normals and pushed outline_push
+//   away from the camera, so it shows only round the creature's edge (and between its parts),
+//   in albedo, unlit. Both in world units, whatever the model's scale.
 uniform int mode = 0;
+uniform float outline_width = 0.07;
+uniform float outline_push = 0.3;
 uniform vec4 albedo : source_color = vec4(1.0);
 uniform float roughness = 1.0;
 uniform float specular = 0.5;
@@ -159,6 +165,11 @@ void vertex() {
 		cell_color = color;
 		VERTEX = VERTEX * vec3(side, height, side) + vec3(0.0, height * 0.5, 0.0);
 	}
+	if (mode == 5) {
+		mat3 to_model = inverse(mat3(MODEL_MATRIX));
+		float model_scale = length(MODEL_MATRIX[0].xyz);
+		VERTEX += normalize(NORMAL) * outline_width / model_scale - to_model * INV_VIEW_MATRIX[2].xyz * outline_push;
+	}
 	world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	up = NORMAL.y;
 	if (mode == 3) {
@@ -254,6 +265,10 @@ void fragment() {
 		// The camera mostly sees the cloth's shaded side: a little light through the cloth
 		// keeps its colour reading.
 		EMISSION = COLOR.rgb * 0.3;
+	} else if (mode == 5) {
+		ALBEDO = vec3(0.0);
+		SPECULAR = 0.0;
+		EMISSION = albedo.rgb;
 	} else {
 		ALBEDO = vec3(0.0);
 		EMISSION = COLOR.rgb;
@@ -371,7 +386,7 @@ void fragment() {
 }
 """
 
-enum Lit { PLAIN, FLANK, STRIPE, CLOTH, GLOW }
+enum Lit { PLAIN, FLANK, STRIPE, CLOTH, GLOW, OUTLINE }
 enum Flat { PICTURE, WATER, SKIRT, FISH }
 
 static var _lit_shader: Shader
@@ -425,6 +440,15 @@ static func cloth(length: float) -> ShaderMaterial:
 	var material := _make(true, Lit.CLOTH)
 	material.set_shader_parameter("cloth_length", length)
 	material.set_shader_parameter("roughness", 0.85)
+	return material
+
+
+## A creature's outline (see mode 5 in LIT_SHADER), set as its meshes' material_overlay.
+static func outline(color: Color, width := 0.11, push := 0.45) -> ShaderMaterial:
+	var material := _make(true, Lit.OUTLINE)
+	material.set_shader_parameter("albedo", color)
+	material.set_shader_parameter("outline_width", width)
+	material.set_shader_parameter("outline_push", push)
 	return material
 
 

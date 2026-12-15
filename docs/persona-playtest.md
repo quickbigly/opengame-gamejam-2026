@@ -20,6 +20,7 @@ Each persona has a goal, a way of playing and pass/fail checks. Some checks are 
 | P8 | **Returning player** | Plays a run, reloads the page, plays again, then starts a second run in the same page without reloading. | Best score and settings survive a reload. Tips don't come back once switched off. A second run in the same page starts clean: lives, XP, upgrades, ball count. |
 | P9 | **Weak laptop, slow line** | 4× CPU throttle, 10 Mbit/s and 40 ms latency, 1280×720, and once at a 1920×1080 window with a pixel ratio of 2. | Load to title: report the seconds (budget 12 s on this line). Frame time with a wall building on stage 12: p99 under 33 ms. Text is crisp and unclipped at both sizes. |
 | P10 | **Listener** | **Humans only.** The sound check in [playtest.md](playtest.md). | Not done by agents. Each report says "nobody has heard this" until a person has. |
+| P11 | **Phone, held sideways** | A touch screen at 844×390 CSS px and a pixel ratio of 3 (a phone in landscape): menus and play by finger only, through real touch events. Drags, pinches, a touch the system cancels, then turns the phone upright and back. | The interface starts at 150%. Menus answer taps. The touch HUD has Turn and Pause buttons of at least 40 CSS px. Tips say tap; a tap on a tip hides it. A tap digs a wall; the Turn button turns; one finger dragged pans and two spread zoom, neither digging. After a cancelled touch no finger is held. Pause pauses. Upright, a card asks for sideways and play waits; sideways again, it goes. No script errors. |
 
 ## 2. Tools
 

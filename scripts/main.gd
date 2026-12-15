@@ -19,13 +19,19 @@ extends Node
 ## Puzzle, custom and versus play one floe and end on its result: no upgrades, no best score, no
 ## progress, nothing saved mid-run. Puzzle stars and the editor's draft are kept in the save.
 ##
+## Reach (Phase 7): every run that can be built again stage by stage (Replay.can_record) is
+## recorded as it's played. The end screen's Watch replay plays the run back, stage by stage, from
+## each stage's start and its logged inputs (Esc stops, F changes the speed); the last run's replay
+## is kept in a file, as is the day's best Daily Floe, whose walls a later Daily Floe run shows
+## faintly as a ghost.
+##
 ## Command-line options (after --, e.g. `dev --seed=42 --stage=6`):
 ##   --seed=N    seed for the run
 ##   --stage=N   start the run at stage N (for testing; past the last stage is Endless)
 ##   --shape=ID  play every stage on this floe shape (for testing; a FloeShape id)
 ##   --route=N   take route N (0 or 1) to the starting stage (for testing)
 
-enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE, EDITOR }
+enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE, EDITOR, REPLAY }
 
 ## The victory's view: the floe drawn large with its middle low on the screen, so the colony
 ## gathers under the end screen's buttons with the aurora above.
@@ -76,6 +82,16 @@ var _advisor: Bot
 var _progress := Progress.new()
 ## The saved run, as the save's [run] section holds it ({} for none): {run, at, mode, seed}.
 var _saved := {}
+## Replays (Replay): the run being recorded, the last finished run's, today's best Daily Floe (the
+## ghost), and while one is watched: it, the stage shown, the end screen to go back to (show_end's
+## arguments) or "title", and the wait after each stage's end.
+var _replay: Replay
+var _last_replay: Replay
+var _ghost: Replay
+var _watching: Replay
+var _watch_index := -1
+var _watch_return: Variant = "title"
+var _end_args: Array = []
 
 
 func _ready() -> void:
@@ -138,6 +154,8 @@ func _ready() -> void:
 	_screens.leave_pressed.connect(_leave_event)
 	_screens.continue_run_pressed.connect(_continue_run)
 	_screens.progress_changed.connect(_on_progress_changed)
+	_screens.watch_pressed.connect(_watch_replay)
+	_field.touch_button.connect(_on_touch_button)
 
 	_load_best()
 	_apply_wardrobe()
@@ -170,10 +188,20 @@ func _process(delta: float) -> void:
 			JavaScriptBridge.eval("window.boxedIn = %s;" % summary, true)
 	if TestHooks.enabled and not TestHooks.quiet:
 		TestHooks.publish(test_state())
+	# A phone held upright: the game asks for it sideways, and play waits under the card.
+	var portrait := _portrait()
+	if portrait != _screens.rotate_shown():
+		_screens.show_rotate(portrait)
+		if portrait:
+			_field.cancel_touches()
+			_pause()
+	if screen == Screen.REPLAY:
+		_update_watch(_field.stepped_seconds if TestHooks.stepped else delta)
+		return
 	if screen == Screen.PLAYING and _tutorial:
 		# Tips time out on board time under the stepped clock, so they wait for a slow player.
 		_tutorial.update(_field.stepped_seconds if TestHooks.stepped else delta)
-		_field.tip = _tutorial.tip
+		_field.tip = _tutorial.text(_field.touch_mode)
 	if screen != Screen.ENDING:
 		return
 	_end_timer -= _field.stepped_seconds if TestHooks.stepped else delta
@@ -182,6 +210,8 @@ func _process(delta: float) -> void:
 	if run.is_one_floe():
 		_show_floe_result(run.board.state == Board.State.CLEARED)
 		return
+	if _replay:
+		_replay.end_stage(run.board)
 	if run.board.state == Board.State.CLEARED:
 		var breakdown := run.finish_stage()
 		if _records():
@@ -214,12 +244,53 @@ func _unhandled_input(event: InputEvent) -> void:
 			_pause()
 		elif event.keycode == KEY_TAB and _field.tip != "":
 			get_viewport().set_input_as_handled()
-			_tutorial = null
-			_field.tip = ""
-			Settings.set_value("tips", false)
+			_hide_tips()
 	elif screen == Screen.PAUSED and not _in_settings and event.keycode == KEY_P:
 		get_viewport().set_input_as_handled()
 		_resume()
+	elif screen == Screen.REPLAY:
+		if pause_key:
+			get_viewport().set_input_as_handled()
+			_stop_watching()
+		elif event.keycode == KEY_F or event.keycode == KEY_SPACE:
+			get_viewport().set_input_as_handled()
+			_cycle_replay_speed()
+
+
+## A touch screen taller than it is wide.
+func _portrait() -> bool:
+	var window := DisplayServer.window_get_size()
+	return window.y > window.x and (_field.touch_mode or DisplayServer.is_touchscreen_available())
+
+
+## The field's on-screen touch buttons: Pause in play, Stop and Speed in a replay.
+func _on_touch_button(button: String) -> void:
+	match button:
+		"pause":
+			if screen == Screen.PLAYING:
+				_pause()
+		"tip":
+			if screen == Screen.PLAYING and _field.tip != "":
+				_hide_tips()
+		"replay_stop":
+			if screen == Screen.REPLAY:
+				_stop_watching()
+		"replay_speed":
+			if screen == Screen.REPLAY:
+				_cycle_replay_speed()
+
+
+## Tab (or a tap on the tip): the tips go, for good (Settings' Tutorial tips).
+func _hide_tips() -> void:
+	_tutorial = null
+	_field.tip = ""
+	Settings.set_value("tips", false)
+
+
+## A replay plays at 1, 2 or 4 times speed, in turn.
+func _cycle_replay_speed() -> void:
+	_field.replay_speed = {1.0: 2.0, 2.0: 4.0}.get(_field.replay_speed, 1.0)
+	Audio.play("ui_select")
 
 
 func _notification(what: int) -> void:
@@ -233,6 +304,8 @@ func _show_title() -> void:
 		_save_progress()  # the bestiary's counts from a stage left halfway
 	screen = Screen.TITLE
 	run = null
+	_replay = null
+	_end_watch()
 	_editor.close()
 	_field.refit()
 	Palette.biome = ""
@@ -247,6 +320,7 @@ func _show_title() -> void:
 	_field.running = true
 	_field.input_enabled = false
 	_screens.saved_run = _saved_summary()
+	_screens.can_watch = _last_replay != null and not _last_replay.is_empty()
 	_screens.show_title(_title_bests())
 
 
@@ -310,6 +384,7 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 	_progress.apply_unlocks(run)
 	_seed = randi()
 	_save_run("stage")
+	_replay = Replay.for_run(run)
 	_begin_stage()
 
 
@@ -343,6 +418,7 @@ func _start_floe(floe: FloeLayout, puzzle_index := -1) -> void:
 	run = Run.for_layout(floe.copy(), puzzle_index)
 	_last_mode = run.mode
 	_advisor = null
+	_replay = null
 	_begin_stage()
 
 
@@ -357,6 +433,7 @@ func _start_versus(seed_value := -1) -> void:
 	run.stage = Versus.floe_stage(run_seed)
 	_last_mode = "versus"
 	_advisor = null
+	_replay = null
 	_begin_stage()
 
 
@@ -418,6 +495,7 @@ func _continue_run() -> void:
 	_last_mode = str(_saved.get("mode", run.mode))
 	_last_seed = int(_saved.get("seed", -1))
 	_advisor = null
+	_replay = Replay.for_run(run)  # from the stage it goes on at
 	if TestHooks.autoplay != "":
 		_advisor = Bot.new(TestHooks.autoplay, run.run_seed * 7919 + 17)
 		_advisor.advise_only = true
@@ -438,7 +516,13 @@ func _begin_stage() -> void:
 	Palette.biome = run.biome()
 	Palette.set_day(run.day_time())
 	Audio.music(stage_music(run))
+	if _replay:
+		_replay.begin_stage(run)
 	_field.show_board(run.start_stage(), run)
+	if _replay:
+		Replay.record(run.board)
+	# A Daily Floe run shows the day's best run's walls on the same floe, faintly.
+	_field.ghost = _ghost if run.mode == "daily" and _ghost and _ghost.is_ghost_for(Run.today()) else null
 	if _records():
 		_progress.meet_stage(run)
 		_save_progress()
@@ -502,10 +586,15 @@ func _close_settings() -> void:
 
 
 func _on_board_event(event: Dictionary) -> void:
+	if screen == Screen.REPLAY and run:
+		run.handle_event(event)  # the score and the HUD, nothing kept
+		return
 	# The step that clears a stage reports "cleared" before its "wall_finished", so events still
 	# count while the stage ends; otherwise the clearing wall's capture would never score.
 	if run == null or not (screen == Screen.PLAYING or screen == Screen.ENDING):
 		return
+	if _replay:
+		_replay.note_event(event, run.board)
 	run.handle_event(event)
 	if _records():
 		_progress.on_event(event)
@@ -522,7 +611,7 @@ func _on_board_event(event: Dictionary) -> void:
 func _tutorial_event(type: String) -> void:
 	if _tutorial:
 		_tutorial.on_event(type)
-		_field.tip = _tutorial.tip
+		_field.tip = _tutorial.text(_field.touch_mode)
 
 
 func _after_clear() -> void:
@@ -650,6 +739,15 @@ func _show_end(victory: bool) -> void:
 		_save_progress()
 		_apply_wardrobe()
 	_clear_saved_run()
+	_keep_replay(victory, new_best)
+	_end_args = [run, victory, best_score, new_best, rewards]
+	_present_end()
+
+
+## The end screen (show_end's arguments in _end_args), over the victory's colony or the last floe.
+func _present_end() -> void:
+	var victory: bool = _end_args[1]
+	screen = Screen.OVER
 	if victory:
 		# Behind the victory screen, the colony gathers into one huddle under the aurora.
 		Palette.biome = ""
@@ -659,7 +757,107 @@ func _show_end(victory: bool) -> void:
 		_field.tip = ""
 		_field.running = true
 		_field.input_enabled = false
-	_screens.show_end(run, victory, best_score, new_best, rewards)
+	_screens.can_watch = _last_replay != null and not _last_replay.is_empty()
+	_screens.show_end(_end_args[0], victory, _end_args[2], _end_args[3], _end_args[4])
+
+
+# --- Replays ----------------------------------------------------------------------------------------
+
+## The finished run's replay becomes the last one (kept in a file), and the day's ghost too when it
+## beat today's best Daily Floe.
+func _keep_replay(victory: bool, new_best: bool) -> void:
+	if _replay == null:
+		return
+	_replay.finish(run, victory)
+	_last_replay = _replay
+	_replay = null
+	if TestHooks.planted("no_replay"):
+		_last_replay = null
+		return
+	_last_replay.store(Replay.last_path)
+	if run.mode == "daily" and new_best:
+		_ghost = _last_replay
+		_ghost.store(Replay.ghost_path)
+
+
+## Watches the last run's replay from its first stage; afterwards back to the end screen if it's
+## up, else the title.
+func _watch_replay() -> void:
+	if _last_replay == null or _last_replay.is_empty() or screen == Screen.REPLAY:
+		Audio.play("blocked")
+		return
+	_watch_return = "end" if screen == Screen.OVER and not _end_args.is_empty() else "title"
+	_watching = _last_replay
+	Audio.duck(false)
+	_watch_stage(0)
+
+
+## Shows stage `index` of the replay being watched, built from its start, its inputs fed to the board.
+func _watch_stage(index: int) -> void:
+	var built := _watching.build_stage(index)
+	if built.is_empty():
+		_stop_watching()
+		return
+	_watch_index = index
+	screen = Screen.REPLAY
+	run = built[0]
+	_tutorial = null
+	_screens.hide_all()
+	Palette.biome = run.biome()
+	Palette.set_day(run.day_time())
+	Audio.music(stage_music(run))
+	_field.refit()
+	_field.show_board(built[1], run)
+	_field.ghost = null
+	var record: Dictionary = _watching.stages[index]
+	_field.replay = Replay.Player.new(record["inputs"], int(record["steps"]))
+	_field.replay_label = "Replay  ·  %s  ·  %d of %d" % [_screens._stage_name(run.stage), index + 1, _watching.stages.size()]
+	_field.tip = ""
+	_field.running = true
+	_field.input_enabled = false
+	_end_timer = END_DELAY
+
+
+## While a replay plays: on to the next stage once this one has played out, or back at the end.
+func _update_watch(delta: float) -> void:
+	if not _field.replay.done(run.board) and run.board.state == Board.State.PLAYING:
+		_end_timer = END_DELAY
+		return
+	_end_timer -= delta
+	if _end_timer > 0.0:
+		return
+	if _watch_index + 1 < _watching.stages.size():
+		_watch_stage(_watch_index + 1)
+	else:
+		_stop_watching()
+
+
+## Stops watching: back to the end screen the replay was started from, or the title.
+func _stop_watching() -> void:
+	if screen != Screen.REPLAY:
+		return
+	Audio.play("ui_back")
+	_end_watch()
+	if _watch_return == "end" and not _end_args.is_empty():
+		run = _end_args[0]
+		Audio.music("menu")
+		if not _end_args[1]:
+			# Back to the run's own last floe behind the end screen.
+			Palette.biome = run.biome()
+			Palette.set_day(run.day_time())
+			_field.show_board(run.board, run)
+			_field.input_enabled = false
+		_present_end()
+	else:
+		_show_title()
+
+
+func _end_watch() -> void:
+	_watching = null
+	_watch_index = -1
+	_field.replay = null
+	_field.replay_label = ""
+	_field.replay_speed = 1.0
 
 
 ## The end of a one-floe mode: a puzzle's stars (kept when they beat the best), the editor floe's
@@ -727,6 +925,10 @@ func _load_best() -> void:
 				_puzzle_stars[id] = {"stars": clampi(int(entry.get("stars", 0)), 0, 3), "walls": int(entry.get("walls", 0))}
 	_editor_draft = str(config.get_value(EDITOR_SECTION, "draft", ""))
 	_progress = Progress.read_from(config)
+	_last_replay = Replay.load_from(Replay.last_path)
+	_ghost = Replay.load_from(Replay.ghost_path)
+	if _ghost and not _ghost.is_ghost_for(Run.today()):
+		_ghost = null
 	var saved: Variant = SaveFile.unpack(config.get_value(RUN_SECTION, "data", ""))
 	_saved = saved if saved is Dictionary and saved.get("run") is Dictionary and Run.from_save(saved["run"]) != null else {}
 
@@ -810,8 +1012,12 @@ func test_state() -> Dictionary:
 		"progress": {"notes": _progress.notes, "unlocked": _progress.unlocked.duplicate(), "ladder": _progress.ladder,
 			"leader": _progress.chosen_leader(), "met": _progress.met.size(), "runs": _progress.stats["runs"]},
 		"saved_run": _saved_summary(),
-		"settings_values": Settings.values(), "music": Audio.now_playing(), "field": {"floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
-		"controls": _screens.controls(), "effects": _field.effects_state()})
+		"settings_values": Settings.values(), "music": Audio.now_playing(), "music_ready": Audio.music_ready(), "field": {"floor": _field.floor_state()}, "hover": [_field.hover_cell.x, _field.hover_cell.y],
+		"controls": _screens.controls(), "effects": _field.effects_state(),
+		"replay": {"watching": _watch_index, "last": _last_replay != null and not _last_replay.is_empty(),
+			"ghost": _field.ghost != null, "speed": _field.replay_speed,
+			"inputs": run.board.inputs.size() if run and run.board else 0},
+		"rotate": _screens.rotate_shown(), "small_screen": Settings.small_screen()})
 	if _advisor:
 		var advice: Array = []
 		for entry in _advisor.advice:

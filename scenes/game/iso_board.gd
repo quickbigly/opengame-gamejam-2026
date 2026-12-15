@@ -81,11 +81,21 @@ const WALL_POOL := 8
 const SNAP_OVERSHOOT := 0.6
 
 
-func _ready() -> void:
-	# Every decor variant's meshes, built as the game loads: one a frame from the title on still
-	# left some building in the first frames of play when the title and intro were skipped.
+## Builds every decor variant not built yet (see DECOR_WARM_USEC).
+static func warm_decor() -> void:
 	while Decor.warm_next():
 		pass
+
+
+## Decor variants are built ahead of need: a few milliseconds' worth a frame from the title on
+## (building them all before the title held it up half a second on a slow laptop), and whatever
+## is left all at once when a stage's board is shown, behind its intro (warm_decor()); one a
+## frame alone still left some building in the first frames of play when the title and intro
+## were skipped.
+const DECOR_WARM_USEC := 4000
+
+
+func _ready() -> void:
 	_camera = Camera3D.new()
 	_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	_camera.keep_aspect = Camera3D.KEEP_WIDTH
@@ -173,6 +183,9 @@ func _grow_wall_pool(count: int) -> void:
 
 ## Brings the 3D board up to date with the field. Called by the field each frame.
 func sync() -> void:
+	var started := Time.get_ticks_usec()
+	while Time.get_ticks_usec() - started < DECOR_WARM_USEC and Decor.warm_next():
+		pass
 	var view: Vector2 = field.get_viewport_rect().size
 	var iso: IsoProjection = field.iso
 	_camera.size = view.x / iso.scale
@@ -650,6 +663,7 @@ func _sync_balls(board: Board) -> void:
 	_last_now = now
 	var frozen := board.is_frozen()
 	var reduced: bool = field._reduced()
+	var contrast: bool = Settings.value("high_contrast")
 	for i in _shadows.size():
 		var shown := i < board.balls.size()
 		_shadows[i].visible = shown
@@ -684,15 +698,17 @@ func _sync_balls(board: Board) -> void:
 			creature.face(ball.velocity, 0.0 if frozen else dt, fresh or reduced)
 			var still := frozen or reduced or ball.is_still()
 			creature.animate(now, dt, ball.velocity.length() * ball.pace / (ball.radius * CREATURE_SIZE), still)
+		creature.set_outline(contrast)
 		var locked: bool = field._shows_locked(ball.locked)
 		var tint := Color(0.78, 0.95, 0.85) if locked else Color.WHITE
 		if frozen:
 			tint = tint * Color(0.72, 0.86, 1.0)
 		creature.set_tint(tint)
-		var r := ball.radius
+		var r := ball.radius * (1.25 if contrast else 1.0)
 		_shadows[i].transform = Transform3D(Basis.from_scale(Vector3.ONE * r * 2.8), Vector3(ball.position.x, IsoProjection.TILE_HEIGHT + 0.005, ball.position.y))
-		# A material update costs on the web: only when the shade changes.
-		var shade := 0.22 if locked else 0.34
+		# A material update costs on the web: only when the shade changes. High contrast sets each
+		# creature on a darker pool, so it stands off the ice.
+		var shade := (0.22 if locked else 0.34) * (2.2 if contrast else 1.0)
 		if _shadows[i].get_meta("shade", -1.0) != shade:
 			_shadows[i].set_meta("shade", shade)
 			(_shadows[i].material_override as ShaderMaterial).set_shader_parameter("albedo", Color(0.06, 0.18, 0.32, shade))

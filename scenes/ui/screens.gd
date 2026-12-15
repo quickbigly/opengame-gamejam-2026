@@ -38,6 +38,8 @@ signal editor_test_pressed
 signal editor_closed
 ## The player changed the progress here: bought a node, chose a leader or a wardrobe item.
 signal progress_changed
+## Watch the last run's replay (Replay), from the end screen or the run history.
+signal watch_pressed
 
 ## Seconds a destructive button stays armed for its confirming second press.
 const CONFIRM_TIME := 3.0
@@ -52,6 +54,8 @@ const EDITOR_PANEL_WIDTH := 400.0
 const EDITOR_LIMITS: Array[float] = [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2, 0.25, 0.3, 0.35]
 
 var _root: Control
+## The card over everything asking for a phone to be turned sideways (null until first needed).
+var _rotate: Control
 var _cards: Array[Button] = []
 ## What Esc does on the current screen, if anything.
 var _back_action := Callable()
@@ -69,6 +73,8 @@ var progress := Progress.new()
 var saved_run := {}
 ## Puzzle stars (main.gd keeps them): Puzzles.id() -> {stars, walls}.
 var puzzle_stars := {}
+## Whether there's a replay of the last run to watch (main.gd sets it).
+var can_watch := false
 ## The editor panel's refresh, while it's open (the editor's `changed` calls it).
 var _editor_refresh := Callable()
 
@@ -275,6 +281,34 @@ func _fit_root() -> void:
 		for child in _root.get_children():
 			if child is ScrollContainer:
 				(child.get_child(0) as Control).custom_minimum_size = size_in_units
+
+## Shows or hides the card asking for the phone to be turned sideways: over every screen, and it
+## takes every touch while it's up.
+func show_rotate(on: bool) -> void:
+	if _rotate == null:
+		if not on:
+			return
+		_rotate = ColorRect.new()
+		(_rotate as ColorRect).color = Color(Palette.c("ink"), 0.94)
+		_rotate.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_rotate.mouse_filter = Control.MOUSE_FILTER_STOP
+		var words := Label.new()
+		words.text = "Turn your phone sideways to play"
+		words.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		words.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		words.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		words.set_anchors_preset(Control.PRESET_FULL_RECT)
+		words.add_theme_font_override("font", UiStyle.heading())
+		words.add_theme_font_size_override("font_size", 72)
+		words.add_theme_color_override("font_color", Palette.c("text"))
+		_rotate.add_child(words)
+		add_child(_rotate)
+	_rotate.visible = on
+
+
+func rotate_shown() -> bool:
+	return _rotate != null and _rotate.visible
+
 
 func _apply_theme() -> void:
 	_root.theme = _make_theme()
@@ -861,6 +895,8 @@ func show_history() -> void:
 	var back := func() -> void:
 		Audio.play("ui_back")
 		show_modes()
+	if can_watch:
+		box.add_child(_button("Watch the last run", watch_pressed.emit, true, 300))
 	box.add_child(_button("Back", back))
 	_back_action = back
 	_focus_first(box)
@@ -991,18 +1027,7 @@ static func _layout_features(floe: FloeLayout) -> Array[String]:
 
 ## How the run differs from a plain one, for headings: its mode and difficulty.
 static func _run_tags(run: Run) -> Array[String]:
-	var tags: Array[String] = []
-	match run.mode:
-		"daily": tags.append("Daily floe")
-		"weekly": tags.append("Weekly challenge")
-		"coop": tags.append("Co-op")
-		"zen": tags.append("Zen")
-		"seeded": tags.append("Seed %d" % run.run_seed)
-	if run.difficulty_key() != "normal":
-		tags.append(run.difficulty_label())
-	if run.leader != Leaders.CREW:
-		tags.append(Leaders.find(run.leader)["name"])
-	return tags
+	return ShareCard.tags(run)
 
 
 ## A "New" tag and what's new beside it, for the stage intro.
@@ -1322,7 +1347,9 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool, rewards 
 		box.add_child(_caps("+%d field notes   ·   spend them at the camp" % rewards["notes"], Palette.c("good")))
 	for unlocked in rewards.get("unlocked", []):
 		box.add_child(_caps("Unlocked   ·   " + unlocked, Palette.c("xp")))
-	box.add_child(_seed_row(run))
+	var seed_row := _seed_row(run)
+	seed_row.add_child(_share_button(run, victory))
+	box.add_child(seed_row)
 	box.add_child(_spacer(8))
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1330,6 +1357,8 @@ func show_end(run: Run, victory: bool, best_score: int, new_best: bool, rewards 
 	if victory:
 		buttons.add_child(_button("Endless", endless_pressed.emit, true, 180))
 	buttons.add_child(_button("Play again", again_pressed.emit, not victory, 180))
+	if can_watch:
+		buttons.add_child(_button("Watch replay", watch_pressed.emit, false, 190))
 	buttons.add_child(_button("Title", title_pressed.emit, false, 180))
 	box.add_child(buttons)
 	_focus_first(buttons)
@@ -1452,6 +1481,30 @@ func _seed_row(run: Run) -> Control:
 		copy.text = "Copied")
 	row.add_child(copy)
 	return row
+
+
+## Share card: draws the run's card (ShareCard, ShareCardView) and saves it, a download on the
+## web; the button then says where it went.
+func _share_button(run: Run, victory: bool) -> Button:
+	var button := _button("Share card", func() -> void: pass, false, 170)
+	button.custom_minimum_size.y = 34
+	button.set_meta("share", true)
+	button.pressed.connect(func() -> void:
+		button.disabled = true
+		button.text = "Drawing..."
+		var image: Image = await ShareCardView.render(self, ShareCard.content(run, victory))
+		var where := ShareCard.save(image, ShareCard.file_name(run))
+		if not is_instance_valid(button):
+			return
+		button.disabled = false
+		button.text = "Saved" if where != "" else "Couldn't save"
+		button.tooltip_text = where
+		last_share = where)
+	return button
+
+
+## Where the last share card went ("" before one is made), for the test state and the tour.
+var last_share := ""
 
 
 # --- The floe editor's panel -----------------------------------------------------------------------
@@ -2207,7 +2260,7 @@ func _button_box(fill: Color, side: Color) -> StyleBoxFlat:
 
 ## The slider's handle: a small upright block of snow.
 func _grabber_texture() -> Texture2D:
-	var image := Image.create(12, 20, false, Image.FORMAT_RGBA8)
+	var image := Image.create_empty(12, 20, false, Image.FORMAT_RGBA8)
 	image.fill(Palette.c("text"))
 	image.fill_rect(Rect2i(0, 16, 12, 4), Palette.c("filled_rim"))
 	return ImageTexture.create_from_image(image)
@@ -2243,7 +2296,7 @@ func _collect_controls(node: Node, found: Array) -> void:
 				entry["route"] = control.get_meta("route")
 			if control.has_meta("price"):
 				entry["price"] = control.get_meta("price")
-			for meta in ["unlock", "bestiary", "leader", "puzzle", "tool"]:
+			for meta in ["unlock", "bestiary", "leader", "puzzle", "tool", "share"]:
 				if control.has_meta(meta):
 					entry[meta] = control.get_meta(meta)
 			if child is LineEdit:

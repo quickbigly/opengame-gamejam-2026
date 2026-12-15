@@ -29,8 +29,9 @@ dev -Balance --no-terrain :: stages without igloos, breathing holes or hazards (
 dev -Balance --mode=weekly :: another mode: weekly (a different ISO week a run), coop (two bots) or versus (who wins)
 dev -Puzzles      :: plays each puzzle floe with the bots and prints its fewest walls and that clear's moves (--seeds=N --only=0,5)
 dev -Sounds       :: regenerate the synthesised sound effects and music in audio\
-dev -Shots --out=C:\temp\shots :: screenshot tour of every screen, on a scratch save (--phase=4: just the camp and a saved run; --phase=5: the weekly, puzzle, editor, versus and co-op screens; --phase=6: the live title, the day arc, weather, crews, the mitten, sea life and the victory colony)
-dev -Web          :: export the web build to build\web, with receipt.json (file hashes)
+dev -Shots --out=C:\temp\shots :: screenshot tour of every screen, on a scratch save (--phase=4: just the camp and a saved run; --phase=5: the weekly, puzzle, editor, versus and co-op screens; --phase=6: the live title, the day arc, weather, crews, the mitten, sea life and the victory colony; --phase=7: high-contrast creatures, captions and edge cues, the share card, a replay and a ghost, and touch screens at phone size)
+dev -Template     :: build the small web engine from Godot's source (Emscripten and SCons go in .tools; about 10 minutes; -Web does it first if it's missing)
+dev -Web          :: export the web build to build\web (index.pck and music.pck), with receipt.json (file hashes)
 dev -WebTest      :: export the test build (state, stepped clock, plants) to build\web-test
 dev -Editor       :: open the Godot editor
 dev -Godot ...    :: run Godot's console binary with any arguments

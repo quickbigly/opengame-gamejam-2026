@@ -243,14 +243,14 @@ The frame-time fix comes first: stage 12 already misses the weak-laptop target (
 
 ## Phase 7: Reach and tech
 
-- [ ] **High-contrast creatures** (S). A setting that gives every creature an outline and a stronger mark.
-- [ ] **Visual cues for sounds** (S). An edge marker for a break or a lock off-screen when zoomed in, plus captions for stings.
-- [ ] **Share card** (M). An image of the score, the stage reached, the build's upgrade icons and the seed, drawn to a SubViewport and saved as a PNG (a download on the web, through `JavaScriptBridge`).
-- [ ] **Replays and ghosts** (L). Log the inputs of each run with their board step. A replay plays them back on the same seed through `Board`. A ghost run of your best Daily Floe shows its walls faintly.
-- [ ] **Touch and mobile** (L). Tap to dig, a turn button, long press for Snow Cross, pinch and drag for the camera, a larger interface by default on small screens, and phone-sized `dev -Shots`. Then lift `desktopOnly` in `opengame.json`.
-- [ ] **Load time** (L). A custom web template with 3D and unused modules stripped and size optimisation on; it needs Emscripten and the Godot source. The target is under 12 s on the slow profile (13.0 s today).
+- [x] **High-contrast creatures** (S). A setting that gives every creature an outline and a stronger mark. (Built: an ink outline as each mesh's overlay, the LIT shader's new OUTLINE mode rather than a new shader, so the web build compiles nothing more; a darker, wider shadow and the floor mark drawn bolder in ink. Shots 110–112, both palettes.)
+- [x] **Visual cues for sounds** (S). An edge marker for a break or a lock off-screen when zoomed in, plus captions for stings. (Built: `Captions`. Edge cues are always on, for breaks, locks, Packed Snow saves and the leopard; a Sound captions setting words every sound that means something, interface clicks aside, and the tension stem's rise. `test_reach.gd` checks every play sound has a caption. Shots 113–114.)
+- [x] **Share card** (M). An image of the score, the stage reached, the build's upgrade icons and the seed, drawn to a SubViewport and saved as a PNG (a download on the web, through `JavaScriptBridge`). (Built: `ShareCard` for what it says, `ShareCardView` for the 1200×630 picture; upgrades are two-letter tiles edged by rarity. The end screen's Share card button sits beside the seed. Shots 115–117.)
+- [x] **Replays and ghosts** (L). Log the inputs of each run with their board step. A replay plays them back on the same seed through `Board`. A ghost run of your best Daily Floe shows its walls faintly. (Built: `Board.inputs` and `Replay`; each stage rebuilds from its saved start, and `test_reach.gd` checks four stages replay to the same grid and score. Watch replay on the end screen and in Run history; the day's best Daily Floe is the ghost. P8 watches one; the `no_replay` plant proves it. Shots 118–122.)
+- [x] **Touch and mobile** (L). Tap to dig, a turn button, long press for Snow Cross, pinch and drag for the camera, a larger interface by default on small screens, and phone-sized `dev -Shots`. Then lift `desktopOnly` in `opengame.json`. (Built: `Gestures`, tested headless; on-screen Turn, Pause and active buttons; aimed actives arm and go where the floe is tapped; tips say tap; a card for a phone held upright; 150% on touch screens under 600 CSS px. Shots 123–131 at 844×390. Not yet tried on a real phone. `desktopOnly` stays: the owner decided the jam submission is mouse and keyboard only, so touch is built and tested but not offered.)
+- [ ] **Load time** (L). A custom web template with 3D and unused modules stripped and size optimisation on; it needs Emscripten and the Godot source. The target is under 12 s on the slow profile (13.0 s when this plan was written; 20.6 to 21.4 s in P9's latest runs, before and after Phase 7, with the engine at 39.5 MB of the 45 MB download). (Waiting: building the template needs Emscripten installed in `.tools`, which needs the owner's go-ahead.)
 
 ### Gate
 
-- [ ] All personas pass, including P9's load-time and frame-time checks.
-- [ ] Touch gets its own persona.
+- [ ] All personas pass, including P9's load-time and frame-time checks. (All pass but P9's load time. P9's frame time passes: p99 22.2 ms. P5 failed in grey for the colour-blind palette's locked huddle, so it is now a darker gold, 79 apart in grey.)
+- [x] Touch gets its own persona. (P11, a phone held sideways, through real touch events.)

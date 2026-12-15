@@ -46,6 +46,10 @@ var _phase := 0.0
 
 static var _mesh_cache := {}
 static var _material_cache := {}
+## High-contrast creatures (Settings): one ink outline shared by every creature, and whether this
+## one wears it.
+static var _outline_material: ShaderMaterial
+var _outlined := false
 
 
 ## A model for a kind of ball.
@@ -102,6 +106,22 @@ func set_tint(tint: Color) -> void:
 	var material := _material(tint)
 	for mesh in _meshes:
 		mesh.material_override = material
+
+
+## Outlines the creature in ink (High-contrast creatures) or takes the outline off: a second pass
+## over each part (Materials.outline), drawn only while it's on.
+func set_outline(on: bool) -> void:
+	if on == _outlined:
+		return
+	_outlined = on
+	if on and _outline_material == null:
+		_outline_material = Materials.outline(Palette.c("ink"))
+	for mesh in _meshes:
+		mesh.material_overlay = _outline_material if on else null
+
+
+func outlined() -> bool:
+	return _outlined
 
 
 ## Moves the parts: a waddle, a galumph, a roll or a bob. `speed` is in model units per second;

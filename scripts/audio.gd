@@ -93,6 +93,12 @@ const STINGER_HOLD := 1.4
 ## loops for about ROTATE_AFTER seconds (at least one loop), and each new run starts on the next.
 const PLAYLIST := ["waddle_parade", "aurora", "fishing_hole", "snowfall_waltz", "last_mitten"]
 const ROTATE_AFTER := 90.0
+## The web build's second pack: every music loop and stem but the menu's (dev.ps1 exports it with
+## the "Music" preset). A loop that's in it, to tell whether it's here.
+const MUSIC_PACK := "music.pck"
+const MUSIC_PACK_FILE := "/tmp/iced_in_music.pck"
+const MUSIC_PACK_PROBE := "aurora"
+const MUSIC_PACK_AFTER_FRAMES := 5
 const ROTATE_CHECK := 0.25
 ## Players per effect. Each keeps its own effect: on the web, giving a player another stream
 ## throws away the old one's sample in the browser, and playing it again builds it afresh, which
@@ -144,6 +150,8 @@ var _clock := 0.0
 ## Loop name to its tension stem's player; the stem playing now (null for none); whether tension
 ## is up, and until when it holds.
 var _tension_players := {}
+## The loop asked for before the music pack came (see _fetch_music_pack), or "".
+var _waiting_music := ""
 var _stem: AudioStreamPlayer
 var _tension_on := false
 var _tension_until := -1.0
@@ -190,26 +198,9 @@ func _ready() -> void:
 		for stream: AudioStream in _streams.values():
 			if stream.can_be_sampled() and not AudioServer.is_stream_registered_as_sample(stream):
 				AudioServer.register_stream_as_sample(stream)
-	for loop_name in MUSIC_LEVELS:
-		var player := AudioStreamPlayer.new()
-		player.bus = "Music"
-		player.volume_db = -80.0
-		player.stream = load("res://audio/music_%s.wav" % loop_name)
-		add_child(player)
-		_music_players[loop_name] = player
-	for loop_name in TENSION_LEVELS:
-		var path := "res://audio/music_%s_tension.wav" % loop_name
-		if ResourceLoader.exists(path):
-			var stem := AudioStreamPlayer.new()
-			stem.bus = "Music"
-			stem.volume_db = -80.0
-			stem.stream = load(path)
-			add_child(stem)
-			_tension_players[loop_name] = stem
-			# A stem first plays in the middle of a stage, so on the web it becomes a browser
-			# sample now, while the game loads (see the effects above).
-			if _web and stem.stream.can_be_sampled() and not AudioServer.is_stream_registered_as_sample(stem.stream):
-				AudioServer.register_stream_as_sample(stem.stream)
+	_add_music()
+	if not _music_players.has(MUSIC_PACK_PROBE):
+		_fetch_music_pack()
 	for sound_name: String in _streams:
 		if sound_name.begins_with("voice_"):
 			var voice := AudioStreamPlayer2D.new()
@@ -250,6 +241,69 @@ func _process(delta: float) -> void:
 	if _dip_until >= 0.0 and _clock >= _dip_until:
 		_dip_until = -1.0
 		_refade(0.8)
+
+
+## A player for each loop and tension stem whose file is here (the web build brings all but the
+## menu's in MUSIC_PACK, after the title is up), each made once.
+func _add_music() -> void:
+	for loop_name in MUSIC_LEVELS:
+		var path := "res://audio/music_%s.wav" % loop_name
+		if _music_players.has(loop_name) or not ResourceLoader.exists(path):
+			continue
+		var player := AudioStreamPlayer.new()
+		player.bus = "Music"
+		player.volume_db = -80.0
+		player.stream = load(path)
+		add_child(player)
+		_music_players[loop_name] = player
+	for loop_name in TENSION_LEVELS:
+		var path := "res://audio/music_%s_tension.wav" % loop_name
+		if _tension_players.has(loop_name) or not ResourceLoader.exists(path):
+			continue
+		var stem := AudioStreamPlayer.new()
+		stem.bus = "Music"
+		stem.volume_db = -80.0
+		stem.stream = load(path)
+		add_child(stem)
+		_tension_players[loop_name] = stem
+		# A stem first plays in the middle of a stage, so on the web it becomes a browser
+		# sample now, before it's wanted (see the effects above).
+		if _web and stem.stream.can_be_sampled() and not AudioServer.is_stream_registered_as_sample(stem.stream):
+			AudioServer.register_stream_as_sample(stem.stream)
+
+
+## The web build: every loop but the menu's comes in its own pack (music.pck beside the page), so
+## the title doesn't wait for 4 MB of music. It's fetched once the title is up, kept in memory
+## (never the save's storage) and opened; a track asked for before it's here starts when it is.
+## It's asked for a few frames after the title shows, so even on a slow line it is here long
+## before a stage could start (a 4.5 MB file: under 4 s at 10 Mbit/s).
+func _fetch_music_pack() -> void:
+	if not _web:
+		return
+	# Once the title is up: opening the pack and making its loops takes the CPU a moment, and a
+	# slow line's title shouldn't wait for it.
+	for i in MUSIC_PACK_AFTER_FRAMES:
+		await get_tree().process_frame
+	var request := HTTPRequest.new()
+	request.accept_gzip = false  # the browser has already unpacked a gzipped reply
+	add_child(request)
+	request.request_completed.connect(func(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+		request.queue_free()
+		var file := FileAccess.open(MUSIC_PACK_FILE, FileAccess.WRITE) if result == HTTPRequest.RESULT_SUCCESS and code == 200 else null
+		if file:
+			file.store_buffer(body)
+			file.close()
+		if file == null or not ProjectSettings.load_resource_pack(MUSIC_PACK_FILE):
+			push_warning("The music pack didn't load (result %d, HTTP %d, %d bytes, file %s): play stays quiet." % [result, code, body.size(), error_string(FileAccess.get_open_error())])
+			return
+		_add_music()
+		if _waiting_music != "" and _waiting_music == _current_music:
+			_current_music = ""
+			_switch_to(_waiting_music)
+		_waiting_music = "")
+	var page := str(JavaScriptBridge.eval("location.href", true))
+	if request.request(page.get_slice("?", 0).get_slice("#", 0).get_base_dir() + "/" + MUSIC_PACK) != OK:
+		push_warning("The music pack couldn't be asked for.")
 
 
 func _exit_tree() -> void:
@@ -432,7 +486,12 @@ func music(mode: String) -> void:
 
 ## The loop playing now ("menu", a PLAYLIST track, or ""), for the test state.
 func now_playing() -> String:
-	return _current_music
+	return "" if _waiting_music != "" else _current_music
+
+
+## Whether every music loop is here (on the web, once the music pack has come).
+func music_ready() -> bool:
+	return _music_players.has(MUSIC_PACK_PROBE)
 
 
 ## In play with the rotation on: crossfades to the next track as the current one ends its last loop.
@@ -476,7 +535,10 @@ func _switch_to(loop_name: String) -> void:
 	if _stem and _stem.playing:
 		_fade(_stem, -60.0, MUSIC_FADE, true)
 	_stem = _tension_players.get(loop_name)
-	if loop_name == "":
+	_waiting_music = ""
+	if loop_name == "" or not _music_players.has(loop_name):
+		# Silence, or a loop whose pack hasn't come yet: it starts when it does.
+		_waiting_music = loop_name
 		_music = [outgoing, outgoing]
 		return
 	var incoming: AudioStreamPlayer = _music_players[loop_name]

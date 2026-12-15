@@ -27,6 +27,8 @@
 .EXAMPLE
     .\dev.ps1 -Film --seed=7  # film a bot-played run to build\video\iced-in-gameplay.mp4 (needs ffmpeg)
 .EXAMPLE
+    .\dev.ps1 -Template       # build the small web engine from source (Emscripten; about 10 min, once)
+.EXAMPLE
     .\dev.ps1 -Web            # export the web build to build\web
 .EXAMPLE
     .\dev.ps1 -WebTest        # export the test build (persona playtest hooks) to build\web-test
@@ -46,6 +48,7 @@ param(
     [switch]$Sounds,
     [switch]$Shots,
     [switch]$Film,
+    [switch]$Template,
     [switch]$Web,
     [switch]$WebTest,
     [switch]$Editor,
@@ -77,11 +80,22 @@ $TemplatesSha512 = 'ca4d71c4d7b81dfc15d1a98baa07534aa95b03fdda78a0075b06672e1648
 $TemplatesDir = Join-Path $ToolsDir "export-templates-$GodotVersion"
 $WebTemplates = @('web_nothreads_debug.zip', 'web_nothreads_release.zip')
 $WebPreset = 'Web'
+# The release builds export with a smaller web engine built from Godot's source (-Template):
+# size-optimised, with the modules and servers the game never uses left out (see
+# Build-SmallTemplate). export_presets.cfg points both presets' release template at it.
+$SmallTemplateDir = Join-Path $ToolsDir 'web-template-small'
+$SmallTemplate = Join-Path $SmallTemplateDir 'web_nothreads_release.zip'
+$GodotSourceDir = Join-Path $ToolsDir 'godot-src'
+$EmsdkDir = Join-Path $ToolsDir 'emsdk'
+# Godot's own web builds use this Emscripten (.github/workflows/web_builds.yml at the tag).
+$EmscriptenVersion = '4.0.11'
+$BuildEnvDir = Join-Path $ToolsDir 'buildenv'
 # Exports go under build\, which holds a .gdignore so Godot never imports what's in it.
 $BuildDir = Join-Path $ProjectDir 'build'
 $WebDir = Join-Path $ProjectDir 'build\web'
 # The same game with the persona playtest hooks on (feature test_hooks; scripts/test_hooks.gd).
 $WebTestPreset = 'Web Test'
+$MusicPreset = 'Music'
 $WebTestDir = Join-Path $ProjectDir 'build\web-test'
 $BuildIdFile = Join-Path $ProjectDir 'build_id.txt'
 
@@ -170,6 +184,58 @@ function Install-WebTemplates {
 }
 
 
+# Builds the small web engine (template_release, single-threaded) into .tools\web-template-small.
+# Everything it needs goes in .tools too: Godot's source at the release's tag, Emscripten and a
+# Python environment with SCons. Kept in: 3D (the board), GDScript, FreeType (the fonts), SVG
+# (the HUD's sprites), WebP (imported images) and the fallback text server (Latin text only).
+# Left out: 2D and 3D physics and navigation, XR, every other module, Brotli and minizip,
+# deprecated APIs, and the unused classes listed in tools\web.gdbuild.
+function Build-SmallTemplate {
+    Initialize-ToolsDir
+    if (-not (Test-Path $GodotSourceDir)) {
+        Write-Host "Fetching Godot's source at $GodotVersion..."
+        & git clone --depth 1 --branch $GodotVersion https://github.com/godotengine/godot.git $GodotSourceDir
+        if ($LASTEXITCODE -ne 0) { throw 'Cloning the Godot source failed.' }
+    }
+    if (-not (Test-Path $EmsdkDir)) {
+        & git clone --depth 1 https://github.com/emscripten-core/emsdk.git $EmsdkDir
+        if ($LASTEXITCODE -ne 0) { throw 'Cloning emsdk failed.' }
+    }
+    $emsdk = Join-Path $EmsdkDir 'emsdk.bat'
+    & $emsdk install $EmscriptenVersion
+    if ($LASTEXITCODE -ne 0) { throw "Installing Emscripten $EmscriptenVersion failed." }
+    & $emsdk activate $EmscriptenVersion | Out-Null
+    . (Join-Path $EmsdkDir 'emsdk_env.ps1') | Out-Null
+    $scons = Join-Path $BuildEnvDir 'Scripts\scons.exe'
+    if (-not (Test-Path $scons)) {
+        & python -m venv $BuildEnvDir
+        & (Join-Path $BuildEnvDir 'Scripts\python.exe') -m pip install --quiet scons
+        if ($LASTEXITCODE -ne 0) { throw 'Installing SCons failed.' }
+    }
+    $jobs = [Math]::Max(1, [Environment]::ProcessorCount - 2)
+    Push-Location $GodotSourceDir
+    try {
+        & $scons platform=web target=template_release threads=no production=yes optimize=size lto=full deprecated=no `
+            "build_profile=$(Join-Path $ProjectDir 'tools\web.gdbuild')" brotli=no minizip=no modules_enabled_by_default=no module_gdscript_enabled=yes module_freetype_enabled=yes `
+            module_svg_enabled=yes module_text_server_fb_enabled=yes module_webp_enabled=yes "-j$jobs"
+        if ($LASTEXITCODE -ne 0) { throw "The web engine build failed (SCons exit code $LASTEXITCODE)." }
+    } finally {
+        Pop-Location
+    }
+    New-Item -ItemType Directory -Force $SmallTemplateDir | Out-Null
+    Copy-Item (Join-Path $GodotSourceDir 'bin\godot.web.template_release.wasm32.nothreads.zip') $SmallTemplate -Force
+    Write-Host "Built the small web engine: $SmallTemplate"
+}
+
+
+function Install-SmallTemplate {
+    if (-not (Test-Path $SmallTemplate)) {
+        Write-Host 'The small web engine is not built yet: building it now (about 10 minutes, once).'
+        Build-SmallTemplate
+    }
+}
+
+
 # Godot needs its import cache (.godot\) to resolve class_name scripts and resources. Rebuild
 # it on the first run, or when any project file is newer than the cache.
 function Update-ProjectCache {
@@ -177,9 +243,16 @@ function Update-ProjectCache {
     $stale = -not (Test-Path $cache)
     if (-not $stale) {
         $cacheTime = (Get-Item $cache).LastWriteTimeUtc
-        $stale = [bool](Get-ChildItem -Path $ProjectDir -Recurse -Include *.gd, *.gdshader, *.tscn, *.tres, *.png, *.svg, *.wav, *.ogg, project.godot -File |
-            Where-Object { $_.FullName -notlike "$ToolsDir*" -and $_.FullName -notlike "$BuildDir*" -and $_.LastWriteTimeUtc -gt $cacheTime } |
-            Select-Object -First 1)
+        # Never into .tools (Godot's source and Emscripten: big, and parts of it can't be read
+        # while a build runs), build or .git.
+        $roots = @(Get-ChildItem -Path $ProjectDir -Force | Where-Object { $_.Name -notin @('.tools', 'build', '.git', '.godot', 'node_modules') })
+        $stale = [bool]($roots | ForEach-Object {
+                if ($_.PSIsContainer) {
+                    Get-ChildItem -Path $_.FullName -Recurse -Include *.gd, *.gdshader, *.tscn, *.tres, *.png, *.svg, *.wav, *.ogg -File -ErrorAction SilentlyContinue
+                } elseif ($_.Name -eq 'project.godot') {
+                    $_
+                }
+            } | Where-Object { $_.LastWriteTimeUtc -gt $cacheTime } | Select-Object -First 1)
     }
     if (-not $stale) {
         return
@@ -230,6 +303,13 @@ function Export-Preset {
         $output | Write-Host
         throw "The $Preset export failed (Godot exit code $LASTEXITCODE)."
     }
+    # Every music loop but the menu's goes in a second pack the game fetches once the title is up
+    # (scripts/audio.gd, _fetch_music_pack), so the first load doesn't wait for it.
+    $output = & $GodotConsole --headless --path $ProjectDir --export-pack $MusicPreset (Join-Path $Dir 'music.pck') 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $Dir 'music.pck'))) {
+        $output | Write-Host
+        throw "The $MusicPreset pack export failed (Godot exit code $LASTEXITCODE)."
+    }
     $files = [ordered]@{}
     foreach ($file in Get-ChildItem $Dir -File | Sort-Object Name) {
         $files[$file.Name] = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
@@ -259,11 +339,15 @@ Update-ProjectCache
 if ($Setup) {
     Install-WebTemplates
     Write-Host "Ready: Godot $GodotVersion and the web templates are in $ToolsDir"
+} elseif ($Template) {
+    Build-SmallTemplate
 } elseif ($Web) {
     Install-WebTemplates
+    Install-SmallTemplate
     Export-Web
 } elseif ($WebTest) {
     Install-WebTemplates
+    Install-SmallTemplate
     Export-Preset $WebTestPreset $WebTestDir
 } elseif ($Test) {
     & $GodotConsole --headless --path $ProjectDir --script res://tests/run_tests.gd

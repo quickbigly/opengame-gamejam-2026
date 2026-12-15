@@ -77,6 +77,10 @@ export async function P1(ctx) {
     s = await h.until(b.page, n => n.board?.walls_started > before || Date.now() - played > 3000, { what: "first wall" });
     ctx.check("first click on open space builds a wall", s.board.walls_started > before, `walls started ${before} -> ${s.board.walls_started}`);
 
+    // The music comes in its own pack after the title: by now play has its track.
+    s = await h.until(b.page, n => n.music_ready && n.music !== "", { what: "play music", timeoutMs: 10000 }).catch(() => h.state(b.page));
+    ctx.check("the music pack has come and the stage has its track", s.music_ready && s.music !== "" && s.music !== "menu", `pack ${s.music_ready}, playing "${s.music}"`);
+
     s = await play(b.page, { stop: n => n.stage >= 2, timeoutMs: 180000, seed: ctx.seed });
     const stage1 = (Date.now() - played) / 1000;
     ctx.check("stage 1 cleared within 3 minutes", s.stage >= 2, `${s.stage >= 2 ? "cleared" : "not cleared"} after ${stage1.toFixed(0)} s (hurried bot, real time)`);
@@ -600,6 +604,24 @@ export async function P8(ctx) {
     const best = s.best;
     ctx.note(`Game over on stage ${s.stage}, score ${s.score}; best ${JSON.stringify(best)}.`);
 
+    // The run's replay, from the end screen: it plays, and Esc comes back to the end screen.
+    const watch = h.control(s, "Watch replay");
+    ctx.check("the end screen offers the run's replay", !!watch && s.replay.last, `button ${!!watch}, replay kept ${s.replay.last}`);
+    if (watch) {
+      await h.clickControl(p, s, "Watch replay");
+      s = await h.until(p, n => n.screen === "REPLAY", { what: "replay" });
+      // Up to 30 s of the replay, until its first wall goes up.
+      for (let i = 0; i < 10 && s.screen === "REPLAY" && !(s.board.walls_started > 0); i++) {
+        await p.evaluate(k => window.boxedInStep(k), 360);
+        s = await h.until(p, n => n.test.steps_pending === 0 || n.screen !== "REPLAY", { what: "replay steps", timeoutMs: 15000 });
+      }
+      const watched = s.screen === "REPLAY" && s.replay.watching === 0 && s.board.walls_started > 0;
+      await h.shot(p, ctx.out, "P8-replay");
+      await h.press(p, "Escape");
+      s = await toScreen(p, "OVER", 5000);
+      ctx.check("the replay plays the run's walls, and Esc goes back to the end screen", watched && s.screen === "OVER", `walls replayed, back on ${s.screen}`);
+    }
+
     await h.clickControl(p, s, "Play again");
     s = await toScreen(p, "INTRO");
     const clean = s.stage === 1 && s.lives === 3 && s.score === 0 && s.level === 1 && Object.keys(s.run.upgrades).length === 0;
@@ -666,7 +688,123 @@ export async function P9(ctx) {
   } finally { await b.close(); }
 }
 
-export const PERSONAS = { P1, P2, P3, P4, P5, P6, P7, P8, P9 };
+// --- P11: a phone, held sideways (P10, the listener, is for people only) ---------------------
+
+export async function P11(ctx) {
+  const b = await h.launch({ ...ctx.launch, touch: true, viewport: { width: 844, height: 390 }, scale: 3 });
+  try {
+    await h.boot(b.page, ctx.url + query(ctx, {}), 120000);
+    let s = await h.state(b.page);
+    ctx.check("a phone starts with the interface at 150%", s.small_screen && s.settings_values.ui_scale === "1.5",
+      `small screen ${s.small_screen}, Text size ${s.settings_values.ui_scale}`);
+    await h.shot(b.page, ctx.out, "P11-phone-title");
+    // Menus by finger: the title's Start run, the intro's Start stage.
+    await h.tapControl(b.page, b.cdp, s, "Start run");
+    s = await h.until(b.page, n => n.screen === "INTRO", { what: "intro by tap" });
+    await h.tapControl(b.page, b.cdp, s, "Start stage");
+    s = await h.until(b.page, n => n.screen === "PLAYING", { what: "play by tap" });
+    ctx.check("menus answer taps (title, intro)", s.screen === "PLAYING", s.screen);
+    await h.sleep(b.page, 500);
+    s = await h.state(b.page);
+    const touchState = s.effects.touch;
+    const box = await b.page.locator("canvas").boundingBox();
+    const cssPerPixel = Math.min(box.width / 1280, box.height / 720);
+    const sizes = Object.entries(touchState.buttons).map(([k, r]) => [k, Math.min(r[2], r[3]) * cssPerPixel]);
+    ctx.check("touch HUD: Turn and Pause buttons, each at least 40 CSS px", touchState.mode && touchState.buttons.turn && touchState.buttons.pause && sizes.every(([, v]) => v >= 40),
+      sizes.map(([k, v]) => `${k} ${v.toFixed(0)} px`).join(", "));
+    ctx.check("the tip says tap, not click", /^Tap /.test(s.tip) || s.tip === "", `"${s.tip}"`);
+    const shotPlay = await h.shot(b.page, ctx.out, "P11-phone-play");
+
+    // A tap on the tip hides the tips (Tab, with keys).
+    const tipBox = s.effects.tip_box;
+    if (tipBox.length) {
+      await h.tap(b.page, b.cdp, tipBox[0] + tipBox[2] / 2, tipBox[1] + tipBox[3] / 2);
+      s = await h.until(b.page, n => n.tip === "", { what: "tip hidden", timeoutMs: 2000 }).catch(() => h.state(b.page));
+    }
+    ctx.check("a tap on the tip hides it, and digs nothing", s.tip === "" && s.board.walls_started === 0, `tip "${s.tip}", walls ${s.board.walls_started}`);
+
+    // A tap on open ice digs a wall there.
+    const area = regions(s);
+    const cell = quietCell(s, area.list[0], [-99, -99]);
+    let before = s.board.walls_started;
+    await h.tap(b.page, b.cdp, ...h.cellCentre(s, cell[0] + 0.5, cell[1] + 0.5));
+    s = await h.until(b.page, n => n.board.walls_started > before, { what: "a wall from a tap", timeoutMs: 3000 }).catch(() => h.state(b.page));
+    ctx.check("a tap on open ice digs a wall", s.board.walls_started > before, `walls started ${before} -> ${s.board.walls_started}`, shotPlay);
+
+    // The Turn button turns the next wall.
+    const vertical = s.vertical;
+    const turn = touchState.buttons.turn;
+    await h.tap(b.page, b.cdp, turn[0] + turn[2] / 2, turn[1] + turn[3] / 2);
+    s = await h.until(b.page, n => n.vertical !== vertical, { what: "turn", timeoutMs: 2000 }).catch(() => h.state(b.page));
+    ctx.check("the Turn button turns the wall", s.vertical !== vertical, `vertical ${vertical} -> ${s.vertical}`);
+
+    // One finger dragged: the view pans, and no wall starts.
+    const floor0 = s.field.floor.origin;
+    before = s.board.walls_started;
+    await h.touch(b.page, b.cdp, "touchStart", [[640, 420]]);
+    for (let i = 1; i <= 8; i++) { await h.touch(b.page, b.cdp, "touchMove", [[640 + i * 12, 420 + i * 4]]); await h.sleep(b.page, 16); }
+    await h.touch(b.page, b.cdp, "touchEnd", []);
+    await h.sleep(b.page, 200);
+    s = await h.state(b.page);
+    const panned = Math.hypot(s.field.floor.origin[0] - floor0[0], s.field.floor.origin[1] - floor0[1]);
+    ctx.check("one finger dragged pans the view and digs nothing", panned > 40 && s.board.walls_started === before,
+      `floor moved ${panned.toFixed(0)} px, walls started ${before} -> ${s.board.walls_started}`);
+
+    // Two fingers spread: the view zooms in.
+    const scale0 = Math.hypot(...s.field.floor.x);
+    await h.touch(b.page, b.cdp, "touchStart", [[560, 400], [720, 400]]);
+    for (let i = 1; i <= 8; i++) { await h.touch(b.page, b.cdp, "touchMove", [[560 - i * 15, 400], [720 + i * 15, 400]]); await h.sleep(b.page, 16); }
+    await h.touch(b.page, b.cdp, "touchEnd", []);
+    await h.sleep(b.page, 200);
+    s = await h.state(b.page);
+    const zoomed = Math.hypot(...s.field.floor.x) / scale0;
+    ctx.check("two fingers spread zoom in, and dig nothing", zoomed > 1.3 && s.board.walls_started === before,
+      `zoom x${zoomed.toFixed(2)}, walls started ${before} -> ${s.board.walls_started}`);
+    await h.shot(b.page, ctx.out, "P11-phone-zoomed");
+
+    // A touch the system cancels leaves no finger down: the next tap still digs.
+    await h.press(b.page, "c"); // the whole floe in view again
+    await h.until(b.page, n => n.board.halves.length === 0, { what: "the first wall done", timeoutMs: 15000 }).catch(() => null);
+    await h.touch(b.page, b.cdp, "touchStart", [[600, 300], [700, 300]]);
+    await h.touch(b.page, b.cdp, "touchCancel", []);
+    await h.sleep(b.page, 100);
+    s = await h.state(b.page);
+    const afterCancel = s.effects.touch.gesture;
+    // Open ice clear of the buttons, away from the penguins.
+    const covered = ([x, y]) => Object.values(s.effects.touch.buttons).some(r => x > r[0] - 20 && x < r[0] + r[2] + 20 && y > r[1] - 20 && y < r[1] + r[3] + 20);
+    const open = regions(s).list.flat().filter(([x, y]) => !covered(h.cellCentre(s, x + 0.5, y + 0.5)));
+    const quiet = quietCell(s, open, [-99, -99]);
+    before = s.board.walls_started;
+    if (quiet && s.board.state === "PLAYING") {
+      await h.tap(b.page, b.cdp, ...h.cellCentre(s, quiet[0] + 0.5, quiet[1] + 0.5));
+      s = await h.until(b.page, n => n.board.walls_started > before || n.screen !== "PLAYING", { what: "a tap after a cancel", timeoutMs: 3000 }).catch(() => h.state(b.page));
+    }
+    ctx.check("after a cancelled touch, no finger is held and the next tap digs", afterCancel === "" && (s.board.walls_started > before || s.screen !== "PLAYING"),
+      `gesture "${afterCancel}", walls started ${before} -> ${s.board.walls_started}`);
+
+    // Pause by its button; held upright, the card asks for sideways.
+    ctx.check("still in play for the Pause button", s.screen === "PLAYING", s.screen);
+    if (s.screen === "PLAYING") {
+      const pause = s.effects.touch.buttons.pause;
+      await h.tap(b.page, b.cdp, pause[0] + pause[2] / 2, pause[1] + pause[3] / 2);
+      s = await h.until(b.page, n => n.screen === "PAUSED", { what: "pause by tap", timeoutMs: 2000 }).catch(() => h.state(b.page));
+      ctx.check("the Pause button pauses", s.screen === "PAUSED", s.screen);
+      await h.tapControl(b.page, b.cdp, s, "Resume");
+      await h.until(b.page, n => n.screen === "PLAYING", { what: "resume by tap" });
+    }
+    await b.page.setViewportSize({ width: 390, height: 844 });
+    s = await h.until(b.page, n => n.rotate, { what: "rotate card", timeoutMs: 3000 }).catch(() => h.state(b.page));
+    const upright = await h.shot(b.page, ctx.out, "P11-phone-upright");
+    ctx.check("held upright: the card asks for sideways and play waits", s.rotate && s.screen !== "PLAYING", `card ${s.rotate}, screen ${s.screen}`, upright);
+    await b.page.setViewportSize({ width: 844, height: 390 });
+    s = await h.until(b.page, n => !n.rotate, { what: "card gone", timeoutMs: 3000 }).catch(() => h.state(b.page));
+    ctx.check("turned back sideways, the card goes", !s.rotate, `card ${s.rotate}, screen ${s.screen}`);
+    const errors = noErrors(b);
+    ctx.check("no script errors on the phone", errors.length === 0, errors.slice(0, 3).join(" / ") || "none");
+  } finally { await b.close(); }
+}
+
+export const PERSONAS = { P1, P2, P3, P4, P5, P6, P7, P8, P9, P11 };
 
 /** Each plant, the persona that must catch it and the check that must fail. */
 export const PLANT_PROOFS = [
@@ -682,4 +820,5 @@ export const PLANT_PROOFS = [
   { plant: "no_direction_icon", persona: "P2", check: "the HUD shows which way the next wall grows" },
   { plant: "no_danger_cue", persona: "P2", check: "a growing wall warns before a ball hits it" },
   { plant: "meter_at_centre", persona: "P2", check: "pen meters stay off growing walls" },
+  { plant: "no_replay", persona: "P8", check: "the end screen offers the run's replay" },
 ];

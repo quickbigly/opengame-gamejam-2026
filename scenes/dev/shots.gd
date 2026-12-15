@@ -9,8 +9,13 @@ extends Node
 ##   dev -Shots --out=C:/some/folder --phase=6   just the Phase 6 presentation (live title, day
 ##                                               arc, mitten, crews, huddle, weather, sea life,
 ##                                               the victory colony)
+##   dev -Shots --out=C:/some/folder --phase=7   just Phase 7's reach (high-contrast creatures,
+##                                               sound cues and captions, the share card, replays
+##                                               and ghosts, touch and phone-sized screens)
 
 const SHOTS_SAVE := "user://shots_save.cfg"
+const SHOTS_REPLAY := "user://shots_replay.bin"
+const SHOTS_GHOST := "user://shots_ghost.bin"
 
 var _out := "user://shots"
 var _main: Node
@@ -56,8 +61,11 @@ func _wait(seconds: float) -> void:
 
 func _tour() -> void:
 	SaveFile.path = SHOTS_SAVE
-	if FileAccess.file_exists(SHOTS_SAVE):
-		DirAccess.remove_absolute(SHOTS_SAVE)
+	Replay.last_path = SHOTS_REPLAY
+	Replay.ghost_path = SHOTS_GHOST
+	for path in [SHOTS_SAVE, SHOTS_REPLAY, SHOTS_GHOST]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
 	var saved := {}
 	for entry in Settings.SCHEMA:
 		saved[entry["key"]] = Settings.value(entry["key"])
@@ -79,6 +87,10 @@ func _tour() -> void:
 		return
 	if _phase == 6:
 		await _phase_six()
+		_finish(saved)
+		return
+	if _phase == 7:
+		await _phase_seven()
 		_finish(saved)
 		return
 	await _shot("01_title")
@@ -247,6 +259,7 @@ func _tour() -> void:
 	await _phase_four()
 	await _phase_five()
 	await _phase_six()
+	await _phase_seven()
 
 	_finish(saved)
 
@@ -255,8 +268,9 @@ func _tour() -> void:
 func _finish(saved: Dictionary) -> void:
 	for key in saved:
 		Settings.set_value(key, saved[key])
-	if FileAccess.file_exists(SHOTS_SAVE):
-		DirAccess.remove_absolute(SHOTS_SAVE)
+	for path in [SHOTS_SAVE, SHOTS_REPLAY, SHOTS_GHOST]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
 	get_tree().quit()
 
 
@@ -724,3 +738,229 @@ func _phase_six() -> void:
 	Palette.set_day(Palette.DAY)
 	_main._show_title()
 
+
+
+## Phase 7: high-contrast creatures (off, then on, close up, in both palettes).
+func _phase_seven() -> void:
+	var field: Node2D = _main._field
+	var run := Run.new(7)
+	_main.run = run
+	run.stage = 10
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(0.6)
+	field.iso.zoom_at(Vector2(640, 380), 2.2)
+	field._camera_moved()
+	await _wait(0.4)
+	await _shot("110_contrast_off")
+	Settings.set_value("high_contrast", true)
+	await _wait(0.3)
+	await _shot("111_contrast_on")
+	Settings.set_value("colorblind", true)
+	await _wait(0.3)
+	await _shot("112_contrast_colorblind")
+	Settings.set_value("colorblind", false)
+	Settings.set_value("high_contrast", false)
+	# Sound captions, and edge cues for a break and a lock off the zoomed-in view.
+	Settings.set_value("sound_captions", true)
+	field.iso.zoom_at(field.cell_to_screen(Vector2(6, 6)), 2.0)
+	field._camera_moved()
+	field._emit({"type": "half_broken", "wall_id": -1, "rect": Rect2(40, 20, 1, 6), "spared": false,
+		"costs_life": true, "kind": Ball.Kind.BASIC, "at": Vector2(40.5, 23.0)})
+	field._emit({"type": "pen_locked", "region": 0, "area": 20, "limit": 30.0, "cell": Vector2i(44, 4), "wall_id": -1, "domino": false})
+	Audio.play("near_miss")
+	await _wait(0.5)
+	await _shot("113_captions_edge_cues")
+	Settings.set_value("ui_scale", "1.5")
+	await _wait(0.2)
+	await _shot("114_captions_150")
+	Settings.set_value("ui_scale", "1.0")
+	Settings.set_value("sound_captions", false)
+	field.refit()
+	# The share card: the end screen's button, and the card itself, won and lost.
+	run = Run.new(12345, "expedition", "daily")
+	run.stage = 9
+	run.score = 48210
+	run.leader = "digger"
+	run.upgrades = {"quick_build": 3, "crossbeam": 1, "freeze": 1, "streak": 1, "long_handles": 2, "blizzard_contract": 1, "snowblower": 1}
+	_main.run = run
+	_main._show_end(false)
+	await _wait(0.6)
+	await _shot("115_end_share_button")
+	var screens: CanvasLayer = _main._screens
+	var lost: Image = await ShareCardView.render(screens, ShareCard.content(run, false))
+	lost.save_png(_out.path_join("116_share_card_lost.png"))
+	print("saved 116_share_card_lost")
+	run.mode = "standard"
+	run.stage = 13
+	for id in ["last_stretch", "twin_crews", "overflow", "insurance", "survey", "fish_scent", "bounty", "domino", "igloo", "reinforced", "slow_tip", "drowsy", "crowd_warmth", "close_shave", "huddle_instinct", "whistle", "net", "rewind", "two_slots", "diagonal_walls"]:
+		run.upgrades[id] = 1
+	var won: Image = await ShareCardView.render(screens, ShareCard.content(run, true))
+	won.save_png(_out.path_join("117_share_card_won.png"))
+	print("saved 117_share_card_won")
+	await _replay_shots()
+
+
+## Replays and ghosts: today's Daily Floe played by the bot (sped up), its replay watched from the end
+## screen, then a second Daily Floe run with the first one's walls as a ghost.
+func _replay_shots() -> void:
+	var field: Node2D = _main._field
+	_main._daily_best = {}  # so this run is today's best and leaves a ghost
+	_main._start_run("daily")
+	_main._begin_play()
+	var bot := Bot.new("expert", 99)
+	bot.begin(_main.run.board)
+	var act := func() -> void: bot.update()
+	field.stepped_once.connect(act)
+	Engine.time_scale = 4.0
+	var waited := 0.0
+	while _main.run.board.state == Board.State.PLAYING and waited < 30.0:
+		await _wait(0.25)
+		waited += 0.25
+	await _wait(1.5)
+	Engine.time_scale = 1.0
+	field.stepped_once.disconnect(act)
+	_main._show_end(false)
+	await _wait(0.5)
+	await _shot("118_end_watch_button")
+	_main._watch_replay()
+	await _wait(2.5)
+	await _shot("119_replay_playing")
+	Input.parse_input_event(_key(KEY_F, true))
+	Input.parse_input_event(_key(KEY_F, false))
+	await _wait(0.3)
+	await _shot("120_replay_faster")
+	Input.parse_input_event(_key(KEY_ESCAPE, true))
+	Input.parse_input_event(_key(KEY_ESCAPE, false))
+	await _wait(0.5)
+	await _shot("121_replay_stopped")
+	# A new Daily Floe run: the first one's walls show faintly as they went up.
+	_main._start_run("daily")
+	_main._begin_play()
+	_main._tutorial = null
+	field.tip = ""
+	Engine.time_scale = 4.0
+	await _wait(8.0)
+	Engine.time_scale = 1.0
+	await _shot("122_daily_ghost")
+	_main._show_title()
+	await _touch_shots()
+
+
+## A finger on the screen, as the web build gets it from a phone (index 0 also arrives as a mouse).
+func _touch(index: int, at: Vector2, pressed: bool) -> void:
+	var touch := InputEventScreenTouch.new()
+	touch.index = index
+	touch.position = at
+	touch.pressed = pressed
+	Input.parse_input_event(touch)
+
+
+func _touch_drag(index: int, at: Vector2, relative: Vector2) -> void:
+	var drag := InputEventScreenDrag.new()
+	drag.index = index
+	drag.position = at
+	drag.relative = relative
+	Input.parse_input_event(drag)
+
+
+## A shot as a phone held sideways shows it: the game's 16:9 picture letterboxed into 844 x 390
+## (an iPhone's screen in CSS pixels), so text and buttons are judged at the size a thumb meets.
+func _phone_shot(file_name: String) -> void:
+	await RenderingServer.frame_post_draw
+	var image := get_viewport().get_texture().get_image()
+	image.convert(Image.FORMAT_RGB8)
+	image.resize(693, 390, Image.INTERPOLATE_LANCZOS)
+	var phone := Image.create_empty(844, 390, false, Image.FORMAT_RGB8)
+	phone.fill(Color.BLACK)
+	phone.blit_rect(image, Rect2i(Vector2i.ZERO, image.get_size()), Vector2i((844 - 693) / 2, 0))
+	phone.save_png(_out.path_join(file_name + ".png"))
+	print("saved ", file_name)
+
+
+## The centre of an on-screen touch button, on the canvas.
+func _button_at(field: Node2D, button: String) -> Vector2:
+	var rect: Array = field.touch_state()["buttons"].get(button, [0, 0, 0, 0])
+	return Vector2(rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5)
+
+
+## Touch and phones: the interface at 150% (a phone's default), the touch HUD, a tap digging, a
+## held finger's Snow Cross, a pinch, an armed active, the pause menu and title at phone size, and
+## the card asking for the phone sideways.
+func _touch_shots() -> void:
+	var field: Node2D = _main._field
+	Settings.set_value("ui_scale", "1.5")
+	Settings.set_value("tips", true)
+	await _wait(0.3)
+	_touch(0, Vector2(640, 600), true)  # the first touch, on the title: touch from here on
+	_touch(0, Vector2(640, 600), false)
+	await _wait(0.2)
+	await _phone_shot("123_phone_title")
+	var run := Run.new(7)
+	_main.run = run
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(0.8)
+	await _phone_shot("124_phone_play")
+	# A finger resting on open ice previews the wall; lifting digs it.
+	var board: Board = run.board
+	var target: Vector2 = field.cell_to_screen(Vector2(10.5, 12.5))
+	var before := board.walls_started
+	_touch(0, target, true)
+	await _wait(0.25)
+	await _phone_shot("125_phone_press_preview")
+	_touch(0, target, false)
+	await _wait(0.3)
+	print("tap dug a wall: ", board.walls_started > before)
+	_touch(0, _button_at(field, "turn"), true)
+	_touch(0, _button_at(field, "turn"), false)
+	await _wait(0.3)
+	await _phone_shot("126_phone_turned")
+	# Two fingers spread: the view zooms between them.
+	_touch(0, Vector2(560, 400), true)
+	_touch(1, Vector2(720, 400), true)
+	for i in 8:
+		_touch_drag(1, Vector2(720 + (i + 1) * 15, 400), Vector2(15, 0))
+		_touch_drag(0, Vector2(560 - (i + 1) * 15, 400), Vector2(-15, 0))
+		await get_tree().process_frame
+	_touch(1, Vector2(840, 400), false)
+	_touch(0, Vector2(440, 400), false)
+	await _wait(0.3)
+	await _phone_shot("127_phone_pinched")
+	field.refit()
+	# Snow Cross and two actives: a held finger closes its ring, the Net's button arms it.
+	run = Run.new(7)
+	_main.run = run
+	run.stage = 3
+	run.upgrades = {"crossbeam": 1, "two_slots": 1, "net": 1, "freeze": 1}
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(0.8)
+	board = run.board
+	target = field.cell_to_screen(Vector2(14.5, 10.5))
+	_touch(0, target, true)
+	await _wait(Gestures.LONG_PRESS * 0.7)
+	await _phone_shot("128_phone_long_press")
+	await _wait(Gestures.LONG_PRESS * 0.5)
+	_touch(0, target, false)
+	print("long press dug a cross: ", board.halves.size() >= 4)
+	await _wait(0.4)
+	var net := "active0" if board.slot_id(0) == "net" else "active1"
+	_touch(0, _button_at(field, net), true)
+	_touch(0, _button_at(field, net), false)
+	await _wait(0.3)
+	await _phone_shot("129_phone_active_armed")
+	_touch(0, _button_at(field, "pause"), true)
+	_touch(0, _button_at(field, "pause"), false)
+	await _wait(0.4)
+	await _phone_shot("130_phone_pause")
+	# Held upright: the card over everything.
+	var window := DisplayServer.window_get_size()
+	DisplayServer.window_set_size(Vector2i(405, 720))
+	await _wait(0.5)
+	await _shot("131_phone_portrait")
+	DisplayServer.window_set_size(window)
+	await _wait(0.5)
+	_main._show_title()
+	field.touch_mode = false
+	Settings.set_value("ui_scale", "1.0")

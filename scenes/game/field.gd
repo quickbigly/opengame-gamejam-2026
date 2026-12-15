@@ -18,6 +18,9 @@ signal board_event(event: Dictionary)
 signal turned
 ## The board advanced one step (for a test autoplayer; see TestHooks).
 signal stepped_once
+## An on-screen touch button the game (main.gd) answers: "pause", "tip" (the tip box: hide tips),
+## "replay_stop" or "replay_speed".
+signal touch_button(button: String)
 
 ## Where the board fits at the default zoom: the whole canvas but a strip along the top for
 ## the HUD's readings. The HUD's other parts sit in the corners the floe leaves empty.
@@ -56,6 +59,12 @@ const PAN_SPEED := 700.0
 ## The keyboard cursor (Settings' "Arrow keys aim") keeps this far inside the window; the view
 ## pans to follow it past that.
 const CURSOR_MARGIN := 90.0
+## Touch: the on-screen Turn button's side, and the smaller Pause button's, in HUD units (the HUD
+## is drawn scaled by Text size, which small screens start at 150%).
+const TOUCH_BUTTON := 76.0
+const TOUCH_SMALL := 56.0
+## Actives a tap on their button only arms: the next tap on the floe says where they go.
+const AIMED_ACTIVES := ["repel", "whistle", "net", "ice_block", "swap"]
 ## Survey's path preview: how far ahead, how often it's worked out, how fine its steps.
 const SURVEY_AHEAD := 1.0
 const SURVEY_EVERY := 0.1
@@ -180,6 +189,28 @@ var _survey_at := -1.0
 ## Fish piles on the floe (their cells), cached per grid version.
 var _fish_cells := PackedVector2Array()
 var _fish_key := ""
+## Visual cues for sounds (Captions): the captions up now (with Sound captions on), the breaks and
+## locks to point at when they happen off the edge of the view ({cells, kind, t0}), and whether the
+## tension stem was up last frame.
+var _captions: Array[Dictionary] = []
+## Replays (Replay): while one is watched, the player feeding the board its inputs, what the HUD
+## says about it and how fast it plays (1, 2 or 4 times); on a Daily Floe, the day's best run whose
+## walls show faintly as a ghost (null for none).
+var replay: Replay.Player
+var replay_label := ""
+var replay_speed := 1.0
+var ghost: Replay
+var _edge_cues: Array[Dictionary] = []
+var _tension_was := false
+## Touch (Gestures): on once a finger touches the screen, off again when a real mouse moves. With it
+## on, the HUD shows thumb-sized Turn and Pause buttons, the actives become buttons, and the floe
+## takes taps, long presses, drags and pinches.
+var touch_mode := false
+var _gestures := Gestures.new()
+## Fingers that landed on an on-screen button rather than the floe (index -> button).
+var _button_fingers := {}
+## An aimed active (AIMED_ACTIVES) armed by its button, waiting for a tap on the floe: its slot, or -1.
+var touch_armed := -1
 ## The camera as plain math: how the 3D board maps to the canvas, and back for picking.
 var iso: IsoProjection
 ## The 3D board (iso_board.gd): draws the floor, cells, walls and creatures under this node.
@@ -223,6 +254,7 @@ func _ready() -> void:
 	_hud_play_layer = Node2D.new()
 	_hud_play_layer.draw.connect(_draw_hud_play_layer)
 	_hud_layer.add_child(_hud_play_layer)
+	Audio.played.connect(_on_sound)
 
 
 func _new_layer(drawer: Callable) -> Node2D:
@@ -245,6 +277,8 @@ func show_board(new_board: Board, new_run: Run) -> void:
 		_final_zoom = {}
 		_camera_moved()
 	_last_lock = Vector2(-1, -1)
+	if new_run:
+		_iso_board.warm_decor()  # a stage: its captures may need any decor from the first wall
 	board = new_board
 	run = new_run
 	_accumulator = 0.0
@@ -261,6 +295,8 @@ func show_board(new_board: Board, new_run: Run) -> void:
 	_rings.clear()
 	_particles.clear()
 	_floaters.clear()
+	_captions.clear()
+	_edge_cues.clear()
 	_locks_this_stage = 0
 	if _coop():
 		# The keyboard crew starts at the floe's middle, aiming, each stage.
@@ -276,6 +312,8 @@ func _reduced() -> bool:
 ## How fast the board runs, as a share of real time: the Game speed setting during a run (the
 ## title's demo always runs at full speed).
 func game_speed() -> float:
+	if replay:
+		return replay_speed
 	return Settings.value("game_speed") if run else 1.0
 
 
@@ -297,17 +335,22 @@ const UNDER_MENU_ALPHA := 0.01
 
 
 func _process(delta: float) -> void:
+	_frames_run += 1
+	if not _glyphs_warm and _frames_run == WARM_GLYPHS_AFTER + 1:
+		_top_layer.queue_redraw()
 	stepped_seconds = 0.0
 	var stepped: bool = board and running and run and TestHooks.stepped
-	if board:
+	if board and replay == null:
 		board.cursor = _pointer_cells() if input_enabled else Vector2(-1, -1)
 	if stepped:
 		# Test builds only: the page decides how far the board moves (TestHooks).
 		# Steps keep counting after the board ends, so the end-of-stage delay waits for them too.
 		for i in TestHooks.take_steps(STEPPED_MAX_PER_FRAME):
 			stepped_seconds += Board.STEP
-			if board.state != Board.State.PLAYING:
+			if board.state != Board.State.PLAYING or (replay and replay.done(board)):
 				continue
+			if replay:
+				replay.feed(board)
 			board.step()
 			for event in board.take_events():
 				_emit(event)
@@ -318,6 +361,11 @@ func _process(delta: float) -> void:
 		else:
 			_accumulator = minf(_accumulator + delta * game_speed(), Board.STEP * MAX_STEPS_PER_FRAME)
 			while _accumulator >= Board.STEP and _hit_stop <= 0.0:
+				if replay:
+					if replay.done(board):
+						_accumulator = 0.0
+						break
+					replay.feed(board)
 				board.step()
 				_accumulator -= Board.STEP
 				for event in board.take_events():
@@ -325,6 +373,10 @@ func _process(delta: float) -> void:
 				stepped_once.emit()
 	if board and running and run:
 		Audio.tension(board.tension())
+		var tension_now: bool = Audio.tension_on()
+		if tension_now and not _tension_was:
+			_caption(Captions.TENSION)
+		_tension_was = tension_now
 	# Under the stepped clock the effects wait for the steps too, so a capture shows the moment
 	# it was taken at, however long the test took to look.
 	var effect_delta := stepped_seconds if stepped else delta
@@ -342,6 +394,8 @@ func _process(delta: float) -> void:
 		_tip_since = _now
 	_place_tip(effect_delta)
 	_pan_with_keys(delta)
+	if _gestures.fingers() > 0:
+		_touch_actions(_gestures.update(_wall_clock()))
 	hover_cell = key_cell if _keys_aim() else _cell_at(_mouse())
 	_hud_layer.scale = Vector2.ONE * Settings.ui_scale()
 	queue_redraw()
@@ -474,6 +528,7 @@ func _on_event(event: Dictionary) -> void:
 				_flash = 1.0
 				_shake = SHAKE_BREAK
 				_hit_stop = HIT_STOP
+				_edge_cue((event["rect"] as Rect2).get_center(), "break")
 				Audio.play("break")
 				# The creature's indignant call a beat after the crack (and off the break's
 				# busy frames, where a second sound start cost the web build a frame).
@@ -486,6 +541,7 @@ func _on_event(event: Dictionary) -> void:
 		"half_shielded":
 			var at := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT).get_center()
 			_floor_ring((event["rect"] as Rect2).get_center(), 6.0, 40.0, 0.35, Palette.c("text"), 2.0, IsoProjection.BLOCK_HEIGHT)
+			_edge_cue((event["rect"] as Rect2).get_center(), "shield")
 			Audio.play("shield")
 			_float("Packed snow!", at, Palette.c("text"), 16)
 		"pen_locked":
@@ -493,6 +549,7 @@ func _on_event(event: Dictionary) -> void:
 			_pulses.append({"cell": event["cell"], "t0": _now})
 			var step: int = LOCK_STEPS[mini(_locks_this_stage, LOCK_STEPS.size() - 1)]
 			_locks_this_stage += 1
+			_edge_cue(_last_lock, "lock")
 			Audio.play("lock", pow(2.0, step / 12.0))
 			_huddle_voices(event["region"])
 			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, 70.0, 0.7, Palette.c("good"))
@@ -536,6 +593,7 @@ func _on_event(event: Dictionary) -> void:
 			var snap_at := _to_screen(event["position"])
 			_float("Tether snapped!" if not event["costs_life"] else "Tether snapped: -1 mitten", snap_at + Vector2(0, -24), Palette.c("bad"), 18)
 			if event["costs_life"]:
+				_edge_cue(event["position"], "break")
 				_flash = maxf(_flash, 0.7)
 				_shake = SHAKE_BREAK * 0.6
 				_lose_mitten(event["position"])
@@ -565,8 +623,10 @@ func _on_event(event: Dictionary) -> void:
 			Audio.play("wind")
 			_float("The wind turns", _field_rect().get_center() + Vector2(0, -60), Palette.c("text"), 18)
 		"leopard_warning":
+			_edge_cue(Vector2(event["cell"]) + Vector2(0.5, 0.5), "warning")
 			Audio.play("leopard_warn")
 		"leopard_surfaced":
+			_edge_cue(Vector2(event["cell"]) + Vector2(0.5, 0.5), "break")
 			Audio.play("leopard_surface")
 			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, board.leopard_reach * iso.scale * 1.2, 0.5, Palette.c("bad"), 3.0)
 			_shake = maxf(_shake, SHAKE_BREAK * 0.5)
@@ -625,7 +685,23 @@ func _on_event(event: Dictionary) -> void:
 			Audio.play("game_over")
 
 
+## Any finger anywhere (a menu's too) puts the HUD in touch mode, before the menus take the event.
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch and event.pressed and not touch_mode:
+		touch_mode = true
+		_hud_events = true
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		_touch_input(event)
+		return
+	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		return  # a finger's copy as a mouse, for the menus: the touch itself did the work
+	if event is InputEventMouseMotion and touch_mode and event.relative.length() > 3.0:
+		touch_mode = false  # a real mouse moved: back to the mouse's HUD
+		touch_armed = -1
+		_hud_events = true
 	if event is InputEventKey or event is InputEventMouseButton:
 		_hud_events = true  # a key or click may turn, aim or use an active: check the HUD
 	if event is InputEventMouse:
@@ -705,6 +781,153 @@ func _camera_input(event: InputEvent) -> bool:
 		_camera_moved()
 		return true
 	return false
+
+
+# --- Touch ------------------------------------------------------------------------------------
+
+## Seconds on the wall clock: gestures time a long press in real time, whatever the game's speed.
+func _wall_clock() -> float:
+	return Time.get_ticks_msec() / 1000.0
+
+
+## A finger on the screen: on a button it presses that button at once; on the floe it goes to the
+## gestures (tap digs, a long press digs a Snow Cross, one finger drags the view, two pinch it).
+func _touch_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			if not touch_mode:
+				touch_mode = true
+				_hud_events = true
+			var button := touch_button_at(event.position)
+			if button != "" and _gestures.fingers() == 0:
+				_button_fingers[event.index] = button
+				_press_touch_button(button)
+				get_viewport().set_input_as_handled()
+				return
+		elif _button_fingers.has(event.index):
+			_button_fingers.erase(event.index)
+			return
+		if event.canceled:
+			cancel_touches()
+			return
+	elif _button_fingers.has(event.index):
+		return
+	if not input_enabled or board == null or menu_open:
+		_gestures.cancel()
+		return
+	_gestures.long_press_on = board.crossbeam
+	var now := _wall_clock()
+	var actions: Array
+	if event is InputEventScreenTouch:
+		actions = _gestures.touch(event.index, event.position, event.pressed, now)
+	else:
+		actions = _gestures.drag(event.index, event.position, now)
+	_touch_actions(actions)
+	get_viewport().set_input_as_handled()
+
+
+## Does what the gestures made of the fingers. While one finger rests on the floe the wall's preview
+## follows it; otherwise the pointer is off the board.
+func _touch_actions(actions: Array) -> void:
+	for action in actions:
+		match action["type"]:
+			"tap", "long_press":
+				_hud_events = true
+				_pointer = action["at"]
+				if touch_armed >= 0:
+					var slot := touch_armed
+					touch_armed = -1
+					if not board.use_active(_cells_at(_mouse()), slot, vertical):
+						Audio.play("blocked")
+				else:
+					_try_wall(_cell_at(_mouse()), action["type"] == "long_press", _turn_crew())
+			"pan":
+				iso.pan(action["by"])
+				_camera_moved()
+			"zoom":
+				iso.zoom_at(get_global_transform_with_canvas().affine_inverse() * action["at"], action["factor"])
+				_camera_moved()
+	_pointer = _gestures.press_at() if _gestures.pressing() else Vector2(-1000, -1000)
+
+
+## Every finger let go at once: the system cancelled the touch, or the window lost focus.
+func cancel_touches() -> void:
+	_gestures.cancel()
+	_button_fingers.clear()
+	if touch_mode:
+		_pointer = Vector2(-1000, -1000)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		cancel_touches()
+
+
+## The on-screen buttons, in HUD units: Turn and Pause bottom left (Stop and Speed while a replay
+## plays), and each held active bottom right, where the HUD shows it. None without touch.
+func touch_rects() -> Dictionary:
+	var rects := {}
+	if not touch_mode or board == null or run == null:
+		return rects
+	var view := _hud_view()
+	var bottom := view.y - HUD_MARGIN
+	if replay_label != "":
+		rects["replay_stop"] = Rect2(HUD_MARGIN, bottom - TOUCH_SMALL, 120.0, TOUCH_SMALL)
+		rects["replay_speed"] = Rect2(HUD_MARGIN + 136.0, bottom - TOUCH_SMALL, 140.0, TOUCH_SMALL)
+		return rects
+	rects["turn"] = Rect2(HUD_MARGIN, bottom - TOUCH_BUTTON, TOUCH_BUTTON, TOUCH_BUTTON)
+	rects["pause"] = Rect2(HUD_MARGIN, bottom - TOUCH_BUTTON - 16.0 - TOUCH_SMALL, TOUCH_SMALL, TOUCH_SMALL)
+	for slot in 2:
+		if board.slot_id(slot) == "":
+			continue
+		rects["active%d" % slot] = Rect2(view.x - HUD_MARGIN - 300.0, bottom - 54.0, 300.0, 58.0)
+		bottom -= 58.0
+	return rects
+
+
+## The on-screen button under a canvas point, or "".
+func touch_button_at(point: Vector2) -> String:
+	if menu_open or not (input_enabled or replay_label != ""):
+		return ""
+	if tip != "" and input_enabled and _tip_box(_tip_top).has_point(get_global_transform_with_canvas().affine_inverse() * point):
+		return "tip"
+	var at := point / Settings.ui_scale()
+	var rects := touch_rects()
+	for button in rects:
+		if (rects[button] as Rect2).grow(6.0).has_point(at):
+			return button
+	return ""
+
+
+func _press_touch_button(button: String) -> void:
+	_hud_events = true
+	match button:
+		"turn":
+			_turn()
+		"pause", "replay_stop", "replay_speed", "tip":
+			touch_button.emit(button)
+		"active0", "active1":
+			var slot := 0 if button == "active0" else 1
+			var id := board.slot_id(slot)
+			if not board.active_ready(slot):
+				Audio.play("blocked")
+			elif id in AIMED_ACTIVES and not (id == "swap" and board.swap_armed()):
+				# Armed: the next tap on the floe says where. Its button again disarms it.
+				touch_armed = -1 if touch_armed == slot else slot
+				Audio.play("ui_select" if touch_armed == slot else "ui_back")
+			elif not board.use_active(Vector2(board.grid.width, board.grid.height) * 0.5, slot, vertical):
+				Audio.play("blocked")
+
+
+## A ring closing round the finger while a long press for a Snow Cross builds up.
+func _draw_press_ring() -> void:
+	var progress := _gestures.press_progress(_wall_clock())
+	if progress <= 0.15:
+		return
+	var at := _mouse()
+	var sweep := (progress - 0.15) / 0.85
+	draw_arc(at, 34.0, -PI * 0.5, -PI * 0.5 + TAU * sweep, 40, Color(Palette.c("ink"), 0.6), 7.0, true)
+	draw_arc(at, 34.0, -PI * 0.5, -PI * 0.5 + TAU * sweep, 40, Palette.c("text"), 4.0, true)
 
 
 ## Whether the keyboard cursor is on and aiming now.
@@ -947,6 +1170,8 @@ func _update_particles(delta: float) -> void:
 	_floaters = _floaters.filter(func(f: Dictionary) -> bool: return _now - f["t0"] < 1.2)
 	_crew_poses = _crew_poses.filter(func(c: Dictionary) -> bool: return _now - c["t0"] < CREW_POSE_TIME)
 	_mittens = _mittens.filter(func(m: Dictionary) -> bool: return _now - m["t0"] < MITTEN_FLIGHT + MITTEN_REST)
+	_captions = Captions.expire(_captions, _now)
+	_edge_cues = _edge_cues.filter(func(c: Dictionary) -> bool: return _now - c["t0"] < Captions.EDGE_LIFE)
 	_snaps = _snaps.filter(func(s: Dictionary) -> bool: return _now - s["t0"] < SNAP_TIME)
 	_pulses = _pulses.filter(func(p: Dictionary) -> bool: return _now - p["t0"] < LOCK_PULSE)
 
@@ -1043,10 +1268,12 @@ func _draw() -> void:
 		return
 	_draw_holes()
 	_draw_fault()
+	_draw_ghost()
 	_draw_leopard()
 	if input_enabled:
 		_draw_preview()
 		_draw_survey()
+		_draw_press_ring()
 	_draw_halves()
 	_draw_storm()
 	_draw_crumbling()
@@ -1065,7 +1292,8 @@ func _draw() -> void:
 ## What the layers show, as keys: a layer draws again only when its key changes (the top layer
 ## each frame while it shows anything, and once more to clear).
 func _redraw_layers() -> void:
-	var busy := board != null and (_flash > 0.0 or not menu_open and (tip != "" or not _floaters.is_empty() or not _mittens.is_empty()))
+	var busy := board != null and (_flash > 0.0 or not menu_open and (tip != "" or not _floaters.is_empty() or not _mittens.is_empty()
+		or not _captions.is_empty() or not _edge_cues.is_empty()))
 	if busy or _top_busy:
 		_top_layer.queue_redraw()
 	_top_busy = busy
@@ -1113,17 +1341,51 @@ func _draw_top_layer() -> void:
 	if board == null:
 		return
 	var ci := _top_layer
-	if not _glyphs_warm:
+	if not _glyphs_warm and _frames_run > WARM_GLYPHS_AFTER:
 		_warm_glyphs(ci)
 	if not menu_open:
 		_draw_mittens(ci)
 		_draw_floaters(ci)
 		_draw_tip(ci)
+		_draw_edge_cues(ci)
+		_draw_captions(ci)
 	if _flash > 0.0:
 		var view := get_viewport_rect().size
 		var red := Palette.c("bad")
 		ci.draw_rect(Rect2(-position, view), Color(red, FLASH_MAX * _flash))
 		ci.draw_rect(_field_rect().grow(3.0), Color(red, _flash), false, 4.0)
+
+
+## The ghost (a Daily Floe's best run today): each half it had set by this step on this floe, as a
+## faint footprint on the ice with a dashed edge (each cell of a diagonal one).
+func _draw_ghost() -> void:
+	if ghost == null or run == null:
+		return
+	var walls := ghost.ghost_walls(run.stage, run.route, board.steps)
+	if walls.is_empty():
+		return
+	var shade := Color(Palette.c("ghost"), 0.16)
+	var edge := Color(Palette.c("ghost"), 0.6)
+	for cells in walls:
+		var rect := _cells_bounds(cells)
+		if rect.size.x * rect.size.y > cells.size() + 0.5:
+			for c in cells:
+				_draw_cells_rect(Rect2(c, Vector2.ONE).grow(-0.1), shade)
+			continue
+		_draw_cells_rect(rect.grow(-0.08), shade)
+		var corners := iso.rect_polygon(rect.grow(-0.08), 0.0)
+		for i in 4:
+			_draw_dashed_screen(corners[i], corners[(i + 1) % 4], edge, 1.5)
+
+
+## A dashed line between two canvas points.
+func _draw_dashed_screen(a: Vector2, b: Vector2, color: Color, width: float) -> void:
+	var dashes := maxi(1, int(a.distance_to(b) / 6.0))
+	var pairs := PackedVector2Array()
+	for i in range(0, dashes, 2):
+		pairs.append(a.lerp(b, float(i) / dashes))
+		pairs.append(a.lerp(b, minf(1.0, float(i + 1) / dashes)))
+	draw_multiline(pairs, color, width)
 
 
 ## A snow lip round each open breathing hole, and a slow swell in it (still under reduced motion).
@@ -1664,9 +1926,12 @@ func _draw_fog() -> void:
 ## Marks on the ice under the creatures. The 3D board draws each creature (its shape is its
 ## mark, so kinds never read by colour alone); a puffin also kicks up snow behind it, a walrus
 ## sits in a dashed halo, and a frozen creature in a ring of frost.
+## High-contrast creatures (Settings) draws the marks solid and bolder, in ink where the ice is pale.
 func _draw_balls() -> void:
 	var frozen := board.is_frozen()
-	var mark := Palette.c("ball_mark")
+	var contrast: bool = Settings.value("high_contrast")
+	var mark := Palette.c("ink") if contrast else Palette.c("ball_mark")
+	var width := 3.5 if contrast else 2.0
 	for ball in board.balls:
 		var r := ball.radius * iso.scale
 		var floor_at := _to_screen(ball.position)
@@ -1676,15 +1941,16 @@ func _draw_balls() -> void:
 				# kicked up while it's in the air, which shows the hop from above too.
 				var heading := (_to_screen(ball.position + ball.velocity.normalized()) - floor_at).normalized()
 				for i in 3:
-					_draw_dot(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12), Color(mark, 0.8 - i * 0.22))
+					var alpha := 1.0 - i * 0.15 if contrast else 0.8 - i * 0.22
+					_draw_dot(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12) * (1.3 if contrast else 1.0), Color(mark, alpha))
 			Ball.Kind.BIG:
-				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
+				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true, width)
 			Ball.Kind.BULL:
 				# A double ring: he counts as 3 and won't share.
-				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true)
-				_draw_floor_ring(ball.position, ball.radius + 0.75, Color(mark, 0.95), false)
+				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true, width)
+				_draw_floor_ring(ball.position, ball.radius + 0.75, Color(mark, 0.95), false, width)
 		if frozen:
-			_draw_floor_ring(ball.position, ball.radius + 0.15, Color(Palette.c("frozen"), 0.9), false)
+			_draw_floor_ring(ball.position, ball.radius + 0.15, Color(Palette.c("frozen"), 0.9), false, width)
 
 
 ## A unit circle in 32 steps, closed.
@@ -1700,20 +1966,20 @@ static func _unit_ring(steps: int) -> PackedVector2Array:
 
 
 ## A circle lying on the ice (an ellipse as drawn), dashed or solid.
-func _draw_floor_ring(centre: Vector2, radius: float, color: Color, dashed: bool) -> void:
+func _draw_floor_ring(centre: Vector2, radius: float, color: Color, dashed: bool, width := 2.0) -> void:
 	var on_floor := iso.floor_transform()
 	var points := PackedVector2Array()
 	points.resize(UNIT_RING.size())
 	for i in UNIT_RING.size():
 		points[i] = on_floor * (centre + UNIT_RING[i] * radius)
 	if not dashed:
-		_draw_strip(points, color, 2.0)
+		_draw_strip(points, color, width)
 		return
 	var dashes := PackedVector2Array()
 	for i in range(0, 32, 2):
 		dashes.append(points[i])
 		dashes.append(points[i + 1])
-	draw_multiline(dashes, color, 2.0)
+	draw_multiline(dashes, color, width)
 
 
 func _draw_rings_and_particles() -> void:
@@ -1944,7 +2210,7 @@ func _hud_key() -> String:
 		Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
 		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage(),
 		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor"),
-		_boss_line()[0], run.mutators()] + " %s %s %d %s %s" % [str(run.versus.scores) + str(run.versus.turn) + str(run.versus.walls_left()) if run.versus else "",
+		_boss_line()[0], run.mutators()] + " %s %s %s %s %s %s %s %d %s %s" % [touch_mode, touch_armed, replay_label, replay_speed, ghost != null, str(run.versus.scores) + str(run.versus.turn) + str(run.versus.walls_left()) if run.versus else "",
 		key_vertical, board.walls_started, key_diagonal, run.puzzle]
 
 
@@ -1965,7 +2231,7 @@ func _controls_key() -> String:
 	# play started made that frame the slowest of the stage on the web build.
 	if board == null or run == null:
 		return ""
-	return "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s" % [Settings.value("show_controls"), Settings.value("keyboard_cursor"),
+	return "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s" % [touch_mode, replay_label, replay_speed, Settings.value("show_controls"), Settings.value("keyboard_cursor"),
 		_coop(), board.crossbeam, board.diagonal_walls, _shows_direction(), vertical, diagonal, key_vertical,
 		key_diagonal, Palette.colorblind, _hud_view(), iso.axis(false).snapped(Vector2(0.01, 0.01)),
 		iso.axis(true).snapped(Vector2(0.01, 0.01)), run.versus != null]
@@ -2085,6 +2351,14 @@ func _draw_hud_play(ci: CanvasItem) -> void:
 		names.append(StageTable.MUTATORS[id]["name"])
 	if not names.is_empty():
 		UiStyle.draw_caps(ci, Vector2(right - 420.0, 120), "  ·  ".join(names), Palette.c("epic"), 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+	# A replay says so, in words, under the huddle count; so does a ghost.
+	var under := ""
+	if replay_label != "":
+		under = "%s  ·  ×%d" % [replay_label, int(replay_speed)]
+	elif ghost:
+		under = "Ghost  ·  today's best run"
+	if under != "":
+		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, 66 if not board.wind_on else 88), under, Palette.c("ghost"), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
 	_draw_active(ci)
 
 
@@ -2134,11 +2408,24 @@ func _boss_line() -> Array:
 	return ["", Color.WHITE]
 
 
+## Lines of keys and words, built up from `bottom` (no direction mark).
+func _draw_key_lines(ci: CanvasItem, lines: Array, bottom: float) -> void:
+	var y := bottom - lines.size() * 28.0
+	for line in lines:
+		var at := Vector2(HUD_MARGIN, y)
+		var keys_width := UiStyle.draw_keys(ci, at, line[0])
+		UiStyle.draw_text(ci, at + Vector2(keys_width + 8.0, 16.0), line[1], _font, 14, Palette.c("text_dim"))
+		y += 28.0
+
+
 ## Bottom left: each control as its keys and a word, built up from the bottom. With the
 ## controls hidden (Settings, or H), only the mark showing which way the next wall grows stays.
 func _draw_controls(ci: CanvasItem) -> void:
 	var view := _hud_view()
 	var bottom := view.y - HUD_MARGIN
+	if touch_mode:
+		_draw_touch_buttons(ci)
+		return
 	if not Settings.value("show_controls"):
 		if _shows_direction():
 			var centre := Vector2(HUD_MARGIN + 14.0, bottom - 10.0)
@@ -2146,6 +2433,9 @@ func _draw_controls(ci: CanvasItem) -> void:
 			_draw_direction_icon(centre, Palette.c("text"), ci)
 		return
 	var keys: bool = Settings.value("keyboard_cursor")
+	if replay_label != "":
+		_draw_key_lines(ci, [[["Esc"], "stop the replay"], [["F"], "speed ×%d" % int(replay_speed)], [["H"], "hide"]], bottom)
+		return
 	var lines := [[["Click"], "build"], [["Space"], "turn"]]
 	if keys:
 		lines = [[["Arrows"], "aim"], [["Enter"], "build"], [["Space"], "turn"]]
@@ -2182,6 +2472,39 @@ func _draw_controls(ci: CanvasItem) -> void:
 		y += 28.0
 
 
+## Touch: the on-screen buttons bottom left (touch_rects), each a slab with its word, the Turn
+## button showing which way the next wall grows.
+func _draw_touch_buttons(ci: CanvasItem) -> void:
+	var rects := touch_rects()
+	var c_text := Palette.c("text")
+	var face := Color(Palette.c("ink"), 0.6)
+	var side := Color(Palette.c("text_dim"), 0.6)
+	for button in rects:
+		if button.begins_with("active"):
+			continue  # drawn with the actives (_draw_active)
+		var rect: Rect2 = rects[button]
+		UiStyle.draw_slab(ci, rect, face, side)
+		match button:
+			"turn":
+				_direction_mark = Rect2(rect.get_center() + Vector2(-14, -22), Vector2(28, 28))
+				var mark := rect.get_center() + Vector2(0, -8)
+				ci.draw_set_transform(mark, 0.0, Vector2(1.6, 1.6))
+				_draw_direction_icon(Vector2.ZERO, c_text, ci)
+				ci.draw_set_transform(Vector2.ZERO)
+				UiStyle.draw_caps(ci, Vector2(rect.position.x, rect.end.y - 12.0), "Turn", c_text, rect.size.x, HORIZONTAL_ALIGNMENT_CENTER, 12)
+			"pause":
+				var centre := rect.get_center()
+				for dx in [-6.0, 6.0]:
+					ci.draw_rect(Rect2(centre + Vector2(dx - 3.0, -10.0), Vector2(6, 20)), c_text)
+			"replay_stop":
+				UiStyle.draw_text(ci, Vector2(rect.position.x, rect.get_center().y + 6.0), "Stop", UiStyle.heading(), 18, c_text, rect.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+			"replay_speed":
+				UiStyle.draw_text(ci, Vector2(rect.position.x, rect.get_center().y + 6.0), "Speed ×%d" % int(replay_speed), UiStyle.heading(), 18, c_text, rect.size.x, HORIZONTAL_ALIGNMENT_CENTER)
+	if board and board.crossbeam and replay_label == "" and rects.has("turn"):
+		var turn: Rect2 = rects["turn"]
+		UiStyle.draw_caps(ci, Vector2(turn.end.x + 14.0, turn.end.y - 12.0), "Hold the floe: Snow Cross", Palette.c("text_dim"), -1.0, HORIZONTAL_ALIGNMENT_LEFT, 11)
+
+
 ## Bottom right: each held active (two with Second Pocket), its charge as pips and its key (Q,
 ## then E above it), all green when ready.
 func _draw_active(ci: CanvasItem) -> void:
@@ -2196,6 +2519,16 @@ func _draw_active(ci: CanvasItem) -> void:
 		var accent := Palette.c("good") if ready else Palette.c("xp")
 		var key := "Q" if slot == 0 else "E"
 		var key_width := UiStyle.key_width(key, 14)
+		if touch_mode:
+			# A button: tapped, it fires (or arms, for one aimed at the floe: then it's ringed).
+			var button := Rect2(right - 300.0, bottom - 54.0, 300.0, 58.0)
+			UiStyle.draw_slab(ci, button, Color(Palette.c("ink"), 0.55), Color(Palette.c("text_dim"), 0.6))
+			key = "Tap"
+			if touch_armed == slot:
+				ci.draw_style_box(UiStyle.slab(Palette.c("good"), Color.TRANSPARENT, 0, 3, 3.0), button)
+				key = "Now tap the floe"
+			key_width = UiStyle.key_width(key, 14)
+			right -= 10.0
 		UiStyle.draw_key(ci, Vector2(right - key_width, bottom - 26.0), key, 1.0, Palette.c("good") if ready else Color.TRANSPARENT, 14)
 		var segments := maxi(1, board.slot_cost(slot))
 		var pip := Vector2(14, 9)
@@ -2205,6 +2538,7 @@ func _draw_active(ci: CanvasItem) -> void:
 		if id == "swap" and board.swap_armed():
 			active_name += "  ·  press again"
 		UiStyle.draw_caps(ci, Vector2(right - 300.0, bottom - 36.0), active_name, Palette.c("good") if ready else Palette.c("text_dim"), 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
+		right = view.x - HUD_MARGIN
 		bottom -= 58.0
 
 
@@ -2268,6 +2602,10 @@ func _draw_mittens(ci: CanvasItem) -> void:
 ## a font draws a letter at a size for the first time slowly (it renders it then), and the first
 ## "Crack!" made its frame the stage's slowest on the web build.
 static var _glyphs_warm := false
+## Not on the title's first frames, though: they wait for nothing they don't show (warming them
+## there held the title up on a slow laptop). Frames this node has run, to tell.
+const WARM_GLYPHS_AFTER := 3
+var _frames_run := 0
 const WARM_FLOATERS: Array[String] = ["-1 mitten", "Crack!", "Thin ice!", "Packed snow!", "Shoved back!", "Close!"]
 const FLOATER_SIZES: Array[int] = [17, 18, 19, 20, 22, 24, 26, 30]
 
@@ -2310,6 +2648,95 @@ func _warm_glyphs(ci: CanvasItem) -> void:
 	ci.draw_rect(_field_rect().grow(3.0), Color(Palette.c("bad"), 0.004), false, 4.0)
 
 
+# --- Visual cues for sounds ----------------------------------------------------------------------
+
+
+## A sound just started (Audio.played): its caption, with Sound captions on, during a run's play.
+func _on_sound(sound_name: String) -> void:
+	_caption(Captions.text(sound_name))
+
+
+func _caption(text: String) -> void:
+	if text == "" or board == null or run == null or menu_open or not Settings.value("sound_captions"):
+		return
+	Captions.add(_captions, text, _now)
+
+
+## Something heard that happened at `cells`: a marker at the window's edge points at it while it's
+## off the view (Captions.edge_marker). `kind`: "break", "lock", "shield" or "warning".
+func _edge_cue(cells: Vector2, kind: String) -> void:
+	if run == null:
+		return
+	_edge_cues.append({"cells": cells, "kind": kind, "t0": _now})
+
+
+## Each edge cue whose place is off the view: a dark disc at the window's edge with the cue's mark
+## (a padlock for a lock, "!" for a break or a warning, a ring for packed snow) and an arrowhead
+## pointing the way. Shape as well as colour; it fades, and never moves under reduced motion.
+func _draw_edge_cues(ci: CanvasItem) -> void:
+	var window := _iso_window()
+	for cue in _edge_cues:
+		var placed := Captions.edge_marker(_to_screen(cue["cells"]), window)
+		if placed.is_empty():
+			continue
+		var at: Vector2 = placed[0]
+		var way: Vector2 = placed[1]
+		var k: float = (_now - cue["t0"]) / Captions.EDGE_LIFE
+		var alpha := clampf((1.0 - k) * 3.0, 0.0, 1.0)
+		var color: Color = {"lock": Palette.c("good"), "shield": Palette.c("text")}.get(cue["kind"], Palette.c("bad"))
+		var radius := 17.0 * Settings.ui_scale()
+		var tip := at + way * (radius + 11.0)
+		var side := way.orthogonal() * 8.0
+		ci.draw_colored_polygon(PackedVector2Array([tip, at + way * radius + side, at + way * radius - side]), Color(color, alpha))
+		ci.draw_texture_rect(DISC, Rect2(at - Vector2.ONE * (radius + 2.0), Vector2.ONE * (radius + 2.0) * 2.0), false, Color(color, alpha))
+		ci.draw_texture_rect(DISC, Rect2(at - Vector2.ONE * radius, Vector2.ONE * radius * 2.0), false, Color(Palette.c("ink"), 0.9 * alpha))
+		match cue["kind"]:
+			"lock":
+				var icon := Sprites.icon("lock", 20.0, Palette.c("good"))
+				ci.draw_texture(icon, at - icon.get_size() * 0.5, Color(1, 1, 1, alpha))
+			"shield":
+				var ring := PackedVector2Array()
+				for i in 17:
+					ring.append(at + Vector2.from_angle(i * TAU / 16.0) * radius * 0.5)
+				ci.draw_polyline(ring, Color(color, alpha), 3.0)
+			_:
+				var size := int(22 * Settings.ui_scale())
+				ci.draw_string(UiStyle.heading(), at + Vector2(-radius, size * 0.36), "!", HORIZONTAL_ALIGNMENT_CENTER, radius * 2.0, size, Color(color, alpha))
+
+
+## Sound captions: a line each at the bottom of the screen, newest lowest, on a slab of dark ice.
+func _draw_captions(ci: CanvasItem) -> void:
+	if _captions.is_empty():
+		return
+	var scale_by := Settings.ui_scale()
+	var size := int(15 * scale_by)
+	var font := UiStyle.heading()
+	var view := get_viewport_rect().size
+	var y := view.y - 14.0 * scale_by
+	for i in range(_captions.size() - 1, -1, -1):
+		var entry := _captions[i]
+		var text := Captions.line(entry)
+		var alpha := clampf((Captions.LIFE - (_now - float(entry["t0"]))) * 3.0, 0.0, 1.0)
+		var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + 28.0 * scale_by
+		var box := Rect2(view.x * 0.5 - width * 0.5 - position.x, y - position.y - size - 8.0 * scale_by, width, size + 14.0 * scale_by)
+		UiStyle.draw_slab(ci, box, Color(Palette.c("ink"), 0.85 * alpha), Color(Palette.c("text_dim"), 0.5 * alpha), 2)
+		ci.draw_string(font, Vector2(box.position.x, box.end.y - 9.0 * scale_by), text, HORIZONTAL_ALIGNMENT_CENTER, width, size, Color(Palette.c("text"), alpha))
+		y -= size + 20.0 * scale_by
+
+
+## Sound captions and edge cues up now, for the test state.
+func cues_state() -> Dictionary:
+	var edges: Array = []
+	for cue in _edge_cues:
+		var placed := Captions.edge_marker(_to_screen(cue["cells"]), _iso_window())
+		if not placed.is_empty():
+			edges.append({"kind": cue["kind"], "at": [roundi(placed[0].x), roundi(placed[0].y)]})
+	var lines: Array = []
+	for entry in _captions:
+		lines.append(Captions.line(entry))
+	return {"captions": lines, "edges": edges}
+
+
 ## The tutorial tip: a slab of dark ice at the bottom of the field, with Tab (which hides tips)
 ## at its end. It never takes clicks.
 const TIP_WIDTH := 640.0
@@ -2326,7 +2753,8 @@ func _tip_box(top: bool) -> Rect2:
 	var field := _field_rect()
 	var size := _font.get_multiline_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE)
 	var height := maxf(size.y, UiStyle.KEY_HEIGHT) + 30.0
-	var y := field.position.y + 12.0 if top else field.end.y - height - 12.0
+	# At the top, clear of the HUD's readings (a zoomed-in floe runs under them), at any Text size.
+	var y := maxf(field.position.y, FIT_AREA.position.y * Settings.ui_scale()) + 12.0 if top else field.end.y - height - 12.0
 	return Rect2(field.get_center().x - TIP_WIDTH * 0.5, y, TIP_WIDTH, height)
 
 
@@ -2376,7 +2804,7 @@ func _draw_tip(ci: CanvasItem) -> void:
 	var top := box.position.y + (box.size.y - 4.0 - text_size.y) * 0.5 + _font.get_ascent(TIP_SIZE)
 	ci.draw_multiline_string(_font, Vector2(box.position.x + 28.0, top), tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE, -1, Color(Palette.c("text"), alpha))
 	var key_at := Vector2(box.end.x - 22.0 - UiStyle.key_width("Tab"), box.position.y + (box.size.y - 4.0 - UiStyle.KEY_HEIGHT) * 0.5)
-	UiStyle.draw_key(ci, key_at, "Tab", alpha * 0.8)
+	UiStyle.draw_key(ci, key_at, "Hide" if touch_mode else "Tab", alpha * 0.8)
 
 
 ## Effects now on screen, for the test state (reduced-motion checks).
@@ -2385,8 +2813,20 @@ func effects_state() -> Dictionary:
 		"flash": snappedf(_flash, 0.01), "particles": _particles.size() + _iso_board.shard_count(), "rings": _rings.size(),
 		"mittens": _mittens_state(),
 		"sweeping": _sweep.size(), "tip_box": _tip_rect_state(), "preview": _preview_mode,
-		"danger": _danger_count, "meters": _meter_state(),
+		"danger": _danger_count, "meters": _meter_state(), "cues": cues_state(), "touch": touch_state(),
 		"direction_mark": _scaled_mark(), "key_cell": [key_cell.x, key_cell.y] if _keys_aim() else []}
+
+
+## Touch, for tests: whether it's on, the armed active's slot, what the fingers are doing, and
+## each on-screen button as [x, y, width, height] on the canvas.
+func touch_state() -> Dictionary:
+	var buttons := {}
+	var rects := touch_rects()
+	var scale_by := Settings.ui_scale()
+	for button in rects:
+		var rect: Rect2 = rects[button]
+		buttons[button] = [roundi(rect.position.x * scale_by), roundi(rect.position.y * scale_by), roundi(rect.size.x * scale_by), roundi(rect.size.y * scale_by)]
+	return {"mode": touch_mode, "armed": touch_armed, "gesture": _gestures.mode, "buttons": buttons}
 
 
 ## Each lost mitten in flight or at rest: [x, y, alpha] on the canvas.

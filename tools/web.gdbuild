@@ -1,0 +1,28 @@
+{
+	"type": "build_profile",
+	"disabled_classes": [
+		"AnimatedSprite2D", "AnimatedSprite3D", "AnimationMixer", "AnimationNode",
+		"AudioEffectAmplify", "AudioEffectCapture", "AudioEffectChorus", "AudioEffectDelay",
+		"AudioEffectDistortion", "AudioEffectEQ", "AudioEffectFilter", "AudioEffectLimiter",
+		"AudioEffectPanner", "AudioEffectPhaser", "AudioEffectPitchShift", "AudioEffectRecord",
+		"AudioEffectReverb", "AudioEffectSpectrumAnalyzer", "AudioEffectStereoEnhance",
+		"AudioListener2D", "AudioListener3D", "AudioStreamPlayer3D",
+		"Bone2D", "BoneAttachment3D", "Camera2D", "CanvasModulate", "CodeEdit",
+		"ColorPicker", "ColorPickerButton", "Decal", "FileDialog", "FogVolume",
+		"GPUParticles2D", "GPUParticles3D", "GPUParticlesAttractor3D", "GPUParticlesCollision3D",
+		"GraphEdit", "GraphElement", "Light2D", "LightOccluder2D", "LightmapGI", "MenuBar",
+		"OccluderInstance3D", "Parallax2D", "ParallaxBackground", "ParallaxLayer",
+		"Path2D", "Path3D", "PathFollow2D", "PathFollow3D", "Polygon2D", "ReflectionProbe",
+		"RemoteTransform2D", "RemoteTransform3D", "RichTextLabel", "Skeleton2D", "Skeleton3D",
+		"SkeletonModifier3D", "SpinBox", "SplitContainer", "TabBar", "TabContainer",
+		"TileMap", "TileMapLayer", "TileSet", "Tree", "VideoStreamPlayer",
+		"VisibleOnScreenNotifier2D", "VisibleOnScreenNotifier3D", "VoxelGI"
+	],
+	"disabled_build_options": {
+		"disable_physics_2d": true,
+		"disable_physics_3d": true,
+		"disable_navigation_2d": true,
+		"disable_navigation_3d": true,
+		"disable_xr": true
+	}
+}

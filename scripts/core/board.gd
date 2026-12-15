@@ -243,6 +243,16 @@ var cursor := Vector2(-1, -1)
 
 ## Seconds of play so far, and walls started (for run stats and the balance bot).
 var time := 0.0
+## Calls to step() so far, never put back by Rewind: what a replay keys its inputs to.
+var steps := 0
+## Replays (Replay): while recording, every input that changed the stage is logged with the step it
+## came before: ["wall", step, x, y, vertical, cross, diagonal, crew] for a wall started,
+## ["active", step, at.x, at.y, slot, vertical] for an active fired, and ["cursor", step, x, y] when
+## the pointer moved while a shy penguin (the only creature that heeds it) is free on the floe.
+## Feeding the same inputs to the same stage at the same steps plays it again exactly.
+var recording := false
+var inputs: Array = []
+var _logged_cursor := Vector2(-1, -1)
 var walls_started := 0
 
 var _next_wall_id := 0
@@ -539,6 +549,7 @@ func use_active(at: Vector2, slot := 0, vertical := false) -> bool:
 				_swap_pair = pair
 				_swap_until = time + SWAP_WINDOW
 				_events.append({"type": "swap_armed", "a": pair[0].position, "b": pair[1].position})
+				_log_active(at, slot, vertical)
 				return true
 			if not _do_swap():
 				return false
@@ -548,7 +559,13 @@ func use_active(at: Vector2, slot := 0, vertical := false) -> bool:
 			_rewind(slot)
 	_set_charge(slot, 0)
 	_events.append({"type": "active_used", "id": id, "at": at, "slot": slot})
+	_log_active(at, slot, vertical)
 	return true
+
+
+func _log_active(at: Vector2, slot: int, vertical: bool) -> void:
+	if recording:
+		inputs.append(["active", steps, at.x, at.y, slot, vertical])
 
 
 ## The `count` free creatures nearest `at` (not huddled, not eggs, not already netted).
@@ -829,6 +846,8 @@ func start_wall(cell: Vector2i, vertical: bool, cross := false, diagonal := 0, c
 	_wall_stats[id] = _new_stats(directions.size(), cross)
 	_wall_crew[id] = crew
 	_events.append({"type": "wall_started", "wall_id": id, "cell": cell, "vertical": vertical, "cross": cross, "diagonal": diagonal, "crew": crew})
+	if recording:
+		inputs.append(["wall", steps, cell.x, cell.y, vertical, cross, diagonal, crew])
 	return true
 
 
@@ -958,6 +977,10 @@ static func _hold_tether(a: Ball, b: Ball) -> void:
 
 ## Advances the stage by dt seconds (normally STEP).
 func step(dt := STEP) -> void:
+	if recording and cursor != _logged_cursor and _heeds_cursor():
+		_logged_cursor = cursor
+		inputs.append(["cursor", steps, cursor.x, cursor.y])
+	steps += 1
 	if state == State.GAME_OVER:
 		return
 	if state == State.PLAYING:
@@ -1013,6 +1036,14 @@ func step(dt := STEP) -> void:
 	halves = halves.filter(func(h: WallHalf) -> bool: return h.is_growing())
 	_watch_near_misses()
 	_finish_walls()
+
+
+## Whether the pointer can steer anything now: a free shy penguin (see interact).
+func _heeds_cursor() -> bool:
+	for ball in balls:
+		if ball.kind == Ball.Kind.SHY and not ball.locked:
+			return true
+	return false
 
 
 func _check_game_over() -> bool:

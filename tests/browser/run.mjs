@@ -1,5 +1,5 @@
 // Runs the scripted persona playtests and writes a report.
-//   node run.mjs                    every persona (P1-P9)
+//   node run.mjs                    every scripted persona (P1-P9, P11)
 //   node run.mjs --only=P2,P4       some of them
 //   node run.mjs --plant=no_meter   with a known defect switched on (TestHooks.PLANTS)
 //   node run.mjs --prove            proves each check can fail: every plant with the persona
