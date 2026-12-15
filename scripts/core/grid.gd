@@ -643,17 +643,20 @@ func is_off(cell: Vector2i) -> bool:
 ## The floe's outer ring (the Storm takes it): every cell of the floe, open or snow, beside a cell
 ## off it. Never an igloo or a drifting berg.
 func outer_ring() -> PackedVector2Array:
+	# By index, not through is_off for each neighbour: that took the web build 13 ms as the
+	# Storm's warning started.
 	var result := PackedVector2Array()
-	for y in height:
-		for x in width:
-			var cell := Vector2i(x, y)
-			var index := y * width + x
-			if _off[index] == 1 or _igloo[index] == 1 or _berg[index] == 1:
+	var off := _off
+	var w := width
+	var h := height
+	for y in h:
+		for x in w:
+			var index := y * w + x
+			if off[index] == 1 or _igloo[index] == 1 or _berg[index] == 1:
 				continue
-			for n in _NEIGHBOURS:
-				if is_off(cell + n):
-					result.append(Vector2(cell))
-					break
+			if x == 0 or y == 0 or x == w - 1 or y == h - 1 \
+					or off[index + 1] == 1 or off[index - 1] == 1 or off[index + w] == 1 or off[index - w] == 1:
+				result.append(Vector2(x, y))
 	return result
 
 

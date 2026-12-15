@@ -529,16 +529,38 @@ static func _distance_1d(f: PackedFloat64Array) -> PackedFloat64Array:
 
 # --- Pack ice ---------------------------------------------------------------------------------
 
+## The visible meshes under `root` as one mesh, in root's space (all made by Creature.Builder,
+## so they share one vertex format).
+static func _baked(root: Node3D) -> ArrayMesh:
+	var tool := SurfaceTool.new()
+	var stack: Array = [[root, Transform3D.IDENTITY]]
+	while not stack.is_empty():
+		var top: Array = stack.pop_back()
+		for child in (top[0] as Node).get_children():
+			var part := child as Node3D
+			if part == null or not part.visible:
+				continue
+			var at: Transform3D = top[1] * part.transform
+			var instance := part as MeshInstance3D
+			if instance and instance.mesh:
+				for surface in instance.mesh.get_surface_count():
+					tool.append_from(instance.mesh, surface, at)
+			stack.append([part, at])
+	return tool.commit()
+
+
 func _add_floe(floe: Dictionary) -> void:
 	var node := Node3D.new()
 	add_child(node)
 	var radius: float = floe["radius"]
 	var outline := _outline(int(floe["shape"]), radius)
+	# What doesn't move on the floe (the ice, the seals' bodies, the penguins, who stand still)
+	# is gathered here and baked into one mesh: a penguin alone is five meshes, and drawn apart the
+	# riders were most of the scene's draws.
+	var still := Node3D.new()
 	var ice := MeshInstance3D.new()
 	ice.mesh = _ice_mesh(outline, 0.14 + radius * 0.04)
-	ice.material_override = _lit_material()
-	ice.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	node.add_child(ice)
+	still.add_child(ice)
 	var skirt := MeshInstance3D.new()
 	skirt.mesh = _skirt_mesh(outline, float(floe["phase"]) / TAU)
 	skirt.material_override = _skirt_material
@@ -557,7 +579,11 @@ func _add_floe(floe: Dictionary) -> void:
 				seal.rotation.y = rng.randf_range(-0.6, 0.6) + (PI if i == 1 else 0.0)
 				seal.scale = Vector3.ONE * SEAL_SIZE
 				node.add_child(seal)
-				seals.append([seal.get_child(1), rng.randf() * TAU])
+				var body: Node3D = seal.get_child(0)
+				seal.remove_child(body)
+				body.transform = seal.transform * body.transform
+				still.add_child(body)
+				seals.append([seal.get_child(0), rng.randf() * TAU])
 		"penguins":
 			var count := 2 + rng.randi() % 3
 			for i in count:
@@ -568,7 +594,13 @@ func _add_floe(floe: Dictionary) -> void:
 				penguin.position = Vector3(cos(a), 0.0, sin(a)) * radius * 0.28 + Vector3(0.0, top, 0.0)
 				penguin.rotation.y = rng.randf() * TAU
 				penguin.scale = Vector3.ONE * PENGUIN_SIZE
-				node.add_child(penguin)
+				still.add_child(penguin)
+	var baked := MeshInstance3D.new()
+	baked.mesh = _baked(still)
+	baked.material_override = _lit_material()
+	baked.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.add_child(baked)
+	still.free()
 	_floes.append({"node": node, "home": floe["at"], "radius": floe["radius"], "yaw": floe["yaw"], "phase": floe["phase"],
 		"speed": floe["speed"], "seals": seals})
 

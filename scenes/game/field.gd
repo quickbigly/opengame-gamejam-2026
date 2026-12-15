@@ -164,11 +164,14 @@ var _controls_drawn := ""
 ## Frames until the HUD's key is checked again (see _process), and what forces it sooner.
 var _hud_wait := 0
 var _hud_events := false
-## A busy frame: the board's events or a click came this frame, or the HUD redraws on it. The pen
-## meters stay where they were on one.
+## A busy frame: the board's events or a click came this frame, or the HUD redraws on it. The fish
+## and the pen meters wait on one (_redraw_layers).
 var _hud_events_now := false
 ## The HUD's check waits for the frame after the events that forced it.
 var _hud_due := false
+## Busy frames the fish and pen meters have waited through (see _redraw_layers).
+var _layers_waited := 0
+const LAYERS_WAIT_MOST := 3
 var _hud_menu := false
 const HUD_CHECK_EVERY := 4
 ## Survey: each free creature's path over the next second, worked out every SURVEY_EVERY seconds.
@@ -1062,28 +1065,38 @@ func _draw() -> void:
 ## What the layers show, as keys: a layer draws again only when its key changes (the top layer
 ## each frame while it shows anything, and once more to clear).
 func _redraw_layers() -> void:
+	var busy := board != null and (_flash > 0.0 or not menu_open and (tip != "" or not _floaters.is_empty() or not _mittens.is_empty()))
+	if busy or _top_busy:
+		_top_layer.queue_redraw()
+	_top_busy = busy
+	# On a busy frame (the board's events, or the HUD redrawing) the fish and the pen meters wait,
+	# and the meters wait a frame more after the fish redraw, for at most LAYERS_WAIT_MOST frames
+	# (twice that for the meters behind the fish): a capture redrew the HUD, the fish and the
+	# meters on one frame, the slowest of the stage on the web build.
+	var waited := _layers_waited
+	_layers_waited += 1
+	if _hud_events_now and waited < LAYERS_WAIT_MOST:
+		return
 	var under := ""
 	if board:
 		under = "%d %d %s %s %s %s" % [board.grid.get_instance_id(), board.grid.version, iso.scale, iso.anchor, iso.target, Palette.colorblind]
 	if under != _under_drawn:
 		_under_drawn = under
 		_under_layer.queue_redraw()
+		if waited < LAYERS_WAIT_MOST * 2:
+			return
 	var meters := ""
 	if board and run and not TestHooks.planted("no_meter") and not menu_open:
-		# On a frame with the board's events (a wall starting, setting or breaking) the meters stay
-		# where they were until the next: placing them then made that frame the slowest.
-		if not _hud_events_now:
-			_place_meters()
+		# Placed on one frame and drawn on the next (each a few milliseconds on the web).
+		if _place_meters() and waited < LAYERS_WAIT_MOST * 2:
+			return
 		meters = "%s %s" % [_meter_key, Palette.colorblind]
 		for pen in board.pens:
 			meters += " %d %d %.3f %s %s" % [pen.region, pen.area, pen.limit, _shows_locked(pen.locked), _meter_at.get(pen.region, pen.centroid)]
+	_layers_waited = 0
 	if meters != _meters_drawn:
 		_meters_drawn = meters
 		_meters_layer.queue_redraw()
-	var busy := board != null and (_flash > 0.0 or not menu_open and (tip != "" or not _floaters.is_empty() or not _mittens.is_empty()))
-	if busy or _top_busy:
-		_top_layer.queue_redraw()
-	_top_busy = busy
 
 
 func _draw_under_layer() -> void:
@@ -1468,16 +1481,50 @@ func _draw_crumbling() -> void:
 ## "Zz" and a sleeping huddle's; a netted creature's net; Swap's two picks joined by a dashed line.
 ## The Storm's warning: every cell of the ring about to sink, hatched and outlined, flashing (held
 ## steady under reduced motion), so it reads without colour or motion.
+## The Storm's doomed ring as drawn: its cells' quads, outlines and slashes on the canvas, worked
+## out once for the ring and the view (drawing them cell by cell cost the web build 4 ms a frame
+## through the warning).
+var _storm_key := []
+var _storm_fill := PackedVector2Array()
+var _storm_fill_index := PackedInt32Array()
+var _storm_fill_colors := PackedColorArray()
+var _storm_edges := PackedVector2Array()
+var _storm_slashes := PackedVector2Array()
+
+
 func _draw_storm() -> void:
 	if board.storm_at < 0.0 or board.state != Board.State.PLAYING:
 		return
+	# The floor maps to the canvas affinely: three points fix the view.
+	var key := [board.storm_cells, iso.cell_to_screen(Vector2.ZERO), iso.cell_to_screen(Vector2.RIGHT), iso.cell_to_screen(Vector2.DOWN)]
+	if key != _storm_key:
+		_storm_key = key
+		_build_storm_shapes()
 	var bad := Palette.c("bad")
 	var pulse := 0.6 if _reduced() else 0.35 + 0.3 * absf(sin(_now * 9.0))
+	_storm_fill_colors.fill(Color(bad, pulse * 0.45))
+	RenderingServer.canvas_item_add_triangle_array(get_canvas_item(), _storm_fill_index, _storm_fill, _storm_fill_colors)
+	draw_multiline(_storm_edges, Color(bad, pulse + 0.2), 1.5)
+	draw_multiline(_storm_slashes, Color(Palette.c("ink"), 0.6), 1.5)
+
+
+func _build_storm_shapes() -> void:
+	_storm_fill = PackedVector2Array()
+	_storm_fill_index = PackedInt32Array()
+	_storm_edges = PackedVector2Array()
+	_storm_slashes = PackedVector2Array()
 	for c in board.storm_cells:
 		var rect := Rect2(c, Vector2.ONE)
-		_draw_cells_rect(rect, Color(bad, pulse * 0.45))
-		_draw_cells_rect(rect.grow(-0.08), Color(bad, pulse + 0.2), 1.5)
-		draw_line(_to_screen(c + Vector2(0.2, 0.2)), _to_screen(c + Vector2(0.8, 0.8)), Color(Palette.c("ink"), 0.6), 1.5)
+		var base := _storm_fill.size()
+		_storm_fill.append_array(iso.rect_polygon(rect, 0.0))
+		_storm_fill_index.append_array(PackedInt32Array([base, base + 1, base + 2, base, base + 2, base + 3]))
+		var edge := iso.rect_polygon(rect.grow(-0.08), 0.0)
+		for i in edge.size():
+			_storm_edges.append(edge[i])
+			_storm_edges.append(edge[(i + 1) % edge.size()])
+		_storm_slashes.append(_to_screen(c + Vector2(0.2, 0.2)))
+		_storm_slashes.append(_to_screen(c + Vector2(0.8, 0.8)))
+	_storm_fill_colors.resize(_storm_fill.size())
 
 
 func _draw_tethers() -> void:
@@ -1695,8 +1742,7 @@ func _shows_locked(locked: bool) -> bool:
 
 
 func _draw_pen_meters(ci: CanvasItem) -> void:
-	if not _hud_events_now:
-		_place_meters()
+	_place_meters()
 	for pen in board.pens:
 		var limit := floori(pen.limit)
 		var shown_locked := _shows_locked(pen.locked)
@@ -1723,12 +1769,17 @@ func _draw_pen_meters(ci: CanvasItem) -> void:
 ## cells) and isn't on any growing wall's path, on the floor or as drawn: the chip is a flat
 ## rectangle on the canvas, so it is checked against each path cell's raised box there too.
 ## Worked out again only when walls start or set, or the camera moves.
-func _place_meters() -> void:
+var _pen_rings_key := []
+var _pen_rings_cache := {}
+
+
+## Places the pen meters clear of the walls; true if they moved (their key changed).
+func _place_meters() -> bool:
 	var key := "%d %d %d" % [board.get_instance_id(), board.grid.version, board.pens.size()]
 	for half in board.halves:
 		key += " %d%s%s" % [half.wall_id, half.origin, half.direction]
 	if key == _meter_key:
-		return
+		return false
 	_meter_key = key
 	var paths: Array[Rect2] = []
 	for half in board.halves:
@@ -1737,7 +1788,7 @@ func _place_meters() -> void:
 		paths.append(path.rect())
 	_meter_at.clear()
 	if TestHooks.planted("meter_at_centre"):
-		return
+		return true
 	# The floor maps to the canvas affinely, so a cell's box there is one box moved along.
 	var origin := _to_screen(Vector2.ZERO)
 	var step_x := _to_screen(Vector2.RIGHT) - origin
@@ -1783,12 +1834,19 @@ func _place_meters() -> void:
 					break
 			if _meter_at.has(pen.region):
 				break
+	return true
 
 
 ## _rings_around(pen.centroid, pen.region) for every pen at once, by region, in one pass over the
-## grid (a pass a pen cost the web build 2 ms each time a wall started or set).
+## grid (a pass a pen cost the web build 2 ms each time a wall started or set). Kept until the
+## grid changes: a wall starting moves the meters but not the pens.
 func _pen_rings() -> Dictionary:
+	var key := [board.get_instance_id(), board.grid.version, board.pens.size()]
+	if key == _pen_rings_key:
+		return _pen_rings_cache
+	_pen_rings_key = key
 	var by_region := {}
+	_pen_rings_cache = by_region
 	var centres := {}
 	for pen in board.pens:
 		by_region[pen.region] = [] as Array[PackedInt32Array]
@@ -2210,6 +2268,7 @@ func _draw_mittens(ci: CanvasItem) -> void:
 ## a font draws a letter at a size for the first time slowly (it renders it then), and the first
 ## "Crack!" made its frame the stage's slowest on the web build.
 static var _glyphs_warm := false
+const WARM_FLOATERS: Array[String] = ["-1 mitten", "Crack!", "Thin ice!", "Packed snow!", "Shoved back!", "Close!"]
 const FLOATER_SIZES: Array[int] = [17, 18, 19, 20, 22, 24, 26, 30]
 
 
@@ -2235,6 +2294,20 @@ func _warm_glyphs(ci: CanvasItem) -> void:
 	# A sleeping huddle's or seal's "Zz" (its own size and outline).
 	ci.draw_string_outline(font, Vector2(-4000, -4000), "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 5, Color.BLACK)
 	ci.draw_string(font, Vector2(-4000, -4000), "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
+	# The commonest floaters, laid out as _draw_floaters lays them out (a line is shaped the first
+	# time it's drawn, and "-1 mitten" made the first break's frame the slowest), and the flying
+	# mitten, turned as it flies.
+	for text in WARM_FLOATERS:
+		for size in [16, 18, 20]:
+			ci.draw_string_outline(font, off, text, HORIZONTAL_ALIGNMENT_CENTER, 300, size + 2, 6, Color.BLACK)
+			ci.draw_string(font, off, text, HORIZONTAL_ALIGNMENT_CENTER, 300, size + 2, Color.WHITE)
+	ci.draw_set_transform(off, 1.0, Vector2.ONE * 1.1)
+	ci.draw_texture(Sprites.icon("mitten", MITTEN_SIZE), Vector2.ZERO, Color(1, 1, 1, 0.5))
+	ci.draw_set_transform(Vector2.ZERO)
+	# And a break's flash, where it will be, too faint to see: the first break's frame drew twice
+	# as slowly on the web build until the flash had been drawn once.
+	ci.draw_rect(Rect2(-position, get_viewport_rect().size), Color(Palette.c("bad"), 0.004))
+	ci.draw_rect(_field_rect().grow(3.0), Color(Palette.c("bad"), 0.004), false, 4.0)
 
 
 ## The tutorial tip: a slab of dark ice at the bottom of the field, with Tab (which hides tips)

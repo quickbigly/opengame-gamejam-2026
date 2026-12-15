@@ -1512,19 +1512,21 @@ func _step_hazards(dt: float) -> void:
 ## creature in it packs into snow, as a capture would.
 func _sink_ring() -> void:
 	storm_at = -1.0
+	# The cells a creature stands on, from each creature's own few cells (testing every ring cell
+	# against every creature took the web build 14 ms as the ring sank).
+	var stood := {}
+	for ball in balls:
+		var area := Ball.cells_under(ball.position, ball.radius)
+		for y in range(area.position.y, area.end.y):
+			for x in range(area.position.x, area.end.x):
+				if ball.overlaps_rect(Rect2(x, y, 1, 1)):
+					stood[Vector2i(x, y)] = true
 	var sinking := PackedVector2Array()
 	for c in storm_cells:
 		var cell := Vector2i(c)
-		if grid.is_off(cell) or grid.is_berg(cell) or grid.is_igloo(cell):
+		if grid.is_off(cell) or grid.is_berg(cell) or grid.is_igloo(cell) or stood.has(cell):
 			continue
-		var box := Rect2(c, Vector2.ONE)
-		var stood_on := false
-		for ball in balls:
-			if ball.overlaps_rect(box):
-				stood_on = true
-				break
-		if not stood_on:
-			sinking.append(c)
+		sinking.append(c)
 	storm_cells = PackedVector2Array()
 	if sinking.is_empty():
 		return
