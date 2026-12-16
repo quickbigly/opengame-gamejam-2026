@@ -152,6 +152,12 @@ var _clock := 0.0
 var _tension_players := {}
 ## The loop asked for before the music pack came (see _fetch_music_pack), or "".
 var _waiting_music := ""
+## On the web: tension stems not yet browser samples. Making one costs 10 to 17 ms at the
+## weak-laptop speed, so they're made one a frame, and only out of play (in_play); a stem that
+## isn't one yet doesn't play (_start_stem).
+var _unsampled: Array[AudioStream] = []
+## Set by the game while a stage is being played or replayed: no heavy audio work then.
+var in_play := false
 var _stem: AudioStreamPlayer
 var _tension_on := false
 var _tension_until := -1.0
@@ -166,12 +172,13 @@ var _voices_on: Array[AudioStreamPlayer2D] = []
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_rng.randomize()
+	# The buses come from res://default_bus_layout.tres, never AudioServer.add_bus(): on the web,
+	# Godot 4.7.2 puts a bus added at run time ahead of Master in the browser's graph, so Master
+	# feeds back into Music and SFX, and a loop like that plays silence (the web build had no
+	# sound at all).
 	for bus_name in ["Music", "SFX"]:
 		if AudioServer.get_bus_index(bus_name) < 0:
-			AudioServer.add_bus()
-			var index := AudioServer.bus_count - 1
-			AudioServer.set_bus_name(index, bus_name)
-			AudioServer.set_bus_send(index, "Master")
+			push_error("The %s bus is missing from default_bus_layout.tres: no sound goes through it." % bus_name)
 	_add_bus_chain()
 	Settings.apply()
 	Settings.changed.connect(_on_settings_changed)
@@ -235,6 +242,8 @@ func _add_bus_chain() -> void:
 
 func _process(delta: float) -> void:
 	_clock += delta
+	_sample_stems()
+	_start_waiting_music()
 	_start_waiting()
 	_rotate_music()
 	_update_tension()
@@ -244,8 +253,13 @@ func _process(delta: float) -> void:
 
 
 ## A player for each loop and tension stem whose file is here (the web build brings all but the
-## menu's in MUSIC_PACK, after the title is up), each made once.
-func _add_music() -> void:
+## menu's in MUSIC_PACK, after the title is up), each made once. With `spread` (the pack), one
+## file a frame, and the players join the music only once all are made: on a quick start the pack
+## lands during play, where opening it all in one frame, stems made samples too, cost about 360 ms
+## at the weak-laptop speed (P9). The loop waiting for the pack starts in _start_waiting_music.
+func _add_music(spread := false) -> void:
+	var loops := {}
+	var stems := {}
 	for loop_name in MUSIC_LEVELS:
 		var path := "res://audio/music_%s.wav" % loop_name
 		if _music_players.has(loop_name) or not ResourceLoader.exists(path):
@@ -255,7 +269,9 @@ func _add_music() -> void:
 		player.volume_db = -80.0
 		player.stream = load(path)
 		add_child(player)
-		_music_players[loop_name] = player
+		loops[loop_name] = player
+		if spread:
+			await get_tree().process_frame
 	for loop_name in TENSION_LEVELS:
 		var path := "res://audio/music_%s_tension.wav" % loop_name
 		if _tension_players.has(loop_name) or not ResourceLoader.exists(path):
@@ -265,11 +281,34 @@ func _add_music() -> void:
 		stem.volume_db = -80.0
 		stem.stream = load(path)
 		add_child(stem)
-		_tension_players[loop_name] = stem
+		stems[loop_name] = stem
 		# A stem first plays in the middle of a stage, so on the web it becomes a browser
-		# sample now, before it's wanted (see the effects above).
+		# sample before it's wanted, but never in play (_sample_stems).
 		if _web and stem.stream.can_be_sampled() and not AudioServer.is_stream_registered_as_sample(stem.stream):
-			AudioServer.register_stream_as_sample(stem.stream)
+			_unsampled.append(stem.stream)
+		if spread:
+			await get_tree().process_frame
+	_music_players.merge(loops)
+	_tension_players.merge(stems)
+
+
+## Starts the loop asked for before the music pack came, once it has. Starting a loop makes it a
+## browser sample (about 150 ms at the weak-laptop speed), so a pack that lands mid-stage on a quick
+## start costs that frame; it still starts then: a judge in a hurry must hear the stage's track.
+func _start_waiting_music() -> void:
+	if _waiting_music == "" or not _music_players.has(_waiting_music):
+		return
+	_current_music = ""
+	_switch_to(_waiting_music)
+
+
+## Makes the next waiting tension stem a browser sample, out of play only (see _unsampled).
+func _sample_stems() -> void:
+	if _unsampled.is_empty() or in_play:
+		return
+	var stream: AudioStream = _unsampled.pop_front()
+	if not AudioServer.is_stream_registered_as_sample(stream):
+		AudioServer.register_stream_as_sample(stream)
 
 
 ## The web build: every loop but the menu's comes in its own pack (music.pck beside the page), so
@@ -293,14 +332,15 @@ func _fetch_music_pack() -> void:
 		if file:
 			file.store_buffer(body)
 			file.close()
-		if file == null or not ProjectSettings.load_resource_pack(MUSIC_PACK_FILE):
+		if file == null:
 			push_warning("The music pack didn't load (result %d, HTTP %d, %d bytes, file %s): play stays quiet." % [result, code, body.size(), error_string(FileAccess.get_open_error())])
 			return
-		_add_music()
-		if _waiting_music != "" and _waiting_music == _current_music:
-			_current_music = ""
-			_switch_to(_waiting_music)
-		_waiting_music = "")
+		await get_tree().process_frame
+		if not ProjectSettings.load_resource_pack(MUSIC_PACK_FILE):
+			push_warning("The music pack didn't open: play stays quiet.")
+			return
+		await get_tree().process_frame
+		await _add_music(true))
 	var page := str(JavaScriptBridge.eval("location.href", true))
 	if request.request(page.get_slice("?", 0).get_slice("#", 0).get_base_dir() + "/" + MUSIC_PACK) != OK:
 		push_warning("The music pack couldn't be asked for.")
@@ -424,6 +464,8 @@ func _update_tension() -> void:
 ## Starts the current track's stem where the track is in its bars (the track is a whole number
 ## of the stem's length), silent, and fades it up.
 func _start_stem() -> void:
+	if _unsampled.has(_stem.stream):
+		return
 	var track := _music[0]
 	var at := 0.0
 	if track.playing:

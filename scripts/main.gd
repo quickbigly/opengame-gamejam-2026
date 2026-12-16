@@ -181,6 +181,7 @@ var _published := ""
 
 func _process(delta: float) -> void:
 	_field.menu_open = _screens.is_open()
+	Audio.in_play = (screen == Screen.PLAYING or screen == Screen.REPLAY) and not _field.menu_open
 	if OS.has_feature("web"):
 		var summary := JSON.stringify(_summary_state())
 		if summary != _published:
@@ -615,6 +616,13 @@ func _tutorial_event(type: String) -> void:
 
 
 func _after_clear() -> void:
+	if not run.cards_between():
+		# Relaxed: no picks, events or route choice; on to the table's floe.
+		run.pending_levels = 0
+		run.advance(0)
+		_save_run("stage")
+		_begin_stage()
+		return
 	if run.event_due():
 		screen = Screen.EVENT
 		run.open_event()
@@ -1016,7 +1024,8 @@ func test_state() -> Dictionary:
 		"controls": _screens.controls(), "effects": _field.effects_state(),
 		"replay": {"watching": _watch_index, "last": _last_replay != null and not _last_replay.is_empty(),
 			"ghost": _field.ghost != null, "speed": _field.replay_speed,
-			"inputs": run.board.inputs.size() if run and run.board else 0},
+			"inputs": run.board.inputs.size() if run and run.board else 0,
+			"stages": _last_replay.stages.map(func(r: Dictionary) -> Array: return [r["stage"], r["steps"], (r["inputs"] as Array).size(), r["result"]]) if _last_replay else []},
 		"rotate": _screens.rotate_shown(), "small_screen": Settings.small_screen()})
 	if _advisor:
 		var advice: Array = []

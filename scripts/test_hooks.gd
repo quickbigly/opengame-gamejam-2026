@@ -25,17 +25,16 @@ extends Node
 
 ## The known defects a check must catch. Each is one line in the game, guarded by planted().
 const PLANTS := {
-	"no_meter": "Pen meters (area / limit, bar and padlock) are not drawn.",
+	"no_meter": "The HUD's pen line (ice left, what it locks at, its bar) is not drawn.",
 	"no_right_turn": "Right-click no longer turns the wall (Space still does).",
 	"esc_quits": "Esc during play quits to the title without asking.",
-	"hide_locks": "Locked pens look exactly like open space: same colour, no padlock, no glow.",
+	"hide_locks": "Locked pens look exactly like open space: same colour, no glow.",
 	"shake_ignores_reduced": "Screen shake plays even with reduced motion on.",
 	"double_pick": "One click on an upgrade card applies it twice.",
 	"no_best_save": "The best score and stage are never saved.",
 	"tip_stays_put": "The tutorial tip never moves off the play it covers.",
 	"red_busy_preview": "While a wall builds, the hover preview shows the whole path in red again.",
 	"no_direction_icon": "The next wall's direction shows only while hovering open space.",
-	"meter_at_centre": "Pen meters sit at the pen's centre, on walls or not.",
 	"no_danger_cue": "A growing wall gives no warning when a ball comes close.",
 	"no_replay": "A finished run keeps no replay, so the end screen offers none.",
 }

@@ -8,7 +8,7 @@ import { play, tick, rng, startRun, beginStage, breakWall, toScreen, doAdvice } 
 
 const BAD = px.hex("ff5d73");
 const TEXT = px.hex("e8ecf4");
-const GOOD = { default: px.hex("7fd8be"), colorblind: px.hex("f0e442") };
+const GOOD = { default: px.hex("3ccf8e"), colorblind: px.hex("f0e442") }; // Palette "good", both palettes
 
 const query = (ctx, flags) => {
   const all = { ...flags, persona: ctx.persona };
@@ -105,21 +105,15 @@ export async function P2(ctx) {
     let s = await h.until(b.page, n => n.tip !== "", { what: "first tip", timeoutMs: 2000 }).catch(() => h.state(b.page));
     ctx.check("the first tip teaches building", /click/i.test(s.tip), `tip: "${s.tip}"`);
 
-    // The meter, read off the screen with the ball well away from it.
-    for (let i = 0; i < 40; i++) {
-      const pen = s.board.pens[0];
-      if (Math.min(...s.board.balls.map(bl => Math.hypot(bl.x - pen.centre[0], bl.y - pen.centre[1]))) > 5) break;
-      await h.step(b.page, 6); s = await h.state(b.page);
-    }
-    const meter = s.effects.meters[0]; // where the game drew it: [x, y, w, h], text at the middle
-    const [mx, my] = [meter[0] + meter[2] / 2, meter[1] + 28];
+    // The pen line under the huddle count, read off the screen where the game drew it.
+    const line = s.effects.pen_line;
     const meterShot = await h.shot(b.page, ctx.out, "P2-meter");
-    const lit = px.count(await pngOf(meterShot), [Math.round(mx - 60), Math.round(my - 14), 120, 30], TEXT, 30);
-    ctx.check("the pen meter (area / limit) is drawn", lit > 40, `${lit} text pixels where the meter should be`, meterShot);
+    const lit = line.text ? px.count(await pngOf(meterShot), line.rect, TEXT, 30) : 0;
+    ctx.check("the pen meter (area / limit) is drawn", /ice left [\d,]+ +· +locks at [\d,]+/i.test(line.text) && lit > 40, `"${line.text}", ${lit} text pixels where the line should be`, meterShot);
 
     // Right-click turns.
     const vertical = s.vertical;
-    await h.clickAt(b.page, mx, my + 80, { button: "right" });
+    await h.clickCell(b.page, s, 24, 16, { button: "right" });
     await h.sleep(b.page, 100); s = await h.state(b.page);
     ctx.check("right-click turns the wall", s.vertical !== vertical, `vertical ${vertical} -> ${s.vertical}`);
     if (s.vertical !== vertical) await h.press(b.page, "Space");
@@ -183,7 +177,7 @@ export async function P2(ctx) {
     // How far the newcomer bot gets is one seed's worth of balance evidence, not a pass/fail:
     // dev -Balance --tiers=newcomer gives the spread over many seeds. On the way, with tips on
     // (stages 1 and 2), measure the longest a ball sits under the tip box.
-    let covered = 0, worstCover = 0, coverAt = "", near = 0, meterLooks = 0, meterHits = 0, meterAt = "";
+    let covered = 0, worstCover = 0, coverAt = "", near = 0;
     // A ball lingering at the tip box (within 20 px, where the game itself looks) while the box
     // stays put and solid: it should move or fade within about half a second.
     let lingerFrom = 0, lingerBox = "", worstLinger = 0, lingerAt = "";
@@ -196,25 +190,6 @@ export async function P2(ctx) {
         // Chances to cover a ball: a ball on the canvas within 60 px of the tip box (the board is
         // turned, so the box sits over a corner of the floe, not along a row of cells).
         if (box?.length >= 4 && inside(60)) near++;
-        if (n.screen === "PLAYING" && n.board.halves.length) {
-          meterLooks++;
-          // Each cell of each growing half as a box on the canvas (a half runs diagonally on
-          // screen, so its own bounding box would cover far more than the wall).
-          const box = (cx, cy) => {
-            const pts = [[cx, cy], [cx + 1, cy], [cx, cy + 1], [cx + 1, cy + 1]].map(([x, y]) => h.cellCentre(n, x, y));
-            const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-            return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
-          };
-          const walls = n.board.halves.flatMap(hf => {
-            // Whole cells: a growing half's rect starts or ends partway through one.
-            const [x0, y0, w, hh] = hf.rect, cells = [];
-            for (let cy = Math.floor(y0); cy < Math.ceil(y0 + hh); cy++)
-              for (let cx = Math.floor(x0); cx < Math.ceil(x0 + w); cx++) cells.push(box(cx, cy));
-            return cells;
-          });
-          const overlap = (a, c) => a[0] < c[0] + c[2] && c[0] < a[0] + a[2] && a[1] < c[1] + c[3] && c[1] < a[1] + a[3];
-          if ((n.effects.meters ?? []).some(m => walls.some(wl => overlap(m, wl)))) { meterHits++; meterAt = meterAt || `stage ${n.stage}, ${n.board.time.toFixed(1)} s`; }
-        }
         if (under) { covered = covered || n.board.time; const span = n.board.time - covered; if (span > worstCover) { worstCover = span; coverAt = `stage ${n.stage}`; } }
         else covered = 0;
         const close = inside(20) && (box[4] ?? 0) < 0.5, boxKey = close ? `${box[0]},${box[1]},${n.stage}` : "";
@@ -255,8 +230,6 @@ export async function P2(ctx) {
       near >= 3 ? `longest a ball sat under the tip: ${worstCover.toFixed(2)} s of play${coverAt ? ` (${coverAt})` : ""}; longest at its edge with the box unmoved: ${worstLinger.toFixed(2)} s${lingerAt ? ` (${lingerAt})` : ""}; ${near} looks with a tip up and a ball within 60 px of it`
         : `incomplete: only ${near} looks had a tip up and a ball within 60 px of it`);
     await h.shot(b.page, ctx.out, "P2-end");
-    ctx.check("pen meters stay off growing walls", meterLooks >= 20 && meterHits === 0,
-      meterLooks >= 20 ? `${meterHits} of ${meterLooks} looks with a wall growing had a meter on it${meterAt ? ` (first: ${meterAt})` : ""}` : `incomplete: only ${meterLooks} looks with a wall growing`);
     ctx.note(`Newcomer bot (one seed, after one life thrown away on purpose): ${firstRun.screen}, stage ${firstRun.stage}, lives ${firstRun.lives}.`);
     const errors = noErrors(b);
     ctx.check("no errors", errors.length === 0, errors.slice(0, 3).join(" | ") || "none");
@@ -456,16 +429,12 @@ export async function P5(ctx) {
         const path = await h.shot(b.page, ctx.out, `P5-${palette}-${vision}`);
         const img = await pngOf(path);
         const a = px.mean(img, ...h.cellCentre(s, lc[0] + 0.5, lc[1] + 0.5), 3), o = px.mean(img, ...h.cellCentre(s, oc[0] + 0.5, oc[1] + 0.5), 3);
-        const [lx, ly] = h.cellCentre(s, locked.centre[0], locked.centre[1]);
-        const padlock = vision === "none" ? px.count(img, [Math.round(lx - 10), Math.round(ly - 30), 20, 18], GOOD[palette], 50) : null;
-        worst.push({ vision, distance: px.distance(a, o), padlock, path });
+        worst.push({ vision, distance: px.distance(a, o), path });
       }
       await b.cdp.send("Emulation.setEmulatedVisionDeficiency", { type: "none" });
       const min = worst.reduce((m, w) => w.distance < m.distance ? w : m);
       ctx.check(`${palette}: locked pen differs from open space under every vision type`, min.distance >= 18,
         worst.map(w => `${w.vision} ${w.distance.toFixed(0)}`).join(", ") + " (RGB distance, pass >= 18)", min.path);
-      const pad = worst[0].padlock;
-      ctx.check(`${palette}: locked pen has a padlock (not hue alone)`, pad > 20, `${pad} padlock pixels`, worst[0].path);
     } finally { await b.close(); }
   }
 }
@@ -610,16 +579,25 @@ export async function P8(ctx) {
     if (watch) {
       await h.clickControl(p, s, "Watch replay");
       s = await h.until(p, n => n.screen === "REPLAY", { what: "replay" });
-      // Up to 30 s of the replay, until its first wall goes up.
-      for (let i = 0; i < 10 && s.screen === "REPLAY" && !(s.board.walls_started > 0); i++) {
-        await p.evaluate(k => window.boxedInStep(k), 360);
+      // The first stage played back in small steps (a hurried stage 1 can be over in 2.5 s, so
+      // big steps can carry past it into stage 2): its walls go up, and it ends as the run's
+      // did, on the same step (the replay's record: [stage, steps, inputs, result] per stage).
+      const record = s.replay.stages?.[0];
+      const want = record ? [{ cleared: "CLEARED", game_over: "GAME_OVER" }[record[3]] ?? "PLAYING", record[1]] : null;
+      let walls = 0, ended = null;
+      for (let i = 0; i < 150 && s.screen === "REPLAY" && s.replay.watching === 0 && !ended; i++) {
+        await p.evaluate(k => window.boxedInStep(k), 24);
         s = await h.until(p, n => n.test.steps_pending === 0 || n.screen !== "REPLAY", { what: "replay steps", timeoutMs: 15000 });
+        if (s.screen !== "REPLAY" || s.replay.watching !== 0) break;
+        walls = Math.max(walls, s.board.walls_started);
+        if (s.board.state !== "PLAYING") ended = [s.board.state, Math.round(s.board.time * 120)];
       }
-      const watched = s.screen === "REPLAY" && s.replay.watching === 0 && s.board.walls_started > 0;
+      const watched = walls > 0 && !!want && ended?.[0] === want[0] && ended?.[1] === want[1];
       await h.shot(p, ctx.out, "P8-replay");
       await h.press(p, "Escape");
       s = await toScreen(p, "OVER", 5000);
-      ctx.check("the replay plays the run's walls, and Esc goes back to the end screen", watched && s.screen === "OVER", `walls replayed, back on ${s.screen}`);
+      ctx.check("the replay plays the run's walls, and Esc goes back to the end screen", watched && s.screen === "OVER",
+        `stage 1 replayed: ${walls} walls, ended ${ended ? ended.join(" at step ") : "not seen"}; the run's: ${record ? `${record[2]} inputs, ended ${want.join(" at step ")}` : "no record"}; back on ${s.screen}`);
     }
 
     await h.clickControl(p, s, "Play again");
@@ -819,6 +797,5 @@ export const PLANT_PROOFS = [
   { plant: "red_busy_preview", persona: "P2", check: "no red path while a wall builds" },
   { plant: "no_direction_icon", persona: "P2", check: "the HUD shows which way the next wall grows" },
   { plant: "no_danger_cue", persona: "P2", check: "a growing wall warns before a ball hits it" },
-  { plant: "meter_at_centre", persona: "P2", check: "pen meters stay off growing walls" },
   { plant: "no_replay", persona: "P8", check: "the end screen offers the run's replay" },
 ];

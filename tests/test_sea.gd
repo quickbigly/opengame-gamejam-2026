@@ -11,6 +11,43 @@ func test_the_pack_ice_is_the_same_every_time() -> void:
 		check(a[i]["at"] == b[i]["at"] and a[i]["radius"] == b[i]["radius"], "floe %d is in the same place" % i)
 
 
+## The layout checks crowding by bucket; it places every floe where checking them all would.
+func test_the_bucketed_layout_matches_checking_every_floe() -> void:
+	check(Sea.reach(Sea.FLOE_RADIUS.y) * 2.0 + 5.0 < Sea.LAYOUT_BUCKET, "a bucket is wider than any crowding")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = Sea.LAYOUT_SEED
+	var target := int((Sea.SPREAD.get_area() - Sea.FLOE.x * Sea.FLOE.y) / Sea.SEA_PER_FLOE)
+	var want: Array[Vector2] = []
+	var radii: Array[float] = []
+	for i in Sea.FLOE_TRIES:
+		if want.size() >= target:
+			break
+		var radius := lerpf(Sea.FLOE_RADIUS.x, Sea.FLOE_RADIUS.y, pow(rng.randf(), 1.8))
+		var at := Vector2(rng.randf_range(Sea.SPREAD.position.x, Sea.SPREAD.end.x), rng.randf_range(Sea.SPREAD.position.y, Sea.SPREAD.end.y))
+		if Sea.clear_of_floe(at) < Sea.reach(radius) + Sea.MARGIN:
+			continue
+		var gap := rng.randf_range(1.0, 5.0)
+		var crowded := false
+		for j in want.size():
+			if want[j].distance_to(at) < Sea.reach(radius) + Sea.reach(radii[j]) + gap:
+				crowded = true
+				break
+		if crowded:
+			continue
+		rng.randf()  # the riders' roll
+		want.append(at)
+		radii.append(radius)
+		rng.randi()  # the shape
+		for k in 4:  # yaw, phase and speed (two)
+			rng.randf()
+	var got := Sea.layout()
+	check_equal(got.size(), want.size(), "as many floes")
+	for i in mini(got.size(), want.size()):
+		if got[i]["at"] != want[i]:
+			check(false, "floe %d is where checking every floe puts it" % i)
+			break
+
+
 func test_pack_ice_keeps_clear_of_the_floe_and_itself() -> void:
 	var floes := Sea.layout()
 	for i in floes.size():
@@ -67,6 +104,7 @@ func test_the_shore_follows_the_floe() -> void:
 func test_the_flank_follows_the_floe() -> void:
 	var sea := Sea.new()
 	sea._ready()
+	sea.set_floe(null)
 	var full := sea._flank.multimesh.instance_count
 	check_equal(full, 48 * 32, "the rectangle: a box per cell")
 	var grid := Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, FloeShape.ISLE)
@@ -74,4 +112,17 @@ func test_the_flank_follows_the_floe() -> void:
 	check(sea._flank.multimesh.instance_count < full, "the isle: none under the water")
 	check(not sea.on_floe(Vector2(0.5, 0.5)), "a corner of the isle's field is water")
 	check(sea.on_floe(Vector2(24, 16)), "its middle is ice")
+	# The buffer, box by box (the headless renderer keeps none to read back).
+	var buffer := Sea.flank_buffer(grid)
+	check_equal(buffer.size(), sea._flank.multimesh.instance_count * 12, "twelve floats a box")
+	var middle := -1
+	for i in buffer.size() / 12:
+		if buffer[i * 12 + 3] == 24.5 and buffer[i * 12 + 11] == 16.5:
+			middle = i
+	check(middle >= 0, "a box under the middle cell")
+	if middle >= 0:
+		var t := Transform3D(Basis.from_scale(Vector3(1.0, 1.012, 1.0)), Vector3(24.5, -0.504, 16.5))
+		var want := PackedFloat32Array([t.basis.x.x, t.basis.y.x, t.basis.z.x, t.origin.x, t.basis.x.y, t.basis.y.y, t.basis.z.y, t.origin.y,
+			t.basis.x.z, t.basis.y.z, t.basis.z.z, t.origin.z])
+		check_equal(buffer.slice(middle * 12, middle * 12 + 12), want, "from just above the floor down into the water, rows as MultiMesh.buffer has them")
 	sea.free()

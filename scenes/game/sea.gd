@@ -42,6 +42,9 @@ const DRIFT := Vector2(0.7, 0.45)
 const FLOE_SLICES := 10
 const SKIRT := 1.0
 const LAYOUT_SEED := 20261202
+## The layout's bucket size (see layout()): more than twice the widest floe's reach plus the
+## widest gap between floes.
+const LAYOUT_BUCKET := 20.0
 
 const SEAL_SIZE := 1.0
 const PENGUIN_SIZE := 0.24
@@ -162,7 +165,9 @@ var sounds := false
 func _ready() -> void:
 	_build_water()
 	_build_floe_base()
-	set_floe(null)
+	# No set_floe() here: the board's own grid comes with the first sync (IsoBoard), and the sea
+	# isn't seen before it; shaping the plain rectangle first cost the web build's load 190 ms at
+	# the weak-laptop speed, thrown away on the title's first frame.
 	_skirt_material = Materials.skirt()
 	for floe in layout():
 		_add_floe(floe)
@@ -355,6 +360,11 @@ static func layout() -> Array[Dictionary]:
 	rng.seed = LAYOUT_SEED
 	var target := int((SPREAD.get_area() - FLOE.x * FLOE.y) / SEA_PER_FLOE)
 	var floes: Array[Dictionary] = []
+	# Floes placed so far by bucket, LAYOUT_BUCKET cells square: two floes can only crowd each
+	# other from neighbouring buckets (the widest reach twice, plus the widest gap, is less than a
+	# bucket), so a try looks at those alone. Checking every floe cost the web build's load about
+	# 180 ms at the weak-laptop speed; the layout is the same.
+	var buckets := {}
 	for i in FLOE_TRIES:
 		if floes.size() >= target:
 			break
@@ -364,9 +374,16 @@ static func layout() -> Array[Dictionary]:
 			continue
 		var gap := rng.randf_range(1.0, 5.0)
 		var crowded := false
-		for other in floes:
-			if (other["at"] as Vector2).distance_to(at) < reach(radius) + reach(float(other["radius"])) + gap:
-				crowded = true
+		var bucket := Vector2i((at / LAYOUT_BUCKET).floor())
+		for dy in range(-1, 2):
+			for dx in range(-1, 2):
+				for other: Dictionary in buckets.get(bucket + Vector2i(dx, dy), []):
+					if (other["at"] as Vector2).distance_to(at) < reach(radius) + reach(float(other["radius"])) + gap:
+						crowded = true
+						break
+				if crowded:
+					break
+			if crowded:
 				break
 		if crowded:
 			continue
@@ -376,9 +393,13 @@ static func layout() -> Array[Dictionary]:
 			riders = "seals"
 		elif radius >= 2.1 and roll < 0.7:
 			riders = "penguins"
-		floes.append({"at": at, "radius": radius, "shape": rng.randi() % 1000, "yaw": rng.randf() * TAU,
+		var placed := {"at": at, "radius": radius, "shape": rng.randi() % 1000, "yaw": rng.randf() * TAU,
 			"phase": rng.randf() * TAU, "speed": Vector2(rng.randf_range(0.05, 0.11), rng.randf_range(0.04, 0.09)),
-			"riders": riders})
+			"riders": riders}
+		floes.append(placed)
+		if not buckets.has(bucket):
+			buckets[bucket] = []
+		(buckets[bucket] as Array).append(placed)
 	return floes
 
 
@@ -433,19 +454,27 @@ func set_floe(grid: Grid) -> void:
 	if key == _floe_key:
 		return
 	_floe_key = key
-	var transforms: Array[Transform3D] = []
-	for y in grid.height:
-		for x in grid.width:
-			if not grid.is_water(Vector2i(x, y)):
-				# From just above the floor (where the grid lines show) down into the water.
-				transforms.append(Transform3D(Basis.from_scale(Vector3(1.0, 1.012, 1.0)), Vector3(x + 0.5, -0.504, y + 0.5)))
+	# Written as the whole buffer: setting the boxes one by one read it back from the GPU first
+	# on the web.
+	var buffer := flank_buffer(grid)
 	var multimesh := _flank.multimesh
-	multimesh.instance_count = transforms.size()
-	for i in transforms.size():
-		multimesh.set_instance_transform(i, transforms[i])
+	multimesh.instance_count = buffer.size() / 12
+	multimesh.buffer = buffer
 	_water_material.set_shader_parameter("shore", shore_texture(grid))
 	_water_material.set_shader_parameter("shore_rect", Vector4(-SHORE_MARGIN, -SHORE_MARGIN,
 		grid.width + SHORE_MARGIN * 2, grid.height + SHORE_MARGIN * 2))
+
+
+## The flank's MultiMesh buffer: a box under every cell that isn't water, from just above the
+## floor (where the grid lines show) down into the water, scaled 1.012 high with its centre 0.504
+## down; each box its transform's three rows (basis row, then origin), as MultiMesh.buffer has it.
+static func flank_buffer(grid: Grid) -> PackedFloat32Array:
+	var buffer := PackedFloat32Array()
+	for y in grid.height:
+		for x in grid.width:
+			if not grid.is_water(Vector2i(x, y)):
+				buffer.append_array([1.0, 0.0, 0.0, x + 0.5, 0.0, 1.012, 0.0, -0.504, 0.0, 0.0, 1.0, y + 0.5])
+	return buffer
 
 
 ## Whether a point on the board (cells) is on the floe rather than in the water.
@@ -529,6 +558,67 @@ static func _distance_1d(f: PackedFloat64Array) -> PackedFloat64Array:
 
 # --- Pack ice ---------------------------------------------------------------------------------
 
+## One surface's arrays (as Creature.Builder keeps them on its meshes) as a Mesh that SurfaceTool
+## can append from, so a bake never reads a mesh back from the GPU: on the web each read stalls
+## the pipeline, and the pack ice's bakes took about 540 ms of the weak laptop's load.
+class Kept extends Mesh:
+	var arrays: Array
+
+	func _init(surface_arrays: Array) -> void:
+		arrays = surface_arrays
+
+	func _get_surface_count() -> int:
+		return 1
+
+	func _surface_get_array_len(_index: int) -> int:
+		return (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+
+	func _surface_get_array_index_len(_index: int) -> int:
+		return (arrays[Mesh.ARRAY_INDEX] as PackedInt32Array).size() if arrays[Mesh.ARRAY_INDEX] != null else 0
+
+	func _surface_get_arrays(_index: int) -> Array:
+		return arrays
+
+	func _surface_get_blend_shape_arrays(_index: int) -> Array[Array]:
+		return []
+
+	func _surface_get_lods(_index: int) -> Dictionary:
+		return {}
+
+	func _surface_get_format(_index: int) -> int:
+		var format := Mesh.ARRAY_FORMAT_VERTEX
+		if arrays[Mesh.ARRAY_NORMAL] != null:
+			format |= Mesh.ARRAY_FORMAT_NORMAL
+		if arrays[Mesh.ARRAY_COLOR] != null:
+			format |= Mesh.ARRAY_FORMAT_COLOR
+		if arrays[Mesh.ARRAY_TEX_UV] != null:
+			format |= Mesh.ARRAY_FORMAT_TEX_UV
+		if arrays[Mesh.ARRAY_INDEX] != null:
+			format |= Mesh.ARRAY_FORMAT_INDEX
+		return format
+
+	func _surface_get_primitive_type(_index: int) -> int:
+		return Mesh.PRIMITIVE_TRIANGLES
+
+	func _surface_set_material(_index: int, _material: Material) -> void:
+		pass
+
+	func _surface_get_material(_index: int) -> Material:
+		return null
+
+	func _get_blend_shape_count() -> int:
+		return 0
+
+	func _get_blend_shape_name(_index: int) -> StringName:
+		return &""
+
+	func _set_blend_shape_name(_index: int, _name: StringName) -> void:
+		pass
+
+	func _get_aabb() -> AABB:
+		return AABB()
+
+
 ## The visible meshes under `root` as one mesh, in root's space (all made by Creature.Builder,
 ## so they share one vertex format).
 static func _baked(root: Node3D) -> ArrayMesh:
@@ -543,8 +633,12 @@ static func _baked(root: Node3D) -> ArrayMesh:
 			var at: Transform3D = top[1] * part.transform
 			var instance := part as MeshInstance3D
 			if instance and instance.mesh:
-				for surface in instance.mesh.get_surface_count():
-					tool.append_from(instance.mesh, surface, at)
+				var kept: Variant = instance.mesh.get_meta(&"arrays", null)
+				if kept != null:
+					tool.append_from(Kept.new(kept), 0, at)
+				else:
+					for surface in instance.mesh.get_surface_count():
+						tool.append_from(instance.mesh, surface, at)
 			stack.append([part, at])
 	return tool.commit()
 

@@ -50,6 +50,12 @@ const ROOM_MARGIN := 24.0
 const SETTINGS_TWO_COLUMNS := 1000.0
 ## The floe editor's panel width, in the root's units (scenes/game/editor.gd leaves it room).
 const EDITOR_PANEL_WIDTH := 400.0
+## A stepper's ‹ and › buttons: their width (narrower beside a compact value) and their gap to it.
+const STEPPER_ARROW := 40.0
+const STEPPER_ARROW_COMPACT := 26.0
+const STEPPER_GAP := 4
+## The size of a results screen's lines (_summary_caps).
+const SUMMARY_CAPS_SIZE := 17
 ## Huddle limits the editor offers, as shares of the floe per creature.
 const EDITOR_LIMITS: Array[float] = [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2, 0.25, 0.3, 0.35]
 
@@ -363,7 +369,9 @@ func show_title(bests: Dictionary) -> void:
 		best_label.text = "Best  %s   ·   %s" % [Run.thousands(score), _stage_name(best.get("stage", 1))] if score > 0 else ""
 		var rung: int = Run.parse_key(str(Settings.value("difficulty")))[1]
 		rung_line.text = "+%d:  %s%s" % [rung, Run.LADDER[rung - 1], "  And every rung below." if rung > 1 else ""] if rung > 0 else ""
-		rung_line.visible = rung > 0
+		if Settings.value("difficulty") == "relaxed":
+			rung_line.text = "Casual  ·  no upgrade cards between stages"
+		rung_line.visible = rung_line.text != ""
 	if not progress.difficulties().has(Settings.value("difficulty")):
 		Settings.set_value("difficulty", "expedition" if str(Settings.value("difficulty")).begins_with("expedition") else "normal")
 	show_best.call()
@@ -754,19 +762,22 @@ func show_wardrobe() -> void:
 		if first == null:
 			first = button
 	rows.add_child(_spacer(6))
-	var locked_any := false
+	# The locked items set close together, so with all of them still locked the Back button fits
+	# in a 720 px window.
+	var locked := VBoxContainer.new()
+	locked.add_theme_constant_override("separation", 2)
 	for slot in Cosmetics.SLOTS:
 		for item in Cosmetics.ITEMS[slot]:
 			if progress.has_item(slot, item["id"]):
 				continue
-			if not locked_any:
+			if locked.get_child_count() == 0:
 				rows.add_child(_caps("Still locked", Palette.c("xp")))
-				locked_any = true
+				rows.add_child(locked)
 			var line := _label("%s: %s   ·   %s%s" % [Cosmetics.SLOT_NAMES[slot], item["name"], Progress.MILESTONES[item["unlock"]],
 				_progress_note(item["unlock"])], 14, Palette.c("text_dim"))
 			line.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			line.custom_minimum_size = Vector2(400, 0)
-			rows.add_child(line)
+			locked.add_child(line)
 	refresh.call()
 	box.add_child(_spacer(4))
 	box.add_child(_button("Back", _back_to_camp))
@@ -1092,28 +1103,28 @@ func _creatures(ball_count: int, kinds_list: Array, small := false) -> Control:
 
 func show_clear(run: Run, breakdown: Dictionary, _tips_finished := false) -> void:
 	var box := _open(520)
-	box.add_child(_caps(("%s cleared" % _stage_name(run.stage)), Palette.c("good")))
+	box.add_child(_summary_caps(("%s cleared" % _stage_name(run.stage)), Palette.c("good")))
 	box.add_child(_label("+%s" % Run.thousands(breakdown["total"]), 64, Palette.c("xp")))
 	var under := HBoxContainer.new()
 	under.alignment = BoxContainer.ALIGNMENT_CENTER
 	under.add_theme_constant_override("separation", 18)
-	under.add_child(_caps("Score  %s" % Run.thousands(run.score)))
+	under.add_child(_summary_caps("Score  %s" % Run.thousands(run.score)))
 	under.add_child(_mittens(run.lives, run.max_lives()))
 	box.add_child(under)
 	if breakdown.get("goal", "") != "":
 		if breakdown["goal_met"]:
-			box.add_child(_caps("Goal met  ·  %s  ·  bonus experience" % breakdown["goal"], Palette.c("good")))
+			box.add_child(_summary_caps("Goal met  ·  %s  ·  bonus experience" % breakdown["goal"], Palette.c("good")))
 			Audio.play("goal")
 		else:
-			box.add_child(_caps("Goal missed  ·  %s" % breakdown["goal"]))
+			box.add_child(_summary_caps("Goal missed  ·  %s" % breakdown["goal"]))
 	if breakdown.get("route_pick", false):
-		box.add_child(_caps("The hard way  ·  an extra upgrade pick", Palette.c("good")))
+		box.add_child(_summary_caps("The hard way  ·  an extra upgrade pick", Palette.c("good")))
 	if run.boss() != "":
-		box.add_child(_caps("%s beaten" % StageTable.BOSSES[run.boss()]["name"], Palette.c("xp")))
+		box.add_child(_summary_caps("%s beaten" % StageTable.BOSSES[run.boss()]["name"], Palette.c("xp")))
 	box.add_child(_spacer(8))
 	if run.event_due():
 		box.add_child(_button("Something on the ice", continue_pressed.emit, true))
-	elif run.pending_levels > 0:
+	elif run.pending_levels > 0 and run.cards_between():
 		box.add_child(_button("Pick upgrade", continue_pressed.emit, true))
 	else:
 		box.add_child(_button("Next stage", continue_pressed.emit, true))
@@ -1333,20 +1344,20 @@ func show_pick(run: Run) -> void:
 func show_end(run: Run, victory: bool, best_score: int, new_best: bool, rewards := {}) -> void:
 	# A victory's veil is light, like the title's: the colony is gathering behind it.
 	var box := _open(560, 0.5 if victory else 0.85)
-	box.add_child(_caps("   ·   ".join(PackedStringArray([_stage_name(run.stage)] + _run_tags(run)))))
+	box.add_child(_summary_caps("   ·   ".join(PackedStringArray([_stage_name(run.stage)] + _run_tags(run)))))
 	if victory:
 		box.add_child(_label("Iced in", 60, Palette.c("good")))
 	else:
 		box.add_child(_label("Out of mittens", 52, Palette.c("bad")))
 	box.add_child(_label(Run.thousands(run.score), 40, Palette.c("text")))
 	if new_best:
-		box.add_child(_caps("New best", Palette.c("xp")))
+		box.add_child(_summary_caps("New best", Palette.c("xp")))
 	elif best_score > 0:
-		box.add_child(_caps("Best  %s" % Run.thousands(best_score)))
+		box.add_child(_summary_caps("Best  %s" % Run.thousands(best_score)))
 	if rewards.get("notes", 0) > 0:
-		box.add_child(_caps("+%d field notes   ·   spend them at the camp" % rewards["notes"], Palette.c("good")))
+		box.add_child(_summary_caps("+%d field notes   ·   spend them at the camp" % rewards["notes"], Palette.c("good")))
 	for unlocked in rewards.get("unlocked", []):
-		box.add_child(_caps("Unlocked   ·   " + unlocked, Palette.c("xp")))
+		box.add_child(_summary_caps("Unlocked   ·   " + unlocked, Palette.c("xp")))
 	var seed_row := _seed_row(run)
 	seed_row.add_child(_share_button(run, victory))
 	box.add_child(seed_row)
@@ -1375,35 +1386,35 @@ func show_floe_result(run: Run, result: Dictionary) -> void:
 	buttons.add_theme_constant_override("separation", 16)
 	match run.mode:
 		"puzzle":
-			box.add_child(_caps("Puzzle %d of %d   ·   %s" % [run.puzzle + 1, Puzzles.count(), Puzzles.puzzle_name(run.puzzle)]))
+			box.add_child(_summary_caps("Puzzle %d of %d   ·   %s" % [run.puzzle + 1, Puzzles.count(), Puzzles.puzzle_name(run.puzzle)]))
 			box.add_child(_label("Huddled!" if cleared else "Out of mittens", 56, Palette.c("good") if cleared else Palette.c("bad")))
 			var stars: int = result.get("stars", 0)
 			box.add_child(StarRow.new(stars, 40.0))
-			box.add_child(_caps("%d of 3 stars   ·   walls %d   ·   par %d" % [stars, walls, Puzzles.par(run.puzzle)], Palette.c("xp") if stars > 0 else Color.TRANSPARENT))
+			box.add_child(_summary_caps("%d of 3 stars   ·   walls %d   ·   par %d" % [stars, walls, Puzzles.par(run.puzzle)], Palette.c("xp") if stars > 0 else Color.TRANSPARENT))
 			var best: Dictionary = result.get("best", {})
 			if result.get("new_best", false):
-				box.add_child(_caps("New best", Palette.c("xp")))
+				box.add_child(_summary_caps("New best", Palette.c("xp")))
 			elif not best.is_empty():
-				box.add_child(_caps("Best  %d stars in %d walls" % [best["stars"], best["walls"]]))
+				box.add_child(_summary_caps("Best  %d stars in %d walls" % [best["stars"], best["walls"]]))
 			var next := run.puzzle + 1
 			if cleared and next < Puzzles.count():
 				buttons.add_child(_button("Next puzzle", puzzle_pressed.emit.bind(next), true, 200))
 			buttons.add_child(_button("Retry", again_pressed.emit, not cleared or next >= Puzzles.count(), 160))
 			buttons.add_child(_button("Puzzles", title_pressed.emit, false, 160))
 		"custom":
-			box.add_child(_caps("Your floe   ·   test play"))
+			box.add_child(_summary_caps("Your floe   ·   test play"))
 			box.add_child(_label("Huddled!" if cleared else "Out of mittens", 56, Palette.c("good") if cleared else Palette.c("bad")))
 			var par := run.layout.par
 			var line := "Walls %d" % walls + ("   ·   par %d" % par if par > 0 else "")
 			if cleared and par > 0:
 				line += "   ·   %d stars" % Puzzles.stars(par, walls)
-			box.add_child(_caps(line))
+			box.add_child(_summary_caps(line))
 			buttons.add_child(_button("Back to editor", title_pressed.emit, true, 220))
 			buttons.add_child(_button("Retry", again_pressed.emit, false, 160))
 		"versus":
 			var versus := run.versus
 			var winner := versus.winner()
-			box.add_child(_caps("Hot-seat versus   ·   %d turns" % versus.turns))
+			box.add_child(_summary_caps("Hot-seat versus   ·   %d turns" % versus.turns))
 			var headline := "A draw" if winner < 0 else "%s wins" % Versus.player_name(winner)
 			box.add_child(_label(headline, 52, Palette.c("text") if winner < 0 else Palette.c("half_a" if winner == 0 else "half_b")))
 			var scores := HBoxContainer.new()
@@ -1411,9 +1422,9 @@ func show_floe_result(run: Run, result: Dictionary) -> void:
 			scores.add_theme_constant_override("separation", 48)
 			for player in 2:
 				var column := VBoxContainer.new()
-				column.add_child(_caps(Versus.player_name(player), Palette.c("half_a" if player == 0 else "half_b")))
+				column.add_child(_summary_caps(Versus.player_name(player), Palette.c("half_a" if player == 0 else "half_b")))
 				column.add_child(_label(Run.thousands(versus.scores[player]), 36, Palette.c("half_a" if player == 0 else "half_b")))
-				column.add_child(_caps("walls %d   ·   broken %d" % [versus.walls[player], versus.breaks[player]]))
+				column.add_child(_summary_caps("walls %d   ·   broken %d" % [versus.walls[player], versus.breaks[player]]))
 				scores.add_child(column)
 			box.add_child(scores)
 			buttons.add_child(_button("Rematch", versus_pressed.emit, true, 180))
@@ -1471,7 +1482,7 @@ func _seed_row(run: Run) -> Control:
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 14)
-	var label := _caps("Seed  %d" % run.run_seed)
+	var label := _summary_caps("Seed  %d" % run.run_seed)
 	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(label)
 	var copy := _button("Copy", func() -> void: pass, false, 90)
@@ -1574,7 +1585,7 @@ func show_editor(editor: Node) -> void:
 	kind_button.set_meta("setting", "kind")
 	var brush_button := _stepper(creature_row, ["Brush 1", "Brush 3"], func() -> int: return 0 if editor.brush_size == 1 else 1,
 		func(index: int) -> void: editor.brush_size = 1 if index == 0 else 3)
-	_compact(brush_button, 128)
+	_compact(brush_button, 100)
 	brush_button.set_meta("setting", "brush")
 	box.add_child(creature_row)
 	box.add_child(_caps("Rules"))
@@ -1730,7 +1741,7 @@ func _rule_stepper(grid: GridContainer, key: String, labels: Array, get_index: C
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.set_meta("setting", key)
 	grid.add_child(row)
-	return func() -> void: button.text = "‹  %s  ›" % labels[maxi(0, get_index.call())]
+	return func() -> void: button.text = labels[maxi(0, get_index.call())]
 
 
 ## Clears the screen for a panel docked at the right, with no veil: the field beside it stays
@@ -1865,8 +1876,7 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 	return toggle
 
 
-## A choice: a button showing "‹ name ›". Clicking it or pressing Enter steps to the next value;
-## Left and Right (or a right-click) step back and forward. `on_change` runs after each step.
+## A choice: a stepper (_stepper) showing the chosen option's name. `on_change` runs after each step.
 func _choice_row(row: HBoxContainer, entry: Dictionary, on_change := Callable()) -> Button:
 	var key: String = entry["key"]
 	var options: Array = entry["options"]
@@ -1879,18 +1889,42 @@ func _choice_row(row: HBoxContainer, entry: Dictionary, on_change := Callable())
 	return button
 
 
-## A button that steps through `labels`: `get_index` says which is chosen, `set_index` chooses one.
+## A value that steps through `labels`, between a ‹ button (back) and a › button (on), all three
+## added to `row`: `get_index` says which is chosen, `set_index` chooses one. Returns the value's
+## button, the one that takes focus: Left and Right (or a right-click) step it back and on, and
+## clicking it or pressing Enter steps on. The arrows are for the pointer and never take focus, so
+## keys and pads move between values as before. The caller sizes the value's button; the arrows
+## follow its height, font size and horizontal sizing (_fit_stepper).
 func _stepper(row: HBoxContainer, labels: Array, get_index: Callable, set_index: Callable) -> Button:
+	var holder := HBoxContainer.new()
+	holder.add_theme_constant_override("separation", STEPPER_GAP)
+	holder.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var button := Button.new()
 	button.custom_minimum_size = Vector2(200, 36)
 	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var show_value := func() -> void:
-		button.text = "‹  %s  ›" % labels[maxi(0, get_index.call())]
+		button.text = labels[maxi(0, get_index.call())]
 	var step := func(by: int) -> void:
 		set_index.call(posmod(maxi(0, get_index.call()) + by, labels.size()))
 		show_value.call()
 		Audio.play("ui_select")
 	show_value.call()
+	var arrows: Array[Button] = []
+	for by in [-1, 1]:
+		var arrow := Button.new()
+		arrow.text = "‹" if by < 0 else "›"
+		arrow.focus_mode = Control.FOCUS_NONE
+		arrow.size_flags_vertical = Control.SIZE_FILL
+		arrow.custom_minimum_size = Vector2(STEPPER_ARROW, 0)
+		arrow.tooltip_text = "Previous" if by < 0 else "Next"
+		arrow.set_meta("step", by)
+		arrow.pressed.connect(step.bind(by))
+		arrows.append(arrow)
+	holder.add_child(arrows[0])
+	holder.add_child(button)
+	holder.add_child(arrows[1])
+	row.add_child(holder)
+	_fit_stepper.call_deferred(holder, button, arrows)
 	button.pressed.connect(step.bind(1))
 	button.gui_input.connect(func(event: InputEvent) -> void:
 		var by := 0
@@ -1904,8 +1938,30 @@ func _stepper(row: HBoxContainer, labels: Array, get_index: Callable, set_index:
 			button.accept_event()
 			step.call(by))
 	_wire_sounds(button, false)
-	row.add_child(button)
 	return button
+
+
+## Once the caller has sized a stepper's value button: the holder takes its horizontal sizing (so
+## a value set to fill its row still does, arrows included), the arrows its font size and its
+## setting key (for the test state), and compact arrows are narrower.
+func _fit_stepper(holder: HBoxContainer, button: Button, arrows: Array[Button]) -> void:
+	if not is_instance_valid(holder):
+		return
+	holder.size_flags_horizontal = button.size_flags_horizontal
+	var compact := button.custom_minimum_size.y <= 34.0
+	for arrow in arrows:
+		if button.has_theme_font_size_override("font_size"):
+			arrow.add_theme_font_size_override("font_size", button.get_theme_font_size("font_size"))
+		if compact:
+			# The button's own side margins would hold it wider than its arrow needs.
+			arrow.custom_minimum_size.x = STEPPER_ARROW_COMPACT
+			for style_name in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+				var style := arrow.get_theme_stylebox(style_name).duplicate() as StyleBox
+				style.content_margin_left = 0.0
+				style.content_margin_right = 0.0
+				arrow.add_theme_stylebox_override(style_name, style)
+		if button.has_meta("setting"):
+			arrow.set_meta("setting_step", button.get_meta("setting"))
 
 
 ## "Stage 7", or "Endless 3" for stage 15.
@@ -2008,6 +2064,17 @@ func _caps(text: String, color := Color.TRANSPARENT) -> Label:
 	label.uppercase = true
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	label.add_theme_font_override("font", UiStyle.caps())
+	return label
+
+
+## A line of a results screen (a stage cleared, a run's end, a floe's result): spaced capitals,
+## larger and in the text colour, with a heavier outline, so they read over the sea through the
+## veil (the dim teal of _caps was close to the water's).
+func _summary_caps(text: String, color := Color.TRANSPARENT) -> Label:
+	var label := _caps(text, Palette.c("text") if color == Color.TRANSPARENT else color)
+	label.add_theme_font_size_override("font_size", SUMMARY_CAPS_SIZE)
+	label.add_theme_color_override("font_outline_color", Color(Palette.c("ink"), 0.85))
+	label.add_theme_constant_override("outline_size", 6)
 	return label
 
 
@@ -2296,7 +2363,7 @@ func _collect_controls(node: Node, found: Array) -> void:
 				entry["route"] = control.get_meta("route")
 			if control.has_meta("price"):
 				entry["price"] = control.get_meta("price")
-			for meta in ["unlock", "bestiary", "leader", "puzzle", "tool", "share"]:
+			for meta in ["unlock", "bestiary", "leader", "puzzle", "tool", "share", "step", "setting_step"]:
 				if control.has_meta(meta):
 					entry[meta] = control.get_meta(meta)
 			if child is LineEdit:

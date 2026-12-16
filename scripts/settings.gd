@@ -33,7 +33,7 @@ const SCHEMA: Array[Dictionary] = [
 	{"key": "ui_scale", "label": "Text size", "default": "1.0", "options": ["1.0", "1.25", "1.5"],
 		"option_labels": ["100%", "125%", "150%"]},
 	# The title's difficulty: the ladder's rungs (expedition_1 to _5) show once Progress unlocks them.
-	{"key": "difficulty", "label": "Difficulty", "default": "normal", "hidden": true,
+	{"key": "difficulty", "label": "Difficulty", "default": "relaxed", "hidden": true,
 		"options": ["relaxed", "normal", "expedition", "expedition_1", "expedition_2", "expedition_3", "expedition_4", "expedition_5"],
 		"option_labels": ["Relaxed", "Normal", "Expedition", "Expedition +1", "Expedition +2", "Expedition +3", "Expedition +4", "Expedition +5"]},
 ]

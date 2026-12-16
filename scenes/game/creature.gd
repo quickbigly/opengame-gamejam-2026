@@ -717,4 +717,6 @@ class Builder:
 		arrays[Mesh.ARRAY_INDEX] = indices
 		var result := ArrayMesh.new()
 		result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		# Kept for baking (Sea.Kept): reading a mesh back from the GPU stalls the web build.
+		result.set_meta(&"arrays", arrays)
 		return result

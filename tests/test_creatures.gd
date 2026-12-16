@@ -270,3 +270,48 @@ func test_a_lone_small_creature_gets_a_penguins_room() -> void:
 		if pen.balls.has(krill):
 			check_near(pen.limit, board.pen_limit_cells(), "a krill alone gets one penguin's room")
 	check_near(Board.room_weight(1.5), 1.5, "a walrus keeps its own")
+
+
+## The pack ice bakes its riders from the arrays Creature.Builder keeps (Sea.Kept), never reading
+## a mesh back from the GPU; the bake matches one made from the meshes themselves.
+func test_a_bake_from_kept_arrays_matches_the_meshes() -> void:
+	var root := Node3D.new()
+	var penguin := Creature.of_kind(Ball.Kind.BASIC, 1.3)
+	penguin.animate(0.0, 0.0, 0.0, true)
+	penguin.position = Vector3(0.4, 0.2, -0.3)
+	penguin.rotation.y = 0.7
+	penguin.scale = Vector3.ONE * 0.24
+	root.add_child(penguin)
+	var reference := SurfaceTool.new()
+	var stack: Array = [[root, Transform3D.IDENTITY]]
+	var parts := 0
+	while not stack.is_empty():
+		var top: Array = stack.pop_back()
+		for child in (top[0] as Node).get_children():
+			var part := child as Node3D
+			if part == null or not part.visible:
+				continue
+			var at: Transform3D = top[1] * part.transform
+			var instance := part as MeshInstance3D
+			if instance and instance.mesh:
+				check(instance.mesh.has_meta(&"arrays"), "%s keeps its arrays" % instance.name)
+				reference.append_from(instance.mesh, 0, at)
+				parts += 1
+			stack.append([part, at])
+	check(parts > 1, "a penguin has parts to bake")
+	var want := reference.commit().surface_get_arrays(0)
+	var got := Sea._baked(root).surface_get_arrays(0)
+	check_equal((got[Mesh.ARRAY_VERTEX] as PackedVector3Array).size(), (want[Mesh.ARRAY_VERTEX] as PackedVector3Array).size(), "as many vertices")
+	check_equal(got[Mesh.ARRAY_VERTEX], want[Mesh.ARRAY_VERTEX], "in the same places")
+	# The GPU copy keeps normals packed (octahedral), so they come back a little off; the kept
+	# ones are exact.
+	var worst := 0.0
+	var got_normals: PackedVector3Array = got[Mesh.ARRAY_NORMAL]
+	var want_normals: PackedVector3Array = want[Mesh.ARRAY_NORMAL]
+	check_equal(got_normals.size(), want_normals.size(), "a normal each")
+	for i in mini(got_normals.size(), want_normals.size()):
+		worst = maxf(worst, got_normals[i].distance_to(want_normals[i]))
+	check(worst < 0.01, "facing the same ways (worst %.4f apart)" % worst)
+	check_equal(got[Mesh.ARRAY_COLOR], want[Mesh.ARRAY_COLOR], "the same colours")
+	check_equal(got[Mesh.ARRAY_INDEX], want[Mesh.ARRAY_INDEX], "the same triangles")
+	root.free()

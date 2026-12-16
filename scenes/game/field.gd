@@ -467,7 +467,7 @@ func _emit(event: Dictionary) -> void:
 		if run.has("streak") and run.streak >= 2:
 			text += "   Streak ×%d" % run.streak
 		_float(text, at, Palette.c("text"), 18)
-	if run.level > level_before and not run.is_one_floe():
+	if run.level > level_before and not run.is_one_floe() and run.cards_between():
 		Audio.play("level_up")
 		var bar := _xp_bar_rect()
 		_float("Level up!", bar.get_center() + Vector2(0, 90), Palette.c("xp"), 20)
@@ -1285,7 +1285,7 @@ func _draw() -> void:
 	if board.fog:
 		_draw_fog()
 	if run:
-		if not run.is_one_floe():
+		if not run.is_one_floe() and run.cards_between():
 			_draw_xp_bar()
 
 
@@ -1313,18 +1313,8 @@ func _redraw_layers() -> void:
 		_under_layer.queue_redraw()
 		if waited < LAYERS_WAIT_MOST * 2:
 			return
-	var meters := ""
-	if board and run and not TestHooks.planted("no_meter") and not menu_open:
-		# Placed on one frame and drawn on the next (each a few milliseconds on the web).
-		if _place_meters() and waited < LAYERS_WAIT_MOST * 2:
-			return
-		meters = "%s %s" % [_meter_key, Palette.colorblind]
-		for pen in board.pens:
-			meters += " %d %d %.3f %s %s" % [pen.region, pen.area, pen.limit, _shows_locked(pen.locked), _meter_at.get(pen.region, pen.centroid)]
+	# (The pen meters' layer draws nothing now: the pen line is in the HUD.)
 	_layers_waited = 0
-	if meters != _meters_drawn:
-		_meters_drawn = meters
-		_meters_layer.queue_redraw()
 
 
 func _draw_under_layer() -> void:
@@ -1925,7 +1915,8 @@ func _draw_fog() -> void:
 
 ## Marks on the ice under the creatures. The 3D board draws each creature (its shape is its
 ## mark, so kinds never read by colour alone); a puffin also kicks up snow behind it, a walrus
-## sits in a dashed halo, and a frozen creature in a ring of frost.
+## sits in a dashed halo only with High-contrast creatures on, and a frozen creature in a ring of
+## frost.
 ## High-contrast creatures (Settings) draws the marks solid and bolder, in ink where the ice is pale.
 func _draw_balls() -> void:
 	var frozen := board.is_frozen()
@@ -1943,10 +1934,13 @@ func _draw_balls() -> void:
 				for i in 3:
 					var alpha := 1.0 - i * 0.15 if contrast else 0.8 - i * 0.22
 					_draw_dot(floor_at - heading * r * (1.8 + i * 1.2), r * (0.5 - i * 0.12) * (1.3 if contrast else 1.0), Color(mark, alpha))
-			Ball.Kind.BIG:
+			Ball.Kind.BIG when contrast:
+				# Only with High-contrast creatures: the walrus model already reads as itself, and
+				# a halo under him the whole stage looked like a stray effect (playtest).
 				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true, width)
-			Ball.Kind.BULL:
-				# A double ring: he counts as 3 and won't share.
+			Ball.Kind.BULL when contrast:
+				# A double ring, with High-contrast creatures only (like the walrus's): he counts as 3
+				# and won't share.
 				_draw_floor_ring(ball.position, ball.radius + 0.3, Color(mark, 0.95), true, width)
 				_draw_floor_ring(ball.position, ball.radius + 0.75, Color(mark, 0.95), false, width)
 		if frozen:
@@ -2007,28 +2001,55 @@ func _shows_locked(locked: bool) -> bool:
 	return locked and not TestHooks.planted("hide_locks")
 
 
-func _draw_pen_meters(ci: CanvasItem) -> void:
-	_place_meters()
+## Nothing on the ice: how big an open pen is against its limit is a line in the HUD
+## (_draw_pen_line), since a number chip in the middle of the floe was in the way and said nothing
+## about what it counted, and a locked pen shows by its rim and its sleeping creatures, not a
+## padlock (playtest). The meters' places are still worked out, for the test state.
+func _draw_pen_meters(_ci: CanvasItem) -> void:
+	pass
+
+
+## The open pen nearest to locking (its limit the largest share of its area) and how many other
+## pens are open: [pen or null, others].
+func _pen_to_show() -> Array:
+	var best: Board.Pen = null
+	var open := 0
 	for pen in board.pens:
-		var limit := floori(pen.limit)
-		var shown_locked := _shows_locked(pen.locked)
-		var color := Palette.c("good") if shown_locked else Palette.c("text")
-		var at: Vector2 = _meter_at.get(pen.region, _to_screen(pen.centroid))
-		var text := "%d / %d" % [pen.area, limit]
-		# A small leaning slab of dark ice, its underside green once the pen locks.
-		var font := UiStyle.heading()
-		var width := maxf(64.0, font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 22.0)
-		var chip := Rect2(at + Vector2(-width * 0.5, -13.0), Vector2(width, 28.0))
-		var side := Palette.c("good") if shown_locked else Color(Palette.c("ink"), 0.6)
-		UiStyle.draw_slab(ci, chip, Color(Palette.c("ink"), 0.85), side, 3)
-		ci.draw_string(font, at + Vector2(-width * 0.5, 3.0), text, HORIZONTAL_ALIGNMENT_CENTER, width, 14, color)
-		# How close it is to fitting: full when area <= limit.
-		var bar := Rect2(chip.position + Vector2(11.0, 17.0), Vector2(width - 22.0, 3.0))
-		var fill := clampf(pen.limit / maxf(1.0, pen.area), 0.0, 1.0)
-		ci.draw_rect(bar, Color(Palette.c("text_dim"), 0.3))
-		ci.draw_rect(Rect2(bar.position, Vector2(maxf(3.0, bar.size.x * fill), bar.size.y)), color if shown_locked else Palette.c("xp"))
-		if shown_locked:
-			_draw_lock_icon(at + Vector2(0, -24), Palette.c("good"), ci)
+		if _shows_locked(pen.locked):
+			continue
+		open += 1
+		if best == null or pen.limit / maxf(1.0, pen.area) > best.limit / maxf(1.0, best.area):
+			best = pen
+	return [best, maxi(0, open - 1)]
+
+
+## The pen line's words, or "" when no pen is open (or the no_meter plant is on).
+func _pen_line_text() -> String:
+	if board == null or TestHooks.planted("no_meter"):
+		return ""
+	var shown := _pen_to_show()
+	var pen: Board.Pen = shown[0]
+	if pen == null:
+		return ""
+	var text := "Ice left %s  ·  locks at %s" % [Run.thousands(pen.area), Run.thousands(floori(pen.limit))]
+	if shown[1] > 0:
+		text += "  ·  +%d more pen%s" % [shown[1], "" if shown[1] == 1 else "s"]
+	return text
+
+
+## Under the huddle count: how much ice the open pen nearest to locking has, the most it may have
+## to lock, and a bar that fills as it shrinks toward that.
+func _draw_pen_line(ci: CanvasItem) -> void:
+	var text := _pen_line_text()
+	if text == "":
+		return
+	var pen: Board.Pen = _pen_to_show()[0]
+	var view := _hud_view()
+	UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, PEN_LINE_Y), text, Palette.c("text"), 500.0, HORIZONTAL_ALIGNMENT_CENTER, 12)
+	var bar := Rect2(Vector2(view.x * 0.5 - PEN_BAR_WIDTH * 0.5, PEN_LINE_Y + 8.0), Vector2(PEN_BAR_WIDTH, 3.0))
+	var fill := clampf(pen.limit / maxf(1.0, pen.area), 0.0, 1.0)
+	ci.draw_rect(bar, Color(Palette.c("text_dim"), 0.3))
+	ci.draw_rect(Rect2(bar.position, Vector2(maxf(3.0, bar.size.x * fill), bar.size.y)), Palette.c("xp"))
 
 
 ## Puts each pen's meter at the open cell nearest its centre that has room around it (5 by 3
@@ -2053,8 +2074,6 @@ func _place_meters() -> bool:
 		path.length = path.target_length(board.grid)
 		paths.append(path.rect())
 	_meter_at.clear()
-	if TestHooks.planted("meter_at_centre"):
-		return true
 	# The floor maps to the canvas affinely, so a cell's box there is one box moved along.
 	var origin := _to_screen(Vector2.ZERO)
 	var step_x := _to_screen(Vector2.RIGHT) - origin
@@ -2177,15 +2196,15 @@ func _meter_on_walls(at: Vector2, drawn: Array) -> bool:
 
 
 ## A small padlock, the mark of a locked pen.
-func _draw_lock_icon(centre: Vector2, color: Color, ci: CanvasItem = self) -> void:
-	var icon := Sprites.icon("lock", 20.0, color)
-	ci.draw_texture(icon, centre - icon.get_size() * 0.5)
-
-
 ## The HUD: bare readings in the screen's corners, no panels. Lives top left, how many are
 ## huddled top centre, score and stage top right, experience as a hairline along the top edge;
 ## the controls bottom left (unless hidden), the active ability bottom right.
 const HUD_MARGIN := 24.0
+## The pen line under the huddle count (_draw_pen_line), and its bar's width. What sits under it
+## (the wind, a replay's or versus turn's words) starts PEN_LINE_ROOM further down.
+const PEN_LINE_Y := 52.0
+const PEN_BAR_WIDTH := 220.0
+const PEN_LINE_ROOM := 26.0
 
 
 ## Experience: full and pulsing while upgrades wait. Drawn with the field each frame (it pulses).
@@ -2211,7 +2230,7 @@ func _hud_key() -> String:
 		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage(),
 		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor"),
 		_boss_line()[0], run.mutators()] + " %s %s %s %s %s %s %s %d %s %s" % [touch_mode, touch_armed, replay_label, replay_speed, ghost != null, str(run.versus.scores) + str(run.versus.turn) + str(run.versus.walls_left()) if run.versus else "",
-		key_vertical, board.walls_started, key_diagonal, run.puzzle]
+		key_vertical, board.walls_started, key_diagonal, run.puzzle] + " " + _pen_line_text()
 
 
 func _draw_hud_layer() -> void:
@@ -2277,15 +2296,7 @@ func _draw_hud(ci: CanvasItem) -> void:
 		UiStyle.draw_caps(ci, Vector2(x, 34), text, c_dim)
 		x += UiStyle.caps().get_string_size(text.to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 16.0
 
-	# Huddled: a padlock and the count, green once everyone's in.
-	var locked := board.locked_count()
-	var all_in := locked == board.balls.size()
-	var count := "%d / %d" % [locked, board.balls.size()]
-	var count_width := heading.get_string_size(count, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
-	var left := view.x * 0.5 - (count_width + 26.0) * 0.5
-	var lock := Sprites.icon("lock", 20.0, Palette.c("good") if all_in else c_dim)
-	ci.draw_texture(lock, Vector2(left, 20))
-	UiStyle.draw_text(ci, Vector2(left + 26.0, 39), count, heading, 24, Palette.c("good") if all_in else c_text)
+	_draw_huddle_count(ci)
 
 	# Score, with the stage over it.
 	var right := view.x - HUD_MARGIN
@@ -2310,9 +2321,9 @@ func _draw_hud(ci: CanvasItem) -> void:
 		UiStyle.draw_text(ci, Vector2(right - 300.0, 46), Run.thousands(run.score), heading, 26, c_text, 300.0, HORIZONTAL_ALIGNMENT_RIGHT)
 	# Wind: an arrow the way it blows, as drawn, under the huddle count.
 	if board.wind_on:
-		var centre := Vector2(view.x * 0.5 + 30.0, 64.0)
+		var centre := Vector2(view.x * 0.5 + 30.0, 64.0 + PEN_LINE_ROOM)
 		var way := (_to_screen(Vector2(10, 10) + board.wind) - _to_screen(Vector2(10, 10))).normalized()
-		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 50.0, 70.0), "Wind", c_dim)
+		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 50.0, 70.0 + PEN_LINE_ROOM), "Wind", c_dim)
 		ci.draw_line(centre - way * 12.0, centre + way * 12.0, c_text, 3.0)
 		ci.draw_line(centre + way * 12.0, centre + way * 12.0 - way.rotated(0.55) * 8.0, c_text, 3.0)
 		ci.draw_line(centre + way * 12.0, centre + way * 12.0 - way.rotated(-0.55) * 8.0, c_text, 3.0)
@@ -2326,7 +2337,8 @@ func _draw_hud_play(ci: CanvasItem) -> void:
 		var versus := run.versus
 		var left_walls := versus.walls_left()
 		var turn_text := "%s  ·  %d wall%s left this turn" % [Versus.player_name(versus.turn), left_walls, "" if left_walls == 1 else "s"]
-		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, 66), turn_text, _crew_color(versus.turn), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
+		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, 66 + PEN_LINE_ROOM), turn_text, _crew_color(versus.turn), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
+		_draw_pen_line(ci)
 		return
 	var right := view.x - HUD_MARGIN
 	# The stage's goal under the score: dim while open, green once met, red once out of reach,
@@ -2358,7 +2370,8 @@ func _draw_hud_play(ci: CanvasItem) -> void:
 	elif ghost:
 		under = "Ghost  ·  today's best run"
 	if under != "":
-		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, 66 if not board.wind_on else 88), under, Palette.c("ghost"), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
+		UiStyle.draw_caps(ci, Vector2(view.x * 0.5 - 250.0, (66 if not board.wind_on else 88) + PEN_LINE_ROOM), under, Palette.c("ghost"), 500.0, HORIZONTAL_ALIGNMENT_CENTER)
+	_draw_pen_line(ci)
 	_draw_active(ci)
 
 
@@ -2375,13 +2388,22 @@ func _draw_versus_hud(ci: CanvasItem) -> void:
 		var label := Versus.player_name(player) + ("  ·  your turn" if mine else "")
 		UiStyle.draw_caps(ci, Vector2(x, 20), label, _crew_color(player) if mine else Palette.c("text_dim"), 300.0, align)
 		UiStyle.draw_text(ci, Vector2(x, 46), Run.thousands(versus.scores[player]), heading, 26, _crew_color(player), 300.0, align)
-	var locked := board.locked_count()
-	var count := "%d / %d" % [locked, board.balls.size()]
+	_draw_huddle_count(ci)
+
+
+## Top centre: a penguin and how many creatures are huddled of how many are on the floe, green once
+## everyone's in.
+func _draw_huddle_count(ci: CanvasItem) -> void:
+	var view := _hud_view()
+	var heading := UiStyle.heading()
+	var huddled := board.locked_count()
+	var all_in := huddled == board.balls.size()
+	var count := "%d / %d" % [huddled, board.balls.size()]
 	var count_width := heading.get_string_size(count, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
-	var left := view.x * 0.5 - (count_width + 26.0) * 0.5
-	var all_in := locked == board.balls.size()
-	ci.draw_texture(Sprites.icon("lock", 20.0, Palette.c("good") if all_in else Palette.c("text_dim")), Vector2(left, 20))
-	UiStyle.draw_text(ci, Vector2(left + 26.0, 39), count, heading, 24, Palette.c("good") if all_in else Palette.c("text"))
+	var penguin := Sprites.icon("penguin", 26.0)
+	var left := view.x * 0.5 - (count_width + penguin.get_width() + 6.0) * 0.5
+	ci.draw_texture(penguin, Vector2(left, 16))
+	UiStyle.draw_text(ci, Vector2(left + penguin.get_width() + 6.0, 39), count, heading, 24, Palette.c("good") if all_in else Palette.c("text"))
 
 
 ## The HUD's boss line: [text, colour]; text "" when there's no boss.
@@ -2692,7 +2714,7 @@ func _draw_edge_cues(ci: CanvasItem) -> void:
 		ci.draw_texture_rect(DISC, Rect2(at - Vector2.ONE * radius, Vector2.ONE * radius * 2.0), false, Color(Palette.c("ink"), 0.9 * alpha))
 		match cue["kind"]:
 			"lock":
-				var icon := Sprites.icon("lock", 20.0, Palette.c("good"))
+				var icon := Sprites.icon("penguin", 22.0)
 				ci.draw_texture(icon, at - icon.get_size() * 0.5, Color(1, 1, 1, alpha))
 			"shield":
 				var ring := PackedVector2Array()
@@ -2813,7 +2835,7 @@ func effects_state() -> Dictionary:
 		"flash": snappedf(_flash, 0.01), "particles": _particles.size() + _iso_board.shard_count(), "rings": _rings.size(),
 		"mittens": _mittens_state(),
 		"sweeping": _sweep.size(), "tip_box": _tip_rect_state(), "preview": _preview_mode,
-		"danger": _danger_count, "meters": _meter_state(), "cues": cues_state(), "touch": touch_state(),
+		"danger": _danger_count, "meters": _meter_state(), "pen_line": _pen_line_state(), "cues": cues_state(), "touch": touch_state(),
 		"direction_mark": _scaled_mark(), "key_cell": [key_cell.x, key_cell.y] if _keys_aim() else []}
 
 
@@ -2854,6 +2876,15 @@ func _meter_state() -> Array:
 		var chip := _meter_rect(_meter_at.get(pen.region, _to_screen(pen.centroid)))
 		found.append([roundi(chip.position.x), roundi(chip.position.y), roundi(chip.size.x), roundi(chip.size.y)])
 	return found
+
+
+## The pen line, for tests: its words ("" when none) and its rect on the canvas, [x, y, w, h].
+func _pen_line_state() -> Dictionary:
+	var text := _pen_line_text() if board != null and run != null else ""
+	var scale_by := Settings.ui_scale()
+	var view := _hud_view()
+	var rect := Rect2(Vector2(view.x * 0.5 - 250.0, PEN_LINE_Y - 12.0) * scale_by, Vector2(500.0, 24.0) * scale_by)
+	return {"text": text, "rect": [roundi(rect.position.x), roundi(rect.position.y), roundi(rect.size.x), roundi(rect.size.y)]}
 
 
 func _tip_rect_state() -> Array:

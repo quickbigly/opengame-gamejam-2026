@@ -106,7 +106,7 @@ func test_a_new_save_is_stamped() -> void:
 
 func test_settings_accept_the_ladder_rungs() -> void:
 	check_equal(Settings.sanitize("difficulty", "expedition_3"), "expedition_3", "a rung")
-	check_equal(Settings.sanitize("difficulty", "expedition_9"), "normal", "no such rung")
+	check_equal(Settings.sanitize("difficulty", "expedition_9"), "relaxed", "no such rung: the default")
 
 
 # --- Runs saved between stages ------------------------------------------------------------------

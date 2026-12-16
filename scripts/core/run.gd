@@ -56,7 +56,8 @@ const BOUNTIES := {
 	"big": "A wall that packs 120 cells or more",
 }
 
-## How hard the run is. limit and speed scale the stage table's huddle limit and creature speed;
+## How hard the run is. Relaxed is the casual one: no cards between stages (cards_between()).
+## limit and speed scale the stage table's huddle limit and creature speed;
 ## lives is how many mittens the run starts with and cap how many a clear tops up to.
 const DIFFICULTIES := {
 	"relaxed": {"label": "Relaxed", "limit": 1.4, "speed": 0.85, "lives": 5, "cap": 7},
@@ -333,6 +334,12 @@ static func this_week() -> String:
 ## Whether this run plays one floe and stops (a puzzle, the editor's floe, versus).
 func is_one_floe() -> bool:
 	return ONE_FLOE_MODES.has(mode)
+
+
+## Whether the run stops between stages for cards: upgrade picks, events and the route choice.
+## Relaxed is the casual difficulty and goes straight on from a clear to the next stage.
+func cards_between() -> bool:
+	return difficulty != "relaxed"
 
 
 ## Whether walls break without a mitten lost: Zen, and versus (where a break ends the turn).
@@ -828,7 +835,7 @@ func advance(next_route := 0) -> void:
 ## Whether an event waits after this clear: every EVENT_EVERY stages, never after the last one, and
 ## once per stage.
 func event_due() -> bool:
-	if stage % EVENT_EVERY != 0 or is_final_stage():
+	if not cards_between() or stage % EVENT_EVERY != 0 or is_final_stage():
 		return false
 	for entry in events:
 		if entry["stage"] == stage:

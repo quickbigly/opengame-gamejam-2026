@@ -16,9 +16,19 @@ export async function toScreen(page, screen, timeoutMs = 10000) {
   return h.until(page, s => s.screen === screen, { what: `screen ${screen}`, timeoutMs });
 }
 
-/** Title -> intro, by clicking "Start run" (or Enter on the focused button with keys). */
-export async function startRun(page, { keys = false } = {}) {
-  const s = await toScreen(page, "TITLE");
+/** Title -> intro, by clicking "Start run" (or Enter on the focused button with keys). The
+ * difficulty is set first with the stepper's › arrow: Normal unless asked (a fresh profile starts
+ * on Relaxed, which has no upgrade picks). */
+export async function startRun(page, { keys = false, difficulty = "Normal" } = {}) {
+  let s = await toScreen(page, "TITLE");
+  for (let i = 0; i < 10 && h.control(s, { setting: "difficulty" })?.text !== difficulty; i++) {
+    const next = s.controls.find(c => c.setting_step === "difficulty" && c.step === 1);
+    if (!next) break;
+    await h.clickAt(page, next.rect[0] + next.rect[2] / 2, next.rect[1] + next.rect[3] / 2);
+    await h.sleep(page, 120);
+    s = await h.state(page);
+  }
+  if (h.control(s, { setting: "difficulty" })?.text !== difficulty) throw new Error(`could not set the difficulty to ${difficulty}`);
   if (keys) await h.press(page, "Enter");
   else await h.clickControl(page, s, "Start run");
   return toScreen(page, "INTRO");
