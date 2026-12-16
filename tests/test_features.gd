@@ -28,11 +28,13 @@ func test_difficulty_scales_the_run() -> void:
 	check_equal(relaxed.lives, 5, "relaxed starts with 5")
 	check_equal(hard.lives, 2, "expedition starts with 2")
 	check_equal(relaxed.max_lives(), 7, "relaxed tops up to 7")
-	check_near(relaxed.pen_limit(), normal.pen_limit() * 1.4, "relaxed huddles are roomier")
+	check_near(relaxed.pen_limit(), normal.pen_limit() * 3.0, "relaxed huddles are roomier")
 	check_near(hard.pen_limit(), normal.pen_limit() * 0.9, "expedition huddles are tighter")
-	check_near(relaxed.ball_speed(), normal.ball_speed() * 0.85, "relaxed penguins are slower")
+	check_near(relaxed.ball_speed(), normal.ball_speed() * 0.8, "relaxed penguins are slower")
 	check_equal(Run.new(7, "nonsense").difficulty, "normal", "unknown difficulty falls back to normal")
 	check(relaxed.summary(false)["difficulty"] == "relaxed", "the summary records it")
+	check_near(relaxed.start_stage().room_cap, 0.9, "relaxed caps a whole-floe huddle")
+	check_near(normal.start_stage().room_cap, 0.0, "normal has no cap")
 
 
 func test_zen_never_takes_a_mitten() -> void:

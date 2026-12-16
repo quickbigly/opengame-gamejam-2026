@@ -70,15 +70,17 @@ The genre and its core verb (grow walls to trap bouncing balls) are classic arca
 
 The title picks a **difficulty** (`Run.DIFFICULTIES`); everything above is Normal.
 
-| Difficulty | Pen limit | Ball speed | Starting lives | Life cap |
-| --- | --- | --- | --- | --- |
-| Relaxed | ×1.4 | ×0.85 | 5 | 7 |
-| Normal | ×1 | ×1 | 3 | 5 |
-| Expedition | ×0.9 | ×1.08 | 2 | 5 |
+| Difficulty | Pen limit | Ball speed | Starting lives | Life cap | Room cap |
+| --- | --- | --- | --- | --- | --- |
+| Relaxed | ×3 | ×0.8 | 5 | 7 | 90% |
+| Normal | ×1 | ×1 | 3 | 5 | – |
+| Expedition | ×0.9 | ×1.08 | 2 | 5 | – |
+
+The room cap (`Board.room_cap`) holds a space with every creature in it to that share of the floe, so a generous pen limit never makes a stage that starts won (without it, ×1.9 or more already clears the Leopard Seal and the Storm before the first wall).
 
 Winning at Expedition opens the **difficulty ladder**, Expedition +1 to +5 (see Between runs).
 
-**Relaxed is the casual difficulty, and the default:** no cards between stages (no upgrade picks, no events, no route choice), so a clear goes straight on to the table's floe for the next stage, and the experience bar and level-ups don't show. After the last stage, Endless carries on the same way. (Its numbers below were tuned with upgrades in play, before it lost the cards.) Relaxed was tuned on the balance bot's newcomer profile to win at least 25% of runs and lose at most 10% on stage 1 (120 runs on seeds 1000–1119: 30% and 0%; Normal gives that profile 2% and 11%). The best score is kept per difficulty (`save.cfg` section `best` for Normal, `best_relaxed` and `best_expedition`).
+**Relaxed is the casual difficulty, and the default:** no cards between stages (no upgrade picks, no events, no route choice), so a clear goes straight on to the table's floe for the next stage, and the experience bar and level-ups don't show. After the last stage, Endless carries on the same way. Relaxed is tuned without cards for the balance bot's novice tier to win at least 25% of runs (`dev -Balance --difficulty=relaxed`, which skips the picks as the game does; 120 runs: 29% on seeds 1000–1119, 33% on 2000–2119, none lost on stage 1; average wins 98%). Its old numbers (×1.4, ×0.85, no cap) were tuned with upgrades in play and gave the novice 0% without them, losing on the Old Bull and the Leopard Seal. The best score is kept per difficulty (`save.cfg` section `best` for Normal, `best_relaxed` and `best_expedition`).
 
 **Modes** (`Run.mode`):
 - **Standard**: the run as described.

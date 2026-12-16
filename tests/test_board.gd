@@ -127,6 +127,18 @@ func test_a_shared_pen_allows_the_limit_per_ball() -> void:
 	check_equal(board.state, Board.State.CLEARED, "cleared")
 
 
+func test_room_cap_keeps_the_open_floe_from_counting() -> void:
+	var board := Board.new(0.5)
+	board.room_cap = 0.9
+	board.add_ball(_still_ball(5.5, 5.5))
+	board.add_ball(_still_ball(8.5, 25.5))
+	var area := board.grid.playable_area
+	check_near(board.pen_limit_cells(), area * 0.45, "two penguins share 90% of the floe")
+	check(not board.pens.is_empty() and not board.pens[0].locked, "the open floe isn't a huddle")
+	board.room_cap = 0.0
+	check_near(board.pen_limit_cells(), area * 0.5, "no cap: the limit as given")
+
+
 func test_a_half_whose_path_is_captured_finishes_with_it() -> void:
 	var board := Board.new(0.2)
 	board.add_ball(_still_ball(30.5, 15.5))

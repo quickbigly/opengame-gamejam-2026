@@ -54,8 +54,14 @@ param(
     [switch]$Editor,
     [switch]$Godot,
     [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$ExtraArgs
+    [object[]]$ExtraArgs
 )
+
+# PowerShell reads an unquoted comma as a list, so --tune=limit:1.4,lives:5 arrives as two items
+# (and as [string] they'd be joined with a space). Put the commas back, one string per argument.
+$ExtraArgs = if ($ExtraArgs) {
+    [string[]]@($ExtraArgs | ForEach-Object { if ($_ -is [System.Collections.IList]) { $_ -join ',' } else { "$_" } })
+} else { [string[]]@() }
 
 $ErrorActionPreference = 'Stop'
 

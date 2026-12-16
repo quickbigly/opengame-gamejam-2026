@@ -154,6 +154,9 @@ var halves: Array[WallHalf] = []
 var lives: int
 ## Each pen may hold up to this fraction of the playable area per ball.
 var pen_limit: float
+## The most of the floe one space holding every creature may have room for (0: no cap), so a
+## generous limit never lets the open floe count as a huddle.
+var room_cap := 0.0
 var state := State.PLAYING
 var regions: Grid.Regions
 var pens: Array[Pen] = []
@@ -411,7 +414,13 @@ func take_events() -> Array[Dictionary]:
 ## The pen limit for one ball, in cells: a share of the floe (what the Storm has left of it; a
 ## fault line's sinking doesn't count).
 func pen_limit_cells() -> float:
-	return pen_limit * (grid.playable_area - storm_sunk)
+	var limit := pen_limit
+	if room_cap > 0.0:
+		var weight := 0.0
+		for ball in balls:
+			weight += ball.weight
+		limit = minf(limit, room_cap / room_for(weight, has_bull(balls)))
+	return limit * (grid.playable_area - storm_sunk)
 
 
 func walls_building() -> int:

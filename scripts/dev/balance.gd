@@ -13,7 +13,7 @@ extends SceneTree
 ##   dev -Balance --no-terrain          stages without their igloos and breathing holes
 ##                                      (--no-terrain=igloos or =holes: just those)
 ##   dev -Balance --tune=limit:1.4,lives:5  replaces some of the difficulty's numbers (limit,
-##                                      speed, lives, cap), to try a tuning before setting it
+##                                      speed, lives, cap, room), to try a tuning before setting it
 ##   dev -Balance --stage=8:limit:0.06,balls:6  replaces some of a stage's numbers in the table
 ##   dev -Balance --mode=weekly         plays another mode: weekly (a different ISO week each run,
 ##                                      with its mutators), coop (two bots, one per crew), or
@@ -267,7 +267,7 @@ func _play(tier: String, seed_value: int, start_upgrades := {}) -> Dictionary:
 		if run.event_due():
 			run.open_event()
 			_play_event(run, picker)
-		if _no_upgrades:
+		if _no_upgrades or not run.cards_between():
 			run.pending_levels = 0
 		while run.pending_levels > 0:
 			run.open_offer()

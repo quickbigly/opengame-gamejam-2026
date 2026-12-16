@@ -23,7 +23,7 @@ dev -Balance --strength :: how much each upgrade helps, on paired seeds (--only=
 dev -Balance --difficulty=relaxed :: the same at another difficulty (docs/balance-relaxed.md); =expedition_3 for a ladder rung
 dev -Balance --leader=digger :: every run led by an expedition leader (docs/balance-progress.md)
 dev -Balance --locked :: a new player's pool: only what the unlock tree starts with
-dev -Balance --tune=limit:1.4,lives:5 :: try difficulty numbers (limit, speed, lives, cap) before setting them
+dev -Balance --tune=limit:1.4,lives:5 :: try difficulty numbers (limit, speed, lives, cap, room) before setting them
 dev -Balance --stage=8:limit:0.05,balls:7 :: try one stage's numbers before setting them in StageTable
 dev -Balance --no-terrain :: stages without igloos, breathing holes or hazards (=igloos or =holes for one)
 dev -Balance --mode=weekly :: another mode: weekly (a different ISO week a run), coop (two bots) or versus (who wins)

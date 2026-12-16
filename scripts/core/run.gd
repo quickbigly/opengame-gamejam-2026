@@ -58,11 +58,13 @@ const BOUNTIES := {
 
 ## How hard the run is. Relaxed is the casual one: no cards between stages (cards_between()).
 ## limit and speed scale the stage table's huddle limit and creature speed;
-## lives is how many mittens the run starts with and cap how many a clear tops up to.
+## lives is how many mittens the run starts with and cap how many a clear tops up to; room
+## (Board.room_cap, 0 for none) caps a huddle holding every creature at that share of the floe, so
+## a generous limit never makes a stage that starts won.
 const DIFFICULTIES := {
-	"relaxed": {"label": "Relaxed", "limit": 1.4, "speed": 0.85, "lives": 5, "cap": 7},
-	"normal": {"label": "Normal", "limit": 1.0, "speed": 1.0, "lives": 3, "cap": 5},
-	"expedition": {"label": "Expedition", "limit": 0.9, "speed": 1.08, "lives": 2, "cap": 5},
+	"relaxed": {"label": "Relaxed", "limit": 3.0, "speed": 0.8, "lives": 5, "cap": 7, "room": 0.9},
+	"normal": {"label": "Normal", "limit": 1.0, "speed": 1.0, "lives": 3, "cap": 5, "room": 0.0},
+	"expedition": {"label": "Expedition", "limit": 0.9, "speed": 1.08, "lives": 2, "cap": 5, "room": 0.0},
 }
 const DIFFICULTY_ORDER: Array[String] = ["relaxed", "normal", "expedition"]
 ## standard: a run as chosen. daily: today's shared seed, at Normal. zen: no mitten is ever
@@ -533,6 +535,7 @@ func start_stage() -> Board:
 	var grid := layout.make_grid() if layout else \
 		Grid.new(Grid.DEFAULT_WIDTH, Grid.DEFAULT_HEIGHT, floe_shape(), pool_count(), run_seed * 31 + stage, igloos, holes, hazards())
 	board = Board.new(pen_limit(), lives, grid)
+	board.room_cap = tuning()["room"]
 	if mode == "coop":
 		board.crews = 2
 	board.hazard_seed = hash([run_seed, stage, "hazards"])
