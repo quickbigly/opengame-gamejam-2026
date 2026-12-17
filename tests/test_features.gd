@@ -24,17 +24,45 @@ func test_difficulty_scales_the_run() -> void:
 	var normal := Run.new(7)
 	var relaxed := Run.new(7, "relaxed")
 	var hard := Run.new(7, "expedition")
-	check_equal(normal.lives, 3, "normal starts with 3 mittens")
-	check_equal(relaxed.lives, 5, "relaxed starts with 5")
-	check_equal(hard.lives, 2, "expedition starts with 2")
-	check_equal(relaxed.max_lives(), 7, "relaxed tops up to 7")
-	check_near(relaxed.pen_limit(), normal.pen_limit() * 3.0, "relaxed huddles are roomier")
-	check_near(hard.pen_limit(), normal.pen_limit() * 0.9, "expedition huddles are tighter")
-	check_near(relaxed.ball_speed(), normal.ball_speed() * 0.8, "relaxed penguins are slower")
+	check_equal(normal.lives, Run.DIFFICULTIES["normal"]["lives"], "normal's mittens")
+	check_equal(relaxed.lives, Run.DIFFICULTIES["relaxed"]["lives"], "relaxed's mittens")
+	check_equal(hard.lives, Run.DIFFICULTIES["expedition"]["lives"], "expedition's mittens")
+	check_equal(relaxed.max_lives(), Run.DIFFICULTIES["relaxed"]["cap"], "relaxed's cap")
+	for run in [normal, relaxed, hard]:
+		var numbers: Dictionary = Run.DIFFICULTIES[run.difficulty]
+		var row: Dictionary = StageTable.table(run.difficulty)[0]
+		check_near(run.pen_limit(), row["limit"] * numbers["limit"], run.difficulty + ": its tier's limit, scaled")
+		check_near(run.ball_speed(), row["speed"] * numbers["speed"], run.difficulty + ": its tier's speed, scaled")
 	check_equal(Run.new(7, "nonsense").difficulty, "normal", "unknown difficulty falls back to normal")
 	check(relaxed.summary(false)["difficulty"] == "relaxed", "the summary records it")
 	check_near(relaxed.start_stage().room_cap, 0.9, "relaxed caps a whole-floe huddle")
 	check_near(normal.start_stage().room_cap, 0.0, "normal has no cap")
+
+
+func test_no_stage_of_any_tier_starts_won() -> void:
+	for tier in Run.DIFFICULTY_ORDER:
+		for stage in range(1, StageTable.count() + 4):
+			var run := Run.new(1003, tier)
+			run.stage = stage
+			var board := run.start_stage()
+			board.step()
+			check_equal(board.state, Board.State.PLAYING, "%s stage %d needs a wall" % [tier, stage])
+
+
+func test_each_tier_plays_its_own_twelve_stages() -> void:
+	for tier in Run.DIFFICULTY_ORDER:
+		check_equal(StageTable.table(tier).size(), StageTable.count(), tier + " has twelve stages")
+		var run := Run.new(3, tier)
+		for stage in range(1, StageTable.count() + 1):
+			run.stage = stage
+			check_equal(run.ball_count(), StageTable.table(tier)[stage - 1]["balls"], "%s stage %d's creatures" % [tier, stage])
+	check(StageTable.table("relaxed")[0]["balls"] < StageTable.table("expedition")[0]["balls"], "tier 1 starts gentler than tier 3")
+	var bosses := []
+	for row in StageTable.table("expedition"):
+		bosses.append(row.get("boss", ""))
+	check_equal(bosses[3], "bull", "tier 3's first boss")
+	check_equal(bosses[7], "leopard", "tier 3's second")
+	check_equal(bosses[11], "storm", "tier 3's last")
 
 
 func test_zen_never_takes_a_mitten() -> void:
@@ -122,129 +150,20 @@ func test_a_far_pass_is_not_a_near_miss() -> void:
 	board.start_wall(Vector2i(12, 16), true)
 	check(_events_of(_run_steps(board, 2.0), "near_miss").is_empty(), "two cells off is not close")
 
-
-func test_goals_come_from_the_seed_from_stage_two() -> void:
-	check(StageGoals.roll(5, 1, 1).is_empty(), "no goal on stage 1")
-	var goal := StageGoals.roll(5, 4, 3)
-	check(not goal.is_empty(), "a goal on stage 4")
-	check_equal(StageGoals.roll(5, 4, 3), goal, "the same seed and stage give the same goal")
-	var ids := {}
-	for seed_value in 40:
-		ids[StageGoals.roll(seed_value, 3, 2)["id"]] = true
-	check_equal(ids.size(), StageGoals.IDS.size(), "every kind of goal turns up")
-	check_equal(StageGoals.roll(1, 6, 4).get("text", "") != "", true, "each goal has text")
-
-
-func test_goal_checks() -> void:
-	var walls := {"id": "few_walls", "target": 5}
-	check(StageGoals.met(walls, 5, 2, 0, []), "five walls is within five")
-	check(not StageGoals.met(walls, 6, 0, 0, []), "six isn't")
-	check(StageGoals.met({"id": "no_loss"}, 9, 0, 0, []), "no mittens lost")
-	check(not StageGoals.met({"id": "no_loss"}, 9, 1, 0, []), "one lost")
-	check(StageGoals.met({"id": "combo"}, 9, 1, 2, []), "two spaces in one wall")
-	var pen := Board.Pen.new()
-	pen.area = 40
-	pen.limit = 100.0
-	check(StageGoals.met({"id": "snug"}, 9, 1, 1, [pen]), "a huddle at 40% of its limit")
-	pen.area = 60
-	check(not StageGoals.met({"id": "snug"}, 9, 1, 1, [pen]), "60% is too roomy")
-
-
-func test_meeting_a_goal_pays_experience() -> void:
-	var progress := []
-	for with_goal in [false, true]:
-		var run := Run.new(11)
-		run.stage = 2
-		run.start_stage()
-		run.goal = {"id": "no_loss", "target": 0, "text": "Lose no mittens"} if with_goal else {}
-		var breakdown := run.finish_stage()
-		check_equal(breakdown["goal_met"], with_goal, "the breakdown says whether it was met")
-		progress.append(run.level + run.xp / run.xp_needed())
-	check(progress[1] - progress[0] > Run.GOAL_XP_SHARE * 0.8, "a share of a level more")
-	var counted := Run.new(11)
-	counted.stage = 2
-	counted.start_stage()
-	counted.goal = {"id": "no_loss", "target": 0, "text": "Lose no mittens"}
-	counted.finish_stage()
-	check_equal(counted.goals_met, 1, "the run counts it")
-	check(counted.history[-1]["goal_met"], "and the history records it")
-
-
-func test_banish_takes_an_upgrade_out_of_the_pool() -> void:
-	var run := Run.new(21)
-	run.open_offer()
-	var gone := run.offer[0]
-	check(run.banish(0), "banished")
-	check(run.offer[0] != gone, "a new card took its place")
-	var unique := {}
-	for id in run.offer:
-		unique[id] = true
-	check_equal(unique.size(), run.offer.size(), "no card twice")
-	for i in 60:
-		run.open_offer()
-		check(not run.offer.has(gone), "never offered again")
-	check(run.banish(0), "a second banish")
-	check(not run.banish(0), "but only two a run")
-
-
-func test_hot_streak_grows_until_a_knock() -> void:
-	var run := Run.new(4)
-	run.upgrades["streak"] = 1
-	run.start_stage()
-	for id in 3:
-		run.handle_event({"type": "wall_finished", "wall_id": id, "cells": 0, "regions": 0, "solid": 2})
-	check_equal(run.streak, 3, "three walls in a row")
-	check_near(run.streak_multiplier(), 1.0 + 2.0 * Run.STREAK_STEP, "the third scores two steps more")
-	run.streak = 50
-	check_near(run.streak_multiplier(), Run.STREAK_MAX, "up to the cap")
-	run.streak = 3
-	run.handle_event({"type": "half_broken", "wall_id": 3, "rect": Rect2(), "spared": false, "costs_life": true})
-	run.handle_event({"type": "wall_finished", "wall_id": 3, "cells": 0, "regions": 0, "solid": 1})
-	check_equal(run.streak, 0, "a knocked wall resets it and doesn't count")
-	var plain := Run.new(4)
-	plain.streak = 5
-	check_near(plain.streak_multiplier(), 1.0, "no bonus without Hot Streak")
-
-
-func test_mitten_insurance_pays_out() -> void:
-	var run := Run.new(8)
-	run.upgrades["insurance"] = 1
-	run.start_stage()
-	var picks := run.pending_levels
-	for id in 2:
-		run.handle_event({"type": "half_broken", "wall_id": id, "rect": Rect2(), "spared": false, "costs_life": true})
-	check_equal(run.pending_levels, picks + 1, "a bonus pick for the stage's first mitten only")
-	run.open_offer()
-	check_equal(run.rerolls_left, Run.BASE_REROLLS + 2, "and a reroll for each")
-	run.open_offer()
-	check_equal(run.rerolls_left, Run.BASE_REROLLS, "only that once")
-
-
-func test_overflow_counts_the_huddle_bonus_again() -> void:
-	var xp := []
-	for held in [false, true]:
-		var run := Run.new(9)
-		if held:
-			run.upgrades["overflow"] = 1
-		run.start_stage()
-		run.board.pen_limit = 5.0  # huddles with far more room than they use: a big bonus
-		run.board._update_pens()
-		run.finish_stage()
-		xp.append(run.xp + run.level * 100000.0)
-	check(xp[1] > xp[0], "more experience with Overflow")
-
-
 func test_change_text_for_stacking_upgrades() -> void:
 	check_equal(Upgrades.change_text("quick_build", 0), "Dig speed ×1.00 → ×1.20", "first stack")
 	check_equal(Upgrades.change_text("greed", 2), "Points +30% → +45%", "third stack")
 	check_equal(Upgrades.change_text("stun", 0), "", "nothing for one-offs")
-	check_equal(Upgrades.change_text("spare", 0, Run.new(1, "relaxed")), "Mitten cap 7 → 8", "uses the run's cap")
+	check_equal(Upgrades.change_text("spare", 0, Run.new(1, "relaxed")), "Mitten cap 8 → 9", "uses the run's cap")
 
 
-func test_new_upgrades_are_in_the_catalogue() -> void:
-	for id in ["long_handles", "overflow", "streak", "insurance", "whistle", "blizzard"]:
-		check(not Upgrades.find(id).is_empty(), id + " exists")
-	check(Upgrades.is_active("whistle") and Upgrades.is_active("blizzard"), "two new actives")
+func test_the_catalogue_is_plain_passives() -> void:
+	for upgrade in Upgrades.ALL:
+		check(not upgrade.get("active", false), upgrade["id"] + " is no active")
+		check(not upgrade.has("needs") and not upgrade.get("cost") is String, upgrade["id"] + " is no evolution or trade-off")
+		check(upgrade["rarity"] <= Upgrades.Rarity.EPIC, upgrade["id"] + " is Common, Rare or Epic")
+	for id in ["crossbeam", "freeze", "repel", "reroll", "insurance", "bounty", "two_slots"]:
+		check(Upgrades.find(id).is_empty(), id + " is gone")
 	var run := Run.new(2)
 	run.upgrades["long_handles"] = 2
 	run.start_stage()

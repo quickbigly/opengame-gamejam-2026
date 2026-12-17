@@ -123,6 +123,9 @@ const SCENT_RANGE := 14.0
 ## ...and they slow to this while they sniff (the pull alone measured -0.4 stages).
 const SCENT_SLOW := 0.6
 const DOMINO_OVER := 0.75
+## A run's most_huddle: a generous limit stacked with perks once made the open floe count as a
+## huddle, so the stage cleared before it was played.
+const MOST_HUDDLE := 0.5
 const CROWD_WARMTH := 0.15
 ## Crowd Warmth counts this many creatures after the first at most (past it, a krill swarm's whole
 ## floe was room enough to clear stage 11 before a wall was dug).
@@ -157,6 +160,12 @@ var pen_limit: float
 ## The most of the floe one space holding every creature may have room for (0: no cap), so a
 ## generous limit never lets the open floe count as a huddle.
 var room_cap := 0.0
+## Whether the stage may never start won (a run's stage, not a showcase or a test board): until the
+## first wall is started, if every creature's space would huddle, none does.
+var never_starts_won := false
+## The most of the floe any one space may huddle at, after every bonus (difficulty, Roomy Huddles,
+## Crowd Warmth, Close Enough, Domino); 0 for no cap (a showcase's colony huddles the whole isle).
+var most_huddle := 0.0
 var state := State.PLAYING
 var regions: Grid.Regions
 var pens: Array[Pen] = []
@@ -409,6 +418,18 @@ func take_events() -> Array[Dictionary]:
 	var events := _events
 	_events = []
 	return events
+
+
+## The most cells any one space may huddle at (most_huddle of what the Storm has left of the
+## floe), or INF with no cap.
+func most_huddle_cells() -> float:
+	return most_huddle * (grid.playable_area - storm_sunk) if most_huddle > 0.0 else INF
+
+
+## The area at which a space with this limit locks: over it by Close Enough's share, never past
+## most_huddle_cells().
+func lock_area(limit: float) -> float:
+	return minf(limit * (1.0 + auto_lock), most_huddle_cells())
 
 
 ## The pen limit for one ball, in cells: a share of the floe (what the Storm has left of it; a
@@ -1791,21 +1812,29 @@ func _update_pens(fresh := true, wall_id := -1) -> void:
 		sums[region] = Vector2(sum_x[region], sum_y[region])
 
 	var any_new := false
+	var most := most_huddle_cells()
 	for pen in pens:
 		var bull := has_bull(pen.balls)
 		pen.limit = pen_limit_cells() * room_for(pen.weight, bull)
 		if crowd_warmth and not bull:
 			pen.limit *= 1.0 + CROWD_WARMTH * mini(pen.balls.size() - 1, CROWD_WARMTH_MAX)
-		pen.locked = pen.area <= pen.limit * (1.0 + auto_lock)
+		pen.limit = minf(pen.limit, most)
+		pen.locked = pen.area <= lock_area(pen.limit)
 		if not pen.locked and storm_sunk > 0 and pen.balls.all(func(b: Ball) -> bool: return b.locked):
 			# A huddle made before the Storm shrank the room stays made.
 			var share := float(grid.playable_area - storm_sunk) / grid.playable_area
-			pen.locked = pen.area <= pen.limit / share * (1.0 + auto_lock)
+			pen.locked = pen.area <= minf(pen.limit / share * (1.0 + auto_lock), most / share)
 		pen.centroid = sums[pen.region] / pen.area
+	if never_starts_won and walls_started == 0 and not pens.is_empty() and pens.all(func(p: Pen) -> bool: return p.locked):
+		# Before the player has dug anything the creatures stay loose (the capture of their first
+		# wall huddles them), so the stage can't clear before it's played.
+		for pen in pens:
+			pen.locked = false
+	for pen in pens:
 		any_new = _lock_pen(pen, wall_id, false) or any_new
 	if domino and any_new:
 		for pen in pens:
-			if not pen.locked and pen.area <= pen.limit * (1.0 + DOMINO_OVER):
+			if not pen.locked and pen.area <= minf(pen.limit * (1.0 + DOMINO_OVER), most):
 				pen.locked = true
 				_lock_pen(pen, wall_id, true)
 	for pen in pens:

@@ -12,10 +12,9 @@ const CREW := "crew"
 ## Digger Mo's huddle limit and Quartermaster Bo's points.
 const DIGGER_LIMIT := 0.92
 const QUARTERMASTER_POINTS := 0.85
-## Old Salt: each fish pile counts this many times at the trading post.
+## Old Salt: each fish pile pays this many times its points; and his crews' dig speed.
 const ANGLER_FISH := 2
-## Scout Wren: banishes on top of the run's own.
-const SCOUT_BANISHES := 2
+const ANGLER_DIG := 0.9
 ## Scout Wren travels light: cards on each pick (Run.OFFER_SIZE for everyone else).
 const SCOUT_OFFER := 2
 
@@ -23,12 +22,12 @@ const ALL: Array[Dictionary] = [
 	{"id": CREW, "name": "The Crew", "perk": "", "quirk": "", "unlock": "", "start": {}},
 	{"id": "digger", "name": "Digger Mo", "unlock": "win", "start": {"quick_build": 2},
 		"perk": "Starts with 2 Sharper Shovels.", "quirk": "Huddle limit −8%."},
-	{"id": "angler", "name": "Old Salt", "unlock": "fish_25", "start": {"freeze": 1},
-		"perk": "Starts with a Fish Bucket, and every fish pile counts twice at the trading post.",
-		"quirk": "One fewer reroll on every pick."},
-	{"id": "scout", "name": "Scout Wren", "unlock": "endless_3", "start": {"survey": 1, "long_handles": 1},
-		"perk": "Starts with Survey and Long Handles, and 2 more banishes.", "quirk": "Picks from 2 cards, not 3."},
-	{"id": "quartermaster", "name": "Quartermaster Bo", "unlock": "goals_15", "start": {"spare": 1},
+	{"id": "angler", "name": "Old Salt", "unlock": "fish_25", "start": {"thick_air": 1},
+		"perk": "Starts with Slush, and every fish pile pays double.",
+		"quirk": "Crews dig 10% slower."},
+	{"id": "scout", "name": "Scout Wren", "unlock": "endless_3", "start": {"slow_tip": 1, "long_handles": 1},
+		"perk": "Starts with Slow Tip and Long Handles.", "quirk": "Picks from 2 cards, not 3."},
+	{"id": "quartermaster", "name": "Quartermaster Bo", "unlock": "huddle_300", "start": {"spare": 1},
 		"perk": "Starts with Spare Mittens: one more mitten, and one more at most.", "quirk": "Points −15%."},
 ]
 

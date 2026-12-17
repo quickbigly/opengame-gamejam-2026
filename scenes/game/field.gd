@@ -18,8 +18,7 @@ signal board_event(event: Dictionary)
 signal turned
 ## The board advanced one step (for a test autoplayer; see TestHooks).
 signal stepped_once
-## An on-screen touch button the game (main.gd) answers: "pause", "tip" (the tip box: hide tips),
-## "replay_stop" or "replay_speed".
+## An on-screen touch button the game (main.gd) answers: "pause", "replay_stop" or "replay_speed".
 signal touch_button(button: String)
 
 ## Where the board fits at the default zoom: the whole canvas but a strip along the top for
@@ -89,8 +88,6 @@ var hover_cell := Vector2i(-1, -1)
 ## Where the last mouse event put the pointer, in viewport pixels. Read from events, not the OS
 ## cursor, so pushed events (scenes/dev/film.gd) aim exactly like a real mouse.
 var _pointer := Vector2(-1000, -1000)
-## The tutorial tip to show over the field, or "".
-var tip := ""
 ## Whether a menu screen is up over the field: the HUD then keeps only its top readings.
 var menu_open := false
 ## Seconds of board time run this frame under the stepped clock (0 otherwise).
@@ -124,13 +121,6 @@ var weather := StageTable.WEATHER_PLAIN.duplicate()
 ## Lost mittens on their way from the HUD to the floe: {"from" (HUD pip, canvas), "to" (cells), "t0"}.
 var _mittens: Array[Dictionary] = []
 var _locks_this_stage := 0
-var _tip_shown := ""
-var _tip_since := 0.0
-## The tip sits at the bottom of the field, or the top when the bottom is busy (see _place_tip).
-var _tip_top := false
-var _tip_busy := 0.0
-## 0 to 1: how far the tip has faded to let the play under it show, when it can't move away.
-var _tip_fade := 0.0
 var _rng := RandomNumberGenerator.new()
 ## What the hover preview showed last frame: "none", "ok", "busy", "blocked" or "filled".
 var _preview_mode := "none"
@@ -153,7 +143,7 @@ var _hud_layer: Node2D
 ## The 2D overlay is split by how often it changes, because every draw_* call costs a GDScript
 ## call on each redraw (the web build's frame budget at stage 12 is tight): the fish piles under
 ## everything (drawn again when the grid or the view changes), the pen meters (when a meter
-## changes), and the floaters, tip and flash over them (each frame while any shows). This node's
+## changes), and the floaters and flash over them (each frame while any shows). This node's
 ## own _draw keeps only what moves every frame.
 var _under_layer: Node2D
 var _under_drawn := ""
@@ -249,7 +239,7 @@ func _ready() -> void:
 	_controls_layer = Node2D.new()
 	_controls_layer.draw.connect(_draw_controls_layer)
 	_hud_layer.add_child(_controls_layer)
-	# The HUD's lines for play only (the goal, bounty, boss and abilities): drawn behind a menu
+	# The HUD's lines for play only (the boss, mutators and abilities): drawn behind a menu
 	# too, too faint to see there, so a menu opening or closing never redraws the HUD.
 	_hud_play_layer = Node2D.new()
 	_hud_play_layer.draw.connect(_draw_hud_play_layer)
@@ -389,10 +379,6 @@ func _process(delta: float) -> void:
 		position = Vector2.ZERO
 	_update_particles(effect_delta)
 	_ease_final_zoom()
-	if tip != _tip_shown:
-		_tip_shown = tip
-		_tip_since = _now
-	_place_tip(effect_delta)
 	_pan_with_keys(delta)
 	if _gestures.fingers() > 0:
 		_touch_actions(_gestures.update(_wall_clock()))
@@ -449,7 +435,6 @@ func _cells_signature() -> Array:
 func _emit(event: Dictionary) -> void:
 	_hud_events = true
 	var score_before := run.score if run else 0
-	var level_before := run.level if run else 0
 	_on_event(event)
 	board_event.emit(event)
 	if run == null:
@@ -464,15 +449,7 @@ func _emit(event: Dictionary) -> void:
 			var word: String = COMBO_WORDS[mini(event["regions"] - 2, COMBO_WORDS.size() - 1)]
 			_float(word, at + Vector2(0, -34), Palette.c("xp"), 28)
 			Audio.play("combo", pow(2.0, 2.0 * (mini(event["regions"], 5) - 2) / 12.0))
-		if run.has("streak") and run.streak >= 2:
-			text += "   Streak ×%d" % run.streak
 		_float(text, at, Palette.c("text"), 18)
-	if run.level > level_before and not run.is_one_floe() and run.cards_between():
-		Audio.play("level_up")
-		var bar := _xp_bar_rect()
-		_float("Level up!", bar.get_center() + Vector2(0, 90), Palette.c("xp"), 20)
-		_burst(bar.get_center(), Palette.c("xp"), 24, 160.0)
-		_ring(bar.get_center(), 10.0, 90.0, 0.6, Palette.c("xp"))
 
 
 ## Versus: the points a wall scored, for its crew, and whose turn it is now if it changed.
@@ -889,8 +866,6 @@ func touch_rects() -> Dictionary:
 func touch_button_at(point: Vector2) -> String:
 	if menu_open or not (input_enabled or replay_label != ""):
 		return ""
-	if tip != "" and input_enabled and _tip_box(_tip_top).has_point(get_global_transform_with_canvas().affine_inverse() * point):
-		return "tip"
 	var at := point / Settings.ui_scale()
 	var rects := touch_rects()
 	for button in rects:
@@ -904,7 +879,7 @@ func _press_touch_button(button: String) -> void:
 	match button:
 		"turn":
 			_turn()
-		"pause", "replay_stop", "replay_speed", "tip":
+		"pause", "replay_stop", "replay_speed":
 			touch_button.emit(button)
 		"active0", "active1":
 			var slot := 0 if button == "active0" else 1
@@ -1255,11 +1230,6 @@ func _field_rect() -> Rect2:
 	return clipped if clipped.has_area() else _iso_window()
 
 
-## The experience bar: a hairline along the top edge of the screen.
-func _xp_bar_rect() -> Rect2:
-	return Rect2(0, 0, get_viewport_rect().size.x, 4)
-
-
 # --- Drawing ----------------------------------------------------------------------------------
 
 
@@ -1284,15 +1254,12 @@ func _draw() -> void:
 	_draw_rings_and_particles()
 	if board.fog:
 		_draw_fog()
-	if run:
-		if not run.is_one_floe() and run.cards_between():
-			_draw_xp_bar()
 
 
 ## What the layers show, as keys: a layer draws again only when its key changes (the top layer
 ## each frame while it shows anything, and once more to clear).
 func _redraw_layers() -> void:
-	var busy := board != null and (_flash > 0.0 or not menu_open and (tip != "" or not _floaters.is_empty() or not _mittens.is_empty()
+	var busy := board != null and (_flash > 0.0 or not menu_open and (not _floaters.is_empty() or not _mittens.is_empty()
 		or not _captions.is_empty() or not _edge_cues.is_empty()))
 	if busy or _top_busy:
 		_top_layer.queue_redraw()
@@ -1336,7 +1303,6 @@ func _draw_top_layer() -> void:
 	if not menu_open:
 		_draw_mittens(ci)
 		_draw_floaters(ci)
-		_draw_tip(ci)
 		_draw_edge_cues(ci)
 		_draw_captions(ci)
 	if _flash > 0.0:
@@ -2197,7 +2163,7 @@ func _meter_on_walls(at: Vector2, drawn: Array) -> bool:
 
 ## A small padlock, the mark of a locked pen.
 ## The HUD: bare readings in the screen's corners, no panels. Lives top left, how many are
-## huddled top centre, score and stage top right, experience as a hairline along the top edge;
+## huddled top centre, score and stage top right;
 ## the controls bottom left (unless hidden), the active ability bottom right.
 const HUD_MARGIN := 24.0
 ## The pen line under the huddle count (_draw_pen_line), and its bar's width. What sits under it
@@ -2207,28 +2173,18 @@ const PEN_BAR_WIDTH := 220.0
 const PEN_LINE_ROOM := 26.0
 
 
-## Experience: full and pulsing while upgrades wait. Drawn with the field each frame (it pulses).
-func _draw_xp_bar() -> void:
-	var bar := _xp_bar_rect()
-	var c_xp := Palette.c("xp")
-	draw_rect(bar, Color(Palette.c("ink"), 0.5))
-	var fill := 1.0 if run.pending_levels > 0 else clampf(run.xp / run.xp_needed(), 0.0, 1.0)
-	var glow := 1.0 if run.pending_levels == 0 or _reduced() else 0.7 + 0.3 * sin(_now * 6.0)
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * fill, bar.size.y)), Color(c_xp, glow))
-
-
 ## Everything the HUD layer draws depends on: when this changes, it draws again.
 func _hud_key() -> String:
 	if board == null or run == null:
 		return ""
-	return "%s %s %s %s %d %s %s %s %s %d %d %d %d %d %d %d %s %s %s %s %s %s %s %s %s %s %s %d %s %s %s %s %s %s" % [
+	return "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s" % [
 		diagonal, board.second_active, board.second_charge, board.second_cost, int(board.active_ready(1)),
-		board.wind.snapped(Vector2(0.01, 0.01)) if board.wind_on else Vector2.ZERO, run.bounty, "%s%s" % [run.bounty_paid, board.swap_armed()],
+		board.wind.snapped(Vector2(0.01, 0.01)) if board.wind_on else Vector2.ZERO, board.swap_armed(),
 		get_viewport_rect().size, board.lives, run.max_lives(),
 		board.shield_hits, board.close_calls, board.locked_count(), board.balls.size(), run.stage, run.score,
 		Settings.value("show_controls"), board.crossbeam, vertical, _shows_direction(), Palette.colorblind,
 		board.active, board.active_charge, board.active_cost, int(board.active_ready()), run.is_endless_stage(),
-		run.streak, run.goal_state(), run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor"),
+		run.mode, Settings.value("ui_scale"), Settings.value("keyboard_cursor"),
 		_boss_line()[0], run.mutators()] + " %s %s %s %s %s %s %s %d %s %s" % [touch_mode, touch_armed, replay_label, replay_speed, ghost != null, str(run.versus.scores) + str(run.versus.turn) + str(run.versus.walls_left()) if run.versus else "",
 		key_vertical, board.walls_started, key_diagonal, run.puzzle] + " " + _pen_line_text()
 
@@ -2285,8 +2241,6 @@ func _draw_hud(ci: CanvasItem) -> void:
 		x += 27.0
 	x += 10.0
 	var guards := [[board.shield_hits, "Packed snow"], [board.close_calls, "Thin ice"]]
-	if run.has("streak"):
-		guards.append([run.streak, "Streak"])
 	if board.infinite_lives:
 		guards.push_front([1, "Zen"])
 	for guard in guards:
@@ -2341,28 +2295,15 @@ func _draw_hud_play(ci: CanvasItem) -> void:
 		_draw_pen_line(ci)
 		return
 	var right := view.x - HUD_MARGIN
-	# The stage's goal under the score: dim while open, green once met, red once out of reach,
-	# and each says so in words, so it never reads by colour alone.
-	var goal_state := run.goal_state()
-	if goal_state != "none":
-		var goal_color: Color = {"met": Palette.c("good"), "failed": Palette.c("bad")}.get(goal_state, c_dim)
-		var mark: String = {"met": "Goal met  ·  ", "failed": "Goal missed  ·  "}.get(goal_state, "Goal  ·  ")
-		var goal_text: String = mark + run.goal["text"]
-		UiStyle.draw_caps(ci, Vector2(right - 420.0, 66), goal_text, goal_color, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	# Bounty: the kind of wall it names, then "paid" in words once built.
-	if run.bounty != "":
-		var paid := run.bounty_paid
-		var bounty_text: String = ("Bounty paid  ·  " if paid else "Bounty ×%d  ·  " % Run.BOUNTY_TIMES) + Run.BOUNTIES[run.bounty]
-		UiStyle.draw_caps(ci, Vector2(right - 420.0, 84), bounty_text, Palette.c("good") if paid else c_dim, 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
-	# The boss and the stage's mutators, under the bounty: what the boss is up to, in words.
+	# The boss and the stage's mutators, under the score: what the boss is up to, in words.
 	var boss_line := _boss_line()
 	if boss_line[0] != "":
-		UiStyle.draw_caps(ci, Vector2(right - 420.0, 102), boss_line[0], boss_line[1], 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 66), boss_line[0], boss_line[1], 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
 	var names: Array[String] = []
 	for id in run.mutators():
 		names.append(StageTable.MUTATORS[id]["name"])
 	if not names.is_empty():
-		UiStyle.draw_caps(ci, Vector2(right - 420.0, 120), "  ·  ".join(names), Palette.c("epic"), 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
+		UiStyle.draw_caps(ci, Vector2(right - 420.0, 84), "  ·  ".join(names), Palette.c("epic"), 420.0, HORIZONTAL_ALIGNMENT_RIGHT)
 	# A replay says so, in words, under the huddle count; so does a ghost.
 	var under := ""
 	if replay_label != "":
@@ -2649,8 +2590,6 @@ func _warm_glyphs(ci: CanvasItem) -> void:
 	for pair in [[_font, 14], [UiStyle.body(), 12]]:
 		ci.draw_string_outline(pair[0], off, letters, HORIZONTAL_ALIGNMENT_LEFT, -1, pair[1], 5, Color.BLACK)
 		ci.draw_string(pair[0], off, letters, HORIZONTAL_ALIGNMENT_LEFT, -1, pair[1], Color.WHITE)
-	# The tips' letters, which first show as play starts.
-	ci.draw_string(_font, Vector2(-4000, -4000), letters, HORIZONTAL_ALIGNMENT_LEFT, -1, TIP_SIZE, Color.WHITE)
 	# A sleeping huddle's or seal's "Zz" (its own size and outline).
 	ci.draw_string_outline(font, Vector2(-4000, -4000), "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 5, Color.BLACK)
 	ci.draw_string(font, Vector2(-4000, -4000), "Zz", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
@@ -2759,82 +2698,12 @@ func cues_state() -> Dictionary:
 	return {"captions": lines, "edges": edges}
 
 
-## The tutorial tip: a slab of dark ice at the bottom of the field, with Tab (which hides tips)
-## at its end. It never takes clicks.
-const TIP_WIDTH := 640.0
-## Seconds the tip's edge of the field must stay busy before the tip moves to the other edge.
-const TIP_MOVE_AFTER := 0.4
-const TIP_SIZE := 17
-
-
-func _tip_text_width() -> float:
-	return TIP_WIDTH - 56.0 - UiStyle.key_width("Tab")
-
-
-func _tip_box(top: bool) -> Rect2:
-	var field := _field_rect()
-	var size := _font.get_multiline_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE)
-	var height := maxf(size.y, UiStyle.KEY_HEIGHT) + 30.0
-	# At the top, clear of the HUD's readings (a zoomed-in floe runs under them), at any Text size.
-	var y := maxf(field.position.y, FIT_AREA.position.y * Settings.ui_scale()) + 12.0 if top else field.end.y - height - 12.0
-	return Rect2(field.get_center().x - TIP_WIDTH * 0.5, y, TIP_WIDTH, height)
-
-
-## Whether play is going on under a tip box: a ball, a growing wall or a pen's meter.
-func _tip_covers_play(box: Rect2) -> bool:
-	var near := box.grow(CELL)
-	for ball in board.balls:
-		if near.has_point(_to_screen(ball.position)):
-			return true
-	for half in board.halves:
-		if _rect_to_screen(half.rect()).intersects(near):
-			return true
-	for pen in board.pens:
-		if near.has_point(_to_screen(pen.centroid)):
-			return true
-	return false
-
-
-## Moves the tip to the other edge of the field once its edge has been busy for a moment and
-## the other edge is clear, so it never sits over the play for long.
-## If both edges are busy, it fades until its own edge clears.
-func _place_tip(delta: float) -> void:
-	var fade_to := 0.0
-	if tip == "" or board == null:
-		_tip_busy = 0.0
-	elif not _tip_covers_play(_tip_box(_tip_top)):
-		_tip_busy = 0.0
-	else:
-		_tip_busy += delta
-		if _tip_busy >= TIP_MOVE_AFTER and not TestHooks.planted("tip_stays_put"):
-			if not _tip_covers_play(_tip_box(not _tip_top)):
-				_tip_top = not _tip_top
-				_tip_busy = 0.0
-				_tip_since = _now - 0.15  # a quick fade in at the new place
-			else:
-				fade_to = 1.0
-	_tip_fade = move_toward(_tip_fade, fade_to, delta * 5.0)
-
-
-func _draw_tip(ci: CanvasItem) -> void:
-	if tip == "":
-		return
-	var alpha := clampf((_now - _tip_since) / 0.3, 0.0, 1.0) * (1.0 - 0.75 * _tip_fade)
-	var box := _tip_box(_tip_top)
-	UiStyle.draw_slab(ci, box, Color(Palette.c("ink"), 0.9 * alpha), Color(Palette.c("xp"), alpha), 4)
-	var text_size := _font.get_multiline_string_size(tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE)
-	var top := box.position.y + (box.size.y - 4.0 - text_size.y) * 0.5 + _font.get_ascent(TIP_SIZE)
-	ci.draw_multiline_string(_font, Vector2(box.position.x + 28.0, top), tip, HORIZONTAL_ALIGNMENT_LEFT, _tip_text_width(), TIP_SIZE, -1, Color(Palette.c("text"), alpha))
-	var key_at := Vector2(box.end.x - 22.0 - UiStyle.key_width("Tab"), box.position.y + (box.size.y - 4.0 - UiStyle.KEY_HEIGHT) * 0.5)
-	UiStyle.draw_key(ci, key_at, "Hide" if touch_mode else "Tab", alpha * 0.8)
-
-
 ## Effects now on screen, for the test state (reduced-motion checks).
 func effects_state() -> Dictionary:
 	return {"offset": [snappedf(position.x, 0.01), snappedf(position.y, 0.01)], "shake": snappedf(_shake, 0.01),
 		"flash": snappedf(_flash, 0.01), "particles": _particles.size() + _iso_board.shard_count(), "rings": _rings.size(),
 		"mittens": _mittens_state(),
-		"sweeping": _sweep.size(), "tip_box": _tip_rect_state(), "preview": _preview_mode,
+		"sweeping": _sweep.size(), "preview": _preview_mode,
 		"danger": _danger_count, "meters": _meter_state(), "pen_line": _pen_line_state(), "cues": cues_state(), "touch": touch_state(),
 		"direction_mark": _scaled_mark(), "key_cell": [key_cell.x, key_cell.y] if _keys_aim() else []}
 
@@ -2885,10 +2754,3 @@ func _pen_line_state() -> Dictionary:
 	var view := _hud_view()
 	var rect := Rect2(Vector2(view.x * 0.5 - 250.0, PEN_LINE_Y - 12.0) * scale_by, Vector2(500.0, 24.0) * scale_by)
 	return {"text": text, "rect": [roundi(rect.position.x), roundi(rect.position.y), roundi(rect.size.x), roundi(rect.size.y)]}
-
-
-func _tip_rect_state() -> Array:
-	if tip == "" or board == null:
-		return []
-	var box := _tip_box(_tip_top)
-	return [roundi(box.position.x), roundi(box.position.y), roundi(box.size.x), roundi(box.size.y), snappedf(_tip_fade, 0.01)]

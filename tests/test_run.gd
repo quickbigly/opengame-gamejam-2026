@@ -1,5 +1,5 @@
 extends TestSuite
-## Run: stages, scoring, XP, offers and upgrade effects.
+## Run: stages, scoring, the pick every second stage, offers and upgrade effects.
 
 
 func _still_ball(x: float, y: float) -> Ball:
@@ -39,7 +39,7 @@ func test_start_stage_builds_the_stage_board() -> void:
 	run.stage = 5
 	var board := run.start_stage()
 	check_equal(board.balls.size(), 3, "balls")
-	check_near(board.pen_limit, 0.10, "pen limit")
+	check_near(board.pen_limit, 0.10 * Run.DIFFICULTIES["normal"]["limit"], "pen limit: the table's, scaled by the tier")
 	check_equal(board.lives, 3, "lives carried in")
 
 
@@ -64,24 +64,32 @@ func test_combo_multiplies_by_regions() -> void:
 	check_equal(run.combo_multiplier(1), 1, "but not to a single region")
 
 
-func test_greed_and_study() -> void:
+func test_greed() -> void:
 	var run := Run.new(1)
-	run.upgrades = {"greed": 2, "study": 1}
+	run.upgrades = {"greed": 2}
 	run.start_stage()
 	run.handle_event(_wall(100, 1))
 	check_equal(run.score, roundi(1000 * 1.15 * 1.3), "Greed ×2 is +30%")
-	check_near(run.xp, run.score * 1.2, "Study gives +20% XP", 0.5)
 
 
-func test_xp_levels_up_and_queues_picks() -> void:
+func test_a_pick_every_second_stage_and_never_two() -> void:
 	var run := Run.new(1)
-	check_near(run.xp_needed(1), 5000.0, "level 1 needs the base")
-	check_near(run.xp_needed(2), 6750.0, "level 2 needs 35% more")
 	run.start_stage()
-	run._add_points(12000)
-	check_equal(run.level, 3, "12000 XP passes two thresholds")
-	check_equal(run.pending_levels, 2, "two picks queued")
-	check_near(run.xp, 12000.0 - 5000.0 - 6750.0, "leftover XP")
+	run._add_points(500000)
+	check_equal(run.pending_levels, 0, "points never earn a pick")
+	run.board.state = Board.State.CLEARED
+	run.finish_stage()
+	check_equal(run.pending_levels, 0, "no pick after stage 1")
+	run.advance()
+	run.start_stage()
+	run.board.state = Board.State.CLEARED
+	run.finish_stage()
+	check_equal(run.pending_levels, 1, "one pick after stage 2")
+	run.advance()
+	run.start_stage()
+	run.board.state = Board.State.CLEARED
+	run.finish_stage()
+	check_equal(run.pending_levels, 1, "an untaken pick never stacks into two")
 
 
 func test_clearing_a_stage_scores_squeeze_and_clean_bonus() -> void:
@@ -133,20 +141,17 @@ func test_offers_are_distinct_and_respect_max_stacks() -> void:
 		check(not run.offer.has("twin_crews") and not run.offer.has("chain"), "maxed upgrades aren't offered")
 
 
-func test_rerolls_and_picks() -> void:
+func test_one_card_of_three_is_picked() -> void:
 	var run := Run.new(5)
-	run.pending_levels = 2
+	run.pending_levels = 1
 	run.open_offer()
-	check_equal(run.rerolls_left, 1, "one reroll by default")
-	check(run.reroll(), "reroll")
-	check(not run.reroll(), "no more rerolls")
-	run.offer = ["spare", "greed", "study"]
+	check_equal(run.offer.size(), 3, "three cards")
+	run.offer = ["spare", "greed", "chain"]
 	check_equal(run.pick(0), "spare", "picked")
 	check_equal(run.lives, 4, "Spare adds a life now")
-	check_equal(run.pending_levels, 1, "one pick left")
-	run.upgrades["reroll"] = 2
-	run.open_offer()
-	check_equal(run.rerolls_left, 3, "Reroll adds rerolls")
+	check_equal(run.pending_levels, 0, "the pick is spent")
+	check(run.offer.is_empty(), "the other cards go")
+	check_equal(run.level, 2, "level counts the picks")
 
 
 func test_upgrades_change_the_board() -> void:
@@ -155,7 +160,7 @@ func test_upgrades_change_the_board() -> void:
 			"last_stretch": 1, "stun": 1, "close_call": 1, "auto_lock": 1}
 	var board := run.start_stage()
 	check_near(board.wall_speed, Board.WALL_SPEED * 1.44 * 1.5, "Quick Build and Twin Crews")
-	check_near(board.pen_limit, 0.2 * 1.08, "Loose Fit")
+	check_near(board.pen_limit, 0.2 * Run.DIFFICULTIES["normal"]["limit"] * 1.08, "Loose Fit")
 	check_near(board.balls[0].radius, Ball.DEFAULT_RADIUS * 0.9, "Shrink")
 	check_near(board.balls[0].velocity.length(), Ball.DEFAULT_SPEED * run.ball_speed() * 0.92, "Thick Air", 0.01)
 	check_equal(board.max_walls, 2, "Twin Crews")

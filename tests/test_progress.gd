@@ -97,7 +97,7 @@ func test_a_newer_save_is_never_written_down() -> void:
 
 func test_a_new_save_is_stamped() -> void:
 	var before := _scratch()
-	SaveFile.update(func(config: ConfigFile) -> void: config.set_value("settings", "tips", false))
+	SaveFile.update(func(config: ConfigFile) -> void: config.set_value("settings", "show_grid", false))
 	var config := ConfigFile.new()
 	config.load(TEST_SAVE)
 	check_equal(SaveFile.version_of(config), SaveFile.VERSION, "version written with the first save")
@@ -124,10 +124,9 @@ func _play_stage(run: Run, seed_value: int) -> bool:
 	return board.state == Board.State.CLEARED
 
 
-## Between two stages as a player would go: the event (a card bought or the gamble taken), every
-## pick (a reroll first when there is one) and the hard route on odd stages. `reload` saves the
-## run to a ConfigFile and plays on from a fresh copy after every step. Returns the run and every
-## offer seen.
+## Between two stages as a player would go: the pick when one is due. `reload` saves the run to a
+## ConfigFile and plays on from a fresh copy after every step. Returns the run and every offer
+## seen.
 func _play_through(seed_value: int, stages: int, reload: bool) -> Array:
 	var run := Run.new(seed_value)
 	run.start_with_leader("digger")
@@ -138,32 +137,16 @@ func _play_through(seed_value: int, stages: int, reload: bool) -> Array:
 		run.finish_stage()
 		if reload:
 			run = _reloaded(run)
-		if run.event_due():
-			run.open_event()
-			if reload:
-				run = _reloaded(run)
-			offers.append(run.event_offer.duplicate())
-			if run.event == "gamble":
-				run.gamble()
-			elif run.event == "trader":
-				run.trade(0)
-			run.close_event()
-		while run.pending_levels > 0:
+		if run.pending_levels > 0:
 			run.open_offer()
 			if reload:
 				run = _reloaded(run)
 			offers.append(run.offer.duplicate())
-			if run.rerolls_left > 0:
-				run.reroll()
+			if not run.offer.is_empty():
+				run.pick(run.offer.size() - 1)
 				if reload:
 					run = _reloaded(run)
-				offers.append(run.offer.duplicate())
-			if run.offer.is_empty():
-				break
-			run.pick(run.offer.size() - 1)
-			if reload:
-				run = _reloaded(run)
-		run.advance(run.stage % 2)
+		run.advance()
 		if reload:
 			run = _reloaded(run)
 	return [run, offers]
@@ -193,21 +176,25 @@ func test_a_saved_run_plays_the_same_as_one_never_saved() -> void:
 	check_equal(b.upgrades.keys(), a.upgrades.keys(), "taken in the same order")
 	check_equal(b.lives, a.lives, "same mittens")
 	check_equal(b.fish, a.fish, "same fish")
-	check_equal(saved[1], plain[1], "same offers, rerolls and events all the way")
+	check_equal(saved[1], plain[1], "same offers all the way")
 	check_equal(b.rng.state, a.rng.state, "and the same random numbers to come")
 	check_equal(b.summary(false)["stages"], a.summary(false)["stages"], "same stage history")
 
 
 func test_an_open_offer_survives_the_save() -> void:
 	var run := Run.new(8)
-	run.pending_levels = 2
+	run.pending_levels = 1
 	run.open_offer()
 	var copy := _reloaded(run)
 	check_equal(copy.offer, run.offer, "the same cards on the table")
-	check_equal(copy.rerolls_left, run.rerolls_left, "the same rerolls left")
-	run.reroll()
-	copy.reroll()
-	check_equal(copy.offer, run.offer, "and a reroll deals the same new cards")
+	check_equal(copy.pending_levels, 1, "the pick still waits")
+	run.offer.clear()
+	copy.offer.clear()
+	run.pending_levels = 1
+	copy.pending_levels = 1
+	run.open_offer()
+	copy.open_offer()
+	check_equal(copy.offer, run.offer, "and the next offer deals the same cards")
 
 
 func test_a_save_from_another_version_is_dropped() -> void:
@@ -265,53 +252,50 @@ func test_huddles_are_counted_by_kind() -> void:
 
 # --- Field notes, milestones and the ladder -----------------------------------------------------
 
-func _finished_run(cleared: int, goals: int, mode := "standard", key := "normal") -> Run:
+func _finished_run(cleared: int, mode := "standard", key := "normal") -> Run:
 	var run := Run.new(1, key, mode)
 	for i in cleared:
 		run.history.append({"stage": i + 1, "cleared": true})
 	run.stage = cleared + 1
-	run.goals_met = goals
 	return run
 
 
 func test_field_notes_per_run() -> void:
-	check_equal(Progress.notes_for(_finished_run(5, 2), false), 7, "a stage cleared and a goal met: a note each")
-	check_equal(Progress.notes_for(_finished_run(12, 4), true), 16 + Unlocks.WIN_NOTES, "a win pays more")
-	check_equal(Progress.notes_for(_finished_run(5, 2, "zen"), false), 0, "Zen pays nothing")
+	check_equal(Progress.notes_for(_finished_run(5), false), 5, "a note for each stage cleared")
+	check_equal(Progress.notes_for(_finished_run(12), true), 12 + Unlocks.WIN_NOTES, "a win pays more")
+	check_equal(Progress.notes_for(_finished_run(5, "zen"), false), 0, "Zen pays nothing")
 	var progress := Progress.new()
-	var zen := progress.finish_run(_finished_run(9, 3, "zen"), false)
+	var zen := progress.finish_run(_finished_run(9, "zen"), false)
 	check_equal(zen["notes"], 0, "Zen earns no notes")
 	check_equal(progress.stats["runs"], 0, "and isn't counted")
 
 
 func test_endless_is_paid_only_for_what_it_adds() -> void:
 	var progress := Progress.new()
-	var run := _finished_run(12, 3)
+	var run := _finished_run(12)
 	var won := progress.finish_run(run, true)
-	check_equal(won["notes"], 15 + Unlocks.WIN_NOTES, "the win")
+	check_equal(won["notes"], 12 + Unlocks.WIN_NOTES, "the win")
 	run.history.append({"stage": 13, "cleared": true})
 	run.history.append({"stage": 14, "cleared": false})
 	run.stage = 14
-	run.goals_met = 4
 	var later := progress.finish_run(run, false)
-	check_equal(later["notes"], 2, "one more stage and one more goal")
+	check_equal(later["notes"], 1, "one more stage")
 	check_equal(progress.stats["runs"], 1, "still one run")
 	check_equal(progress.stats["wins"], 1, "and one win")
-	check_equal(progress.stats["goals"], 4, "goals counted once")
 
 
 func test_the_ladder_climbs_on_expedition_wins() -> void:
 	var progress := Progress.new()
 	check_equal(progress.difficulties().size(), 3, "Relaxed, Normal and Expedition to start")
-	progress.finish_run(_finished_run(12, 0, "standard", "normal"), true)
+	progress.finish_run(_finished_run(12, "standard", "normal"), true)
 	check_equal(progress.ladder, 0, "a Normal win opens no rung")
-	progress.finish_run(_finished_run(12, 0, "standard", "expedition"), true)
+	progress.finish_run(_finished_run(12, "standard", "expedition"), true)
 	check_equal(progress.ladder, 1, "an Expedition win opens +1")
 	check(progress.difficulties().has("expedition_1"), "now on the title")
-	progress.finish_run(_finished_run(12, 0, "standard", "expedition_1"), true)
+	progress.finish_run(_finished_run(12, "standard", "expedition_1"), true)
 	check_equal(progress.ladder, 2, "+1 opens +2")
 	progress.ladder = Progress.LADDER_TOP
-	progress.finish_run(_finished_run(12, 0, "standard", "expedition_5"), true)
+	progress.finish_run(_finished_run(12, "standard", "expedition_5"), true)
 	check_equal(progress.ladder, Progress.LADDER_TOP, "+5 is the top")
 	check(progress.milestone_met("ladder_5"), "and winning it is a milestone")
 
@@ -332,7 +316,7 @@ func test_each_rung_adds_its_rule() -> void:
 	check_equal(rungs[1].max_lives(), base.max_lives() - Run.LADDER_CAP, "but fewer at most")
 	check_equal(rungs[2].pool_count(), base.pool_count() + Run.LADDER_POOLS, "+3: more pools")
 	check_near(rungs[3].ball_speed(), base.ball_speed() * Run.LADDER_SPEED, "+4: faster creatures")
-	check_equal(rungs[4].rerolls_per_offer(), base.rerolls_per_offer() - 1, "+5: one fewer reroll")
+	check_equal(rungs[4].ball_count(), base.ball_count() + 1, "+5: one more creature")
 	check_near(rungs[4].pen_limit(), rungs[0].pen_limit(), "and every rung below")
 	check_equal(Run.new(2, "normal_3").ascension, 0, "only Expedition climbs")
 	check_equal(Run.new(2, "nonsense").difficulty, "normal", "an unknown key is Normal")
@@ -343,7 +327,7 @@ func test_milestones_unlock_leaders_and_the_wardrobe() -> void:
 	check(progress.has_leader(Leaders.CREW), "the Crew from the start")
 	check(not progress.has_leader("digger"), "Digger Mo waits for a win")
 	check(not progress.has_item("igloo", "blue"), "so do blue igloos")
-	var result := progress.finish_run(_finished_run(12, 0), true)
+	var result := progress.finish_run(_finished_run(12), true)
 	check(progress.has_leader("digger"), "a win unlocks Digger Mo")
 	check(result["unlocked"].has("Leader: Digger Mo"), "and the end screen says so")
 	check(result["unlocked"].has("Igloos: Blue ice"), "with the blue igloos")
@@ -405,11 +389,11 @@ func test_every_upgrade_is_in_the_tree_once() -> void:
 func test_buying_goes_branch_by_branch() -> void:
 	var progress := Progress.new()
 	progress.notes = 4
-	check(not progress.buy("new_actives"), "not before Old tricks")
+	check(not progress.buy("field_craft"), "not before Old tricks")
 	check(progress.buy("old_tricks"), "the branch's first")
 	check_equal(progress.notes, 2, "paid for")
 	check(not progress.buy("old_tricks"), "only once")
-	check(not progress.buy("new_actives"), "too few notes for the next")
+	check(not progress.buy("field_craft"), "too few notes for the next")
 	check(progress.buy("cousins"), "another branch's first")
 	check_equal(progress.notes, 0, "spent")
 
@@ -423,11 +407,6 @@ func test_locked_upgrades_are_never_offered() -> void:
 		run.open_offer()
 		for id in run.offer:
 			check(Unlocks.STARTING_UPGRADES.has(id), "%s from the starting pool" % id)
-	run.fish = 99
-	run.stage = 3
-	run.open_event()
-	for id in run.event_offer:
-		check(not run.locked.has(id), "the trading post too")
 	progress.unlocked.assign(Unlocks.all_ids())
 	var open := Run.new(5)
 	progress.apply_unlocks(open)
@@ -442,16 +421,13 @@ func test_only_standard_runs_use_the_tree() -> void:
 		check(run.locked.is_empty() and run.locked_shapes.is_empty() and run.locked_kinds.is_empty(), mode + " has everything")
 
 
-func test_locked_floes_and_creatures_stay_out_of_endless_and_the_hard_route() -> void:
+func test_locked_floes_and_creatures_stay_out_of_endless() -> void:
 	var progress := Progress.new()
 	var run := Run.new(9)
 	progress.apply_unlocks(run)
-	for stage_number in range(2, 12):
-		run.stage = stage_number - 1
-		var options := run.routes()
-		if options.size() > 1:
-			check(not run.locked_shapes.has(options[1]["shape"]), "stage %d's hard route on an unlocked floe" % stage_number)
-		check_equal(options[0]["shape"], StageTable.stage(stage_number)["shape"], "the table's own floe kept")
+	for stage_number in range(1, 13):
+		run.stage = stage_number
+		check_equal(run.plan()["shape"], StageTable.stage(stage_number)["shape"], "stage %d: the table's own floe kept" % stage_number)
 	run.endless = true
 	for stage_number in range(13, 40):
 		run.stage = stage_number
@@ -477,19 +453,18 @@ func test_leaders_bring_their_perk_and_quirk() -> void:
 	check_near(digger.pen_limit(), crew.pen_limit() * Leaders.DIGGER_LIMIT, "and tighter huddles")
 	var angler := Run.new(6)
 	angler.start_with_leader("angler")
-	check(angler.has("freeze"), "Old Salt: a Fish Bucket")
-	check_equal(angler.rerolls_per_offer(), crew.rerolls_per_offer() - 1, "and a reroll fewer")
-	angler.handle_event({"type": "fish_caught", "piles": 2})
-	check_equal(angler.fish, 4, "fish piles count twice")
+	angler.stage = 5
+	check(angler.has("thick_air"), "Old Salt: Slush")
+	check_near(angler.start_stage().wall_speed, crew.start_stage().wall_speed * Leaders.ANGLER_DIG, "and slower digging")
+	var score := angler.score
+	angler.handle_event({"type": "fish_caught", "piles": 1})
+	check_equal(angler.score - score, roundi(Run.FISH_POINTS * Leaders.ANGLER_FISH * angler.point_multiplier()), "fish piles pay double")
 	var scout := Run.new(6)
 	scout.start_with_leader("scout")
 	scout.stage = 5
-	check(scout.has("survey"), "Scout Wren: Survey")
-	check_equal(scout.banishes_left, Run.BANISHES + Leaders.SCOUT_BANISHES, "and more banishes")
+	check(scout.has("slow_tip") and scout.has("long_handles"), "Scout Wren: Slow Tip and Long Handles")
 	scout.open_offer()
 	check_equal(scout.offer.size(), Leaders.SCOUT_OFFER, "but fewer cards")
-	scout.reroll()
-	check_equal(scout.offer.size(), Leaders.SCOUT_OFFER, "after a reroll too")
 	var quartermaster := Run.new(6)
 	quartermaster.start_with_leader("quartermaster")
 	quartermaster.stage = 5

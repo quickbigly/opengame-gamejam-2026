@@ -75,7 +75,6 @@ func test_a_puzzle_run_has_no_upgrades_and_one_floe() -> void:
 	var board := run.start_stage()
 	check_equal(board.balls.size(), Puzzles.layout(2).make_balls().size(), "the layout's creatures")
 	check_equal(board.lives, Puzzles.layout(2).lives, "the layout's mittens")
-	check(run.goal.is_empty(), "no goal")
 	check_equal(run.plan()["shape"], "custom", "the layout's plan")
 	check(Run.from_save(run.to_save()) == null, "a puzzle isn't saved to continue")
 

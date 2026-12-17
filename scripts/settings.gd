@@ -22,7 +22,6 @@ const SCHEMA: Array[Dictionary] = [
 	{"key": "game_speed", "label": "Game speed", "default": 1.0, "min": 0.6, "step": 0.1},
 	{"key": "show_controls", "label": "Show controls", "default": true},
 	{"key": "keyboard_cursor", "label": "Arrow keys aim", "default": false},
-	{"key": "tips", "label": "Tutorial tips", "default": true},
 	{"key": "show_grid", "label": "Grid", "default": true},
 	{"key": "reduced_motion", "label": "Reduced motion", "default": false},
 	{"key": "colorblind", "label": "Colour-blind palette", "default": false},
@@ -137,12 +136,17 @@ func apply() -> void:
 	_set_bus("SFX", value("sfx_volume"))
 
 
+## A fixed trim on each bus, in dB, under the player's slider: heard in play, the effects were far
+## too loud over the music and the music a little quiet.
+const BUS_TRIM_DB := {"Music": 3.0, "SFX": -8.0}
+
+
 func _set_bus(bus_name: String, level: float) -> void:
 	var index := AudioServer.get_bus_index(bus_name)
 	if index < 0:
 		return
 	AudioServer.set_bus_mute(index, level <= 0.001)
-	AudioServer.set_bus_volume_db(index, linear_to_db(maxf(level, 0.001)))
+	AudioServer.set_bus_volume_db(index, linear_to_db(maxf(level, 0.001)) + BUS_TRIM_DB.get(bus_name, 0.0))
 
 
 func _save() -> void:

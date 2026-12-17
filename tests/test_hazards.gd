@@ -79,26 +79,24 @@ func test_walls_dig_faster_through_drifts() -> void:
 	check_near(drift.halves[0].length / plain.halves[0].length, Board.DRIFT_DIG, "1.5× as far", 0.05)
 
 
-func test_fish_caught_by_a_capture_charge_actives_and_pay_xp() -> void:
+func test_fish_caught_by_a_capture_pay_points() -> void:
 	var run := Run.new(1)
-	run.upgrades = {"freeze": 1}
 	var board := run.start_stage()
-	board.active_charge = 0
 	_paint(board.grid, Grid.TERRAIN_FISH, Rect2i(40, 10, 2, 2))
 	_paint(board.grid, Grid.TERRAIN_FISH, Rect2i(40, 20, 2, 2))
 	board.balls[0].position = Vector2(10.5, 16.5)
-	var xp := run.xp
 	for y in range(1, board.grid.height - 1):
 		board.grid.fill(Vector2i(30, y))
 	board._capture(0)
 	var caught := 0
+	var score := run.score
 	for event in board.take_events():
-		run.handle_event(event)
 		if event["type"] == "fish_caught":
 			caught = event["piles"]
+			run.handle_event(event)
 	check_equal(caught, 2, "two piles")
-	check_equal(board.active_charge, 2, "a charge each")
-	check(run.xp > xp, "experience paid")
+	check_equal(run.score - score, roundi(Run.FISH_POINTS * 2 * run.point_multiplier()), "points for each")
+	check_equal(run.fish, 2, "counted")
 	check(not board.grid.has_terrain(Grid.TERRAIN_FISH), "eaten")
 
 

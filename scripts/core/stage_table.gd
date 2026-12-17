@@ -14,11 +14,13 @@ extends RefCounted
 ## drifting bergs, "cracks" a fault line, "wind" a steady push, "leopard" a leopard seal under
 ## the breathing holes (a stage with one needs "holes").
 ##
-## Phase 3: "mutators" lists MUTATORS ids, "boss" names one of BOSSES (stages 4, 8 and 12). Each
-## stage but a boss's comes in two routes (variants): the table's own floe, and a harder one on
-## another shape with one more mutator that pays an extra upgrade pick ("reward": "pick"). Endless
-## stages roll a mutator each from ENDLESS_MUTATORS_FROM, and every ENDLESS_BIOME_STAGES they move
-## to the next biome (BIOMES): its look, music and hazard mix.
+## Phase 3: "mutators" lists MUTATORS ids, "boss" names one of BOSSES. Endless stages roll a
+## mutator each from ENDLESS_MUTATORS_FROM, and every ENDLESS_BIOME_STAGES they move to the next
+## biome (BIOMES): its look, music and hazard mix.
+##
+## Tiers: each difficulty (Run.DIFFICULTIES) is its own run of twelve stages, from its own table
+## (TIERS): Relaxed's gentle one, Normal's (STAGES) and Expedition's hard one. Endless carries on
+## from STAGES for every tier, with the tier's numbers on top.
 
 const SWIFT := Ball.Kind.SWIFT
 const BIG := Ball.Kind.BIG
@@ -39,16 +41,59 @@ const STAGES: Array[Dictionary] = [
 	{"balls": 1, "limit": 0.20, "speed": 0.85, "kinds": [], "shape": FloeShape.OPEN, "pools": 0},
 	{"balls": 2, "limit": 0.16, "speed": 0.9, "kinds": [EGG], "shape": FloeShape.OPEN, "pools": 0, "drift": 2},
 	{"balls": 2, "limit": 0.12, "speed": 1.0, "kinds": [CHICK], "shape": FloeShape.CORNERS, "pools": 0, "igloos": 2, "fish": 2},
-	{"balls": 6, "limit": 0.08, "speed": 1.2, "kinds": [BULL, SWIFT, SWIFT, CHICK], "shape": FloeShape.ISLE, "pools": 2, "slick": 2, "boss": "bull"},
+	{"balls": 5, "limit": 0.09, "speed": 1.1, "kinds": [BULL, SWIFT, CHICK], "shape": FloeShape.ISLE, "pools": 2, "slick": 2, "boss": "bull"},
 	{"balls": 3, "limit": 0.10, "speed": 1.1, "kinds": [SWIFT, SHY], "shape": FloeShape.BAY, "pools": 0, "holes": 2, "fish": 1},
 	{"balls": 4, "limit": 0.09, "speed": 1.15, "kinds": [BIG, SKATER], "shape": FloeShape.RAGGED, "pools": 3, "wind": true},
 	{"balls": 4, "limit": 0.08, "speed": 1.2, "kinds": [SWIFT, BIG, PAIR, PAIR], "shape": FloeShape.NARROWS, "pools": 0, "igloos": 3, "thin": 3},
-	{"balls": 7, "limit": 0.045, "speed": 1.35, "kinds": [SPLITTER, HOPPER, SWIFT], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
+	{"balls": 6, "limit": 0.055, "speed": 1.3, "kinds": [SPLITTER, HOPPER, SWIFT], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
 	{"balls": 6, "limit": 0.065, "speed": 1.3, "kinds": [SWIFT, SPLITTER, EMPEROR], "shape": FloeShape.SERACS, "pools": 0, "igloos": 2, "berg": 1, "fish": 1},
 	{"balls": 6, "limit": 0.06, "speed": 1.35, "kinds": [DRIFTER, SEAL], "shape": FloeShape.DIAMOND, "pools": 4, "cracks": true},
 	{"balls": 7, "limit": 0.057, "speed": 1.4, "kinds": [BIG, DRIFTER, KRILL], "shape": FloeShape.CRESCENT, "pools": 3, "holes": 1, "slick": 2},
 	{"balls": 8, "limit": 0.035, "speed": 1.5, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER, HOPPER, SKATER], "shape": FloeShape.BERG, "pools": 4, "wind": true, "fish": 2, "drift": 2, "boss": "storm"},
 ]
+
+## Tier 1 (Relaxed): a gentle twelve. One creature kind at a time, light hazards, and the Old
+## Bull only at the end.
+const RELAXED_STAGES: Array[Dictionary] = [
+	{"balls": 1, "limit": 0.20, "speed": 0.8, "kinds": [], "shape": FloeShape.OPEN, "pools": 0},
+	{"balls": 2, "limit": 0.18, "speed": 0.85, "kinds": [EGG], "shape": FloeShape.OPEN, "pools": 0},
+	{"balls": 2, "limit": 0.16, "speed": 0.9, "kinds": [CHICK], "shape": FloeShape.CORNERS, "pools": 0, "igloos": 2},
+	{"balls": 3, "limit": 0.14, "speed": 0.9, "kinds": [SWIFT], "shape": FloeShape.OPEN, "pools": 0, "drift": 2},
+	{"balls": 3, "limit": 0.13, "speed": 0.95, "kinds": [BIG], "shape": FloeShape.BAY, "pools": 0, "fish": 2},
+	{"balls": 3, "limit": 0.12, "speed": 1.0, "kinds": [SHY, CHICK], "shape": FloeShape.ISLE, "pools": 2},
+	{"balls": 4, "limit": 0.11, "speed": 1.0, "kinds": [SWIFT, PAIR, PAIR], "shape": FloeShape.CORNERS, "pools": 0, "igloos": 2},
+	{"balls": 4, "limit": 0.10, "speed": 1.05, "kinds": [BIG, SKATER], "shape": FloeShape.ROUND, "pools": 0, "slick": 2},
+	{"balls": 4, "limit": 0.10, "speed": 1.05, "kinds": [SPLITTER], "shape": FloeShape.BAY, "pools": 0, "holes": 2, "fish": 1},
+	{"balls": 5, "limit": 0.09, "speed": 1.1, "kinds": [DRIFTER, SWIFT], "shape": FloeShape.RAGGED, "pools": 2},
+	{"balls": 5, "limit": 0.085, "speed": 1.1, "kinds": [EMPEROR, CHICK, CHICK], "shape": FloeShape.NARROWS, "pools": 0, "igloos": 2, "drift": 2},
+	{"balls": 5, "limit": 0.08, "speed": 1.15, "kinds": [BULL, SWIFT, BIG], "shape": FloeShape.ISLE, "pools": 0, "boss": "bull"},
+]
+
+## Tier 3 (Expedition): the hard twelve. More creatures sooner, every hazard, and the three
+## bosses on stages 4, 8 and 12.
+const EXPEDITION_STAGES: Array[Dictionary] = [
+	{"balls": 2, "limit": 0.15, "speed": 0.95, "kinds": [SWIFT], "shape": FloeShape.OPEN, "pools": 0, "drift": 2},
+	{"balls": 3, "limit": 0.12, "speed": 1.05, "kinds": [SKATER], "shape": FloeShape.CORNERS, "pools": 0, "slick": 2},
+	{"balls": 4, "limit": 0.10, "speed": 1.1, "kinds": [HOPPER, CHICK], "shape": FloeShape.ROUND, "pools": 2, "fish": 2},
+	{"balls": 6, "limit": 0.08, "speed": 1.2, "kinds": [BULL, SWIFT, SKATER, CHICK], "shape": FloeShape.ISLE, "pools": 2, "slick": 2, "boss": "bull"},
+	{"balls": 5, "limit": 0.08, "speed": 1.2, "kinds": [SEAL, SWIFT], "shape": FloeShape.NARROWS, "pools": 0, "igloos": 2, "thin": 3},
+	{"balls": 5, "limit": 0.075, "speed": 1.25, "kinds": [SPLITTER, PAIR, PAIR], "shape": FloeShape.BAY, "pools": 0, "holes": 2, "wind": true},
+	{"balls": 6, "limit": 0.07, "speed": 1.3, "kinds": [EMPEROR, DRIFTER, SHY], "shape": FloeShape.SERACS, "pools": 0, "berg": 1, "fish": 1},
+	{"balls": 7, "limit": 0.045, "speed": 1.4, "kinds": [SPLITTER, HOPPER, SWIFT, SKATER], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
+	{"balls": 7, "limit": 0.06, "speed": 1.35, "kinds": [KRILL, BIG, SWIFT], "shape": FloeShape.CRESCENT, "pools": 3, "cracks": true},
+	{"balls": 7, "limit": 0.055, "speed": 1.4, "kinds": [DRIFTER, SEAL, HOPPER], "shape": FloeShape.DIAMOND, "pools": 3, "wind": true, "slick": 2},
+	{"balls": 8, "limit": 0.052, "speed": 1.45, "kinds": [BIG, KRILL, PAIR, PAIR], "shape": FloeShape.TWIN, "pools": 0, "holes": 2, "thin": 2, "drift": 2},
+	{"balls": 9, "limit": 0.033, "speed": 1.55, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER, HOPPER, SKATER, SEAL], "shape": FloeShape.BERG, "pools": 4, "wind": true, "fish": 2, "drift": 2, "boss": "storm"},
+]
+
+## Each tier's table, by difficulty key (Run.DIFFICULTIES).
+const TIERS := {"relaxed": RELAXED_STAGES, "normal": STAGES, "expedition": EXPEDITION_STAGES}
+
+
+## A tier's table: Normal's for an unknown one.
+static func table(tier: String) -> Array[Dictionary]:
+	return TIERS.get(tier, STAGES)
+
 
 ## The bosses: name, the win rule the intro gives, what they do and their own music (Audio).
 const BOSSES := {
@@ -68,12 +113,12 @@ const MUTATORS := {
 	"thaw": {"name": "Thaw", "text": "The meltwater pools spread a cell every 5 walls."},
 	"blizzard": {"name": "Blizzard", "text": "Wind bends every creature's path, and turns every 4 walls."},
 	"midnight": {"name": "Midnight", "text": "Dark: only the lantern at your pointer lights the floe."},
-	"frenzy": {"name": "Feeding Frenzy", "text": "Creatures are 15% faster, and every point pays double experience."},
+	"frenzy": {"name": "Feeding Frenzy", "text": "Creatures are 15% faster, and every point counts double."},
 }
 const MUTATOR_ORDER: Array[String] = ["thaw", "blizzard", "midnight", "frenzy"]
-## Feeding Frenzy's creature speed and experience.
+## Feeding Frenzy's creature speed and points.
 const FRENZY_SPEED := 1.15
-const FRENZY_XP := 2.0
+const FRENZY_POINTS := 2.0
 ## Endless stages roll a mutator each from this stage on.
 const ENDLESS_MUTATORS_FROM := 14
 
@@ -154,11 +199,13 @@ static var overrides := {}
 ## Stage numbers start at 1. Numbers past count() are Endless stages. With the run's seed (0 or
 ## more), an Endless stage from ENDLESS_MUTATORS_FROM rolls its mutator. `locks` (Unlocks, through
 ## Run) keeps "kinds" and "shapes" out of Endless's cycles; the stages before it never change.
-static func stage(number: int, seed_value := -1, locks := {}) -> Dictionary:
+## `tier` picks the table (TIERS) for the twelve stages before Endless.
+static func stage(number: int, seed_value := -1, locks := {}, tier := "normal") -> Dictionary:
 	if number <= STAGES.size():
+		var rows := table(tier)
 		if overrides.has(number):
-			return STAGES[maxi(number, 1) - 1].merged(overrides[number], true)
-		return STAGES[maxi(number, 1) - 1]
+			return rows[maxi(number, 1) - 1].merged(overrides[number], true)
+		return rows[maxi(number, 1) - 1]
 	var extra := number - STAGES.size()
 	var last: Dictionary = STAGES[STAGES.size() - 1]
 	var balls := mini(last["balls"] + (extra + 1) / 2, ENDLESS_MAX_BALLS)
@@ -195,29 +242,12 @@ static func biome(number: int) -> String:
 	return BIOME_ORDER[((extra - 1) / ENDLESS_BIOME_STAGES) % BIOME_ORDER.size()]
 
 
-## The routes to a stage: the table's floe, and (but for a boss) a harder one on another shape with
-## one more mutator, which pays an extra pick. Each carries "route" (0 or 1). From the run's seed,
-## never the run's own random numbers. `locks` keeps floe shapes out of the hard route's draw (and
-## creatures and shapes out of Endless: stage()).
-static func variants(number: int, seed_value: int, locks := {}) -> Array[Dictionary]:
-	var main: Dictionary = stage(number, seed_value, locks).duplicate(true)
+## The stage as a run plays it: its table row (for the tier), copied, with "route" 0. (The hard
+## route of earlier builds is gone; "route" stays for replays and saves.)
+static func variants(number: int, seed_value: int, locks := {}, tier := "normal") -> Array[Dictionary]:
+	var main: Dictionary = stage(number, seed_value, locks, tier).duplicate(true)
 	main["route"] = 0
-	if main.has("boss"):
-		return [main]
-	var hard := main.duplicate(true)
-	hard["route"] = 1
-	hard["reward"] = "pick"
-	var picker := RandomNumberGenerator.new()
-	picker.seed = hash([seed_value, number, "route"])
-	var shapes: Array[String] = []
-	for shape in FloeShape.ALL:
-		if shape != FloeShape.OPEN and shape != main["shape"] and not locks.get("shapes", []).has(shape):
-			shapes.append(shape)
-	hard["shape"] = shapes[picker.randi_range(0, shapes.size() - 1)]
-	var mutators: Array = hard.get("mutators", []).duplicate()
-	mutators.append(roll_mutator(seed_value, number, hard, "route"))
-	hard["mutators"] = mutators
-	return [main, hard]
+	return [main]
 
 
 ## Whether a mutator suits a stage: Thaw needs meltwater, Blizzard a stage without wind, and none is
@@ -236,7 +266,7 @@ static func mutator_fits(id: String, plan: Dictionary) -> bool:
 
 
 ## A mutator that suits the stage, from the run's seed, the stage and what it's for ("endless",
-## "route").
+## "endless").
 static func roll_mutator(seed_value: int, number: int, plan: Dictionary, purpose: String) -> String:
 	var fits: Array[String] = []
 	for id in MUTATOR_ORDER:

@@ -14,7 +14,7 @@ const HAZARD_TEXT := {
 	"holes": "Breathing holes: a penguin that slides onto one pops up out of its twin, if the twin is in the same space.",
 	"slick": "Slick ice (glinting streaks): creatures slide 30% faster across it.",
 	"drift": "Snowdrifts (dimpled snow): creatures slow to 70% in them, and walls dig through 50% faster.",
-	"fish": "Fish piles: capture one for bonus experience and an active charge.",
+	"fish": "Fish piles: capture one for bonus points.",
 	"thin": "Thin ice (cracked): a wall across it crumbles 3 s after it sets, unless both its ends meet solid snow.",
 	"wind": "Wind: it bends every creature's path the way it blows, and turns every 4 walls.",
 	"berg": "A drifting berg: a block of ice that slides a cell a second and stops walls like snow.",

@@ -69,7 +69,6 @@ func _tour() -> void:
 	var saved := {}
 	for entry in Settings.SCHEMA:
 		saved[entry["key"]] = Settings.value(entry["key"])
-	Settings.set_value("tips", true)
 	Settings.set_value("show_controls", true)
 	Settings.set_value("reduced_motion", false)
 	Settings.set_value("colorblind", false)
@@ -100,7 +99,7 @@ func _tour() -> void:
 	await _shot("02_intro")
 	_main._begin_play()
 	await _wait(0.3)
-	await _shot("03_play_tip")
+	await _shot("03_play")
 	var field: Node2D = _main._field
 	field._try_wall(Vector2i(30, 16), false)
 	await _wait(0.12)
@@ -160,7 +159,7 @@ func _tour() -> void:
 	Settings.set_value("show_controls", true)
 
 	_main.screen = _main.Screen.CLEAR
-	run.pending_levels = 2
+	run.pending_levels = 1
 	_main._screens.show_clear(run, {"total": 1840, "captures": 1200, "combos": 0, "squeeze": 640, "clean": 0, "lives_gained": 1})
 	await _wait(0.3)
 	await _shot("09d_clear")
@@ -314,28 +313,7 @@ func _phase_two(run: Run, field: Node2D) -> void:
 		board._crumbling.append({"wall_id": 99, "cells": cells, "at": board.time + Board.CRUMBLE_TIME})
 	await _wait(0.4)
 	await _shot("22_crumbling_tether")
-	# Two actives, Bounty, Survey and Diagonal Walls on a busy stage; then the actives in use.
-	run.stage = 12
-	run.upgrades = {"two_slots": 1, "net": 1, "swap": 1, "bounty": 1, "survey": 1, "diagonal_walls": 1}
-	_main._begin_stage()
-	_main._begin_play()
-	await _wait(0.6)
-	board = run.board
-	var motion := InputEventMouseMotion.new()
-	motion.position = field.cell_to_screen(Vector2(22.5, 14.5))
-	Input.parse_input_event(motion)
-	field.diagonal = 1
-	await _wait(0.3)
-	await _shot("23_two_slots_survey_diagonal")
-	board.use_active(Vector2(22.5, 14.5), 0)
-	board.use_active(Vector2(22.5, 14.5), 1)
-	await _wait(0.3)
-	await _shot("24_net_swap")
-	field._try_wall(Vector2i(22, 14), false)
-	await _wait(0.4)
-	await _shot("25_diagonal_wall")
 	# Reduced motion and the colour-blind palette over the hazards.
-	run.upgrades = {}
 	run.stage = 11
 	_main._begin_stage()
 	_main._begin_play()
@@ -350,71 +328,13 @@ func _phase_two(run: Run, field: Node2D) -> void:
 	await _wait(0.3)
 	await _shot("27_fog")
 	run.board.fog = false
-	# The new card kinds: a trade-off, an evolution and a Legendary, with a synergy.
-	run.stage = 7
-	run.upgrades = {"quick_build": 3, "last_stretch": 1, "greed": 1}
-	_main.screen = _main.Screen.PICK
-	run.pending_levels = 1
-	run.offer.assign(["blizzard_contract", "snowblower", "two_slots"])
-	_main._screens.show_pick(run)
-	await _wait(0.3)
-	await _shot("28_pick_new_cards")
-	Settings.set_value("colorblind", true)
-	_main._screens.show_pick(run)
-	await _wait(0.3)
-	await _shot("29_pick_new_cards_colorblind")
-	Settings.set_value("colorblind", false)
 
 
-## Phase 3: the route map, each event, each boss's intro and its moment, a mutator's intro and
-## the three Endless biomes, in both palettes and with reduced motion.
+## Phase 3: each boss's intro and its moment, a mutator's intro and the three Endless biomes, in
+## both palettes and with reduced motion.
 func _phase_three(run: Run) -> void:
-	run.upgrades = {"quick_build": 2, "greed": 1, "net": 1}
+	run.upgrades = {"quick_build": 2, "greed": 1}
 	run.endless = false
-	# The clear screen promising an event, then each event.
-	run.stage = 6
-	run.route = 0
-	_main._begin_stage()
-	_main.screen = _main.Screen.CLEAR
-	run.pending_levels = 1
-	_main._screens.show_clear(run, {"total": 960, "captures": 700, "combos": 0, "squeeze": 260, "clean": 0, "lives_gained": 0, "route_pick": false})
-	await _wait(0.3)
-	await _shot("30_clear_event_due")
-	run.fish = 3
-	_main.screen = _main.Screen.EVENT
-	run.event = "trader"
-	run.event_offer.assign(["stun", "survey", "two_slots"])
-	_main._screens.show_event(run)
-	await _wait(0.3)
-	await _shot("31_event_trader")
-	run.event = "gamble"
-	run.event_offer.assign([run._gamble_prize()])
-	_main._screens.show_event(run)
-	await _wait(0.3)
-	await _shot("32_event_gamble")
-	run.event = "elder"
-	run.event_offer.assign([])
-	_main._screens.show_event(run)
-	await _wait(0.3)
-	await _shot("33_event_elder")
-	run.event = ""
-	# The route map after stage 5, both palettes; then the hard route's intro with its mutator.
-	run.stage = 5
-	_main.screen = _main.Screen.ROUTE
-	_main._screens.show_route(run)
-	await _wait(0.3)
-	await _shot("34_route")
-	Settings.set_value("colorblind", true)
-	_main._screens.show_route(run)
-	await _wait(0.3)
-	await _shot("35_route_colorblind")
-	Settings.set_value("colorblind", false)
-	_main._on_route(1)
-	await _wait(0.3)
-	await _shot("36_intro_hard_route")
-	_main._begin_play()
-	await _wait(0.8)
-	await _shot("37_board_hard_route")
 	# The bosses: each intro and its moment.
 	run.upgrades = {}
 	run.route = 0
@@ -551,11 +471,8 @@ func _phase_four() -> void:
 			(node as Button).grab_focus()
 	await _wait(0.5)
 	await _shot("56_bestiary_boss")
-	# Continue: the saved run picks up at its route.
+	# Continue: the saved run picks up where it was left.
 	_main._continue_run()
-	await _wait(0.4)
-	await _shot("57_continued_route")
-	_main._on_route(0)
 	await _wait(0.4)
 	await _shot("58_intro_leader_rung")
 	_main._begin_play()
@@ -782,7 +699,7 @@ func _phase_seven() -> void:
 	run.stage = 9
 	run.score = 48210
 	run.leader = "digger"
-	run.upgrades = {"quick_build": 3, "crossbeam": 1, "freeze": 1, "streak": 1, "long_handles": 2, "blizzard_contract": 1, "snowblower": 1}
+	run.upgrades = {"quick_build": 3, "stun": 1, "long_handles": 2, "auto_lock": 1}
 	_main.run = run
 	_main._show_end(false)
 	await _wait(0.6)
@@ -793,7 +710,7 @@ func _phase_seven() -> void:
 	print("saved 116_share_card_lost")
 	run.mode = "standard"
 	run.stage = 13
-	for id in ["last_stretch", "twin_crews", "overflow", "insurance", "survey", "fish_scent", "bounty", "domino", "igloo", "reinforced", "slow_tip", "drowsy", "crowd_warmth", "close_shave", "huddle_instinct", "whistle", "net", "rewind", "two_slots", "diagonal_walls"]:
+	for id in ["last_stretch", "twin_crews", "igloo", "slow_tip", "drowsy", "chain", "close_call", "second_wind", "snug_reward"]:
 		run.upgrades[id] = 1
 	var won: Image = await ShareCardView.render(screens, ShareCard.content(run, true))
 	won.save_png(_out.path_join("117_share_card_won.png"))
@@ -837,8 +754,6 @@ func _replay_shots() -> void:
 	# A new Daily Floe run: the first one's walls show faintly as they went up.
 	_main._start_run("daily")
 	_main._begin_play()
-	_main._tutorial = null
-	field.tip = ""
 	Engine.time_scale = 4.0
 	await _wait(8.0)
 	Engine.time_scale = 1.0
@@ -890,7 +805,6 @@ func _button_at(field: Node2D, button: String) -> Vector2:
 func _touch_shots() -> void:
 	var field: Node2D = _main._field
 	Settings.set_value("ui_scale", "1.5")
-	Settings.set_value("tips", true)
 	await _wait(0.3)
 	_touch(0, Vector2(640, 600), true)  # the first touch, on the title: touch from here on
 	_touch(0, Vector2(640, 600), false)

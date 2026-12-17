@@ -1,6 +1,6 @@
 extends Node
-## Runs the game's flow: title -> stage intro -> play -> stage clear -> an event (every third
-## clear) -> upgrade picks -> the route to the next floe -> its intro, ending in victory after the
+## Runs the game's flow: title -> stage intro -> play -> stage clear (the floe stays in view) -> an
+## upgrade pick every second clear -> the next stage's intro, ending in victory after the tier's
 ## last stage (with the offer to go on into Endless) or game over. Bosses and Endless biomes bring
 ## their own music, and a biome its own look (Palette.biome). Play pauses with Esc or P, or when
 ## the window loses focus. Settings open from the title or the pause screen. Each finished run is
@@ -29,9 +29,8 @@ extends Node
 ##   --seed=N    seed for the run
 ##   --stage=N   start the run at stage N (for testing; past the last stage is Endless)
 ##   --shape=ID  play every stage on this floe shape (for testing; a FloeShape id)
-##   --route=N   take route N (0 or 1) to the starting stage (for testing)
 
-enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EVENT, ROUTE, EDITOR, REPLAY }
+enum Screen { TITLE, INTRO, PLAYING, PAUSED, ENDING, CLEAR, PICK, OVER, EDITOR, REPLAY }
 
 ## The victory's view: the floe drawn large with its middle low on the screen, so the colony
 ## gathers under the end screen's buttons with the aurora above.
@@ -57,7 +56,6 @@ var _seed := 0
 var _start_stage := 1
 var _shape_override := ""
 var _pools_override := -1
-var _start_route := 0
 ## Best score and stage per difficulty, from standard runs: {difficulty: {score, stage}}. The
 ## Normal one lives in save.cfg's [best] section (as it always has), the others in
 ## [best_<difficulty>]. Today's Daily Floe best is in [daily], keyed by date.
@@ -71,7 +69,6 @@ var _puzzle_stars := {}
 ## The floe editor (scenes/game/editor.gd), and the floe it had open (a share code) when last left.
 var _editor: Node2D
 var _editor_draft := ""
-var _tutorial: Tutorial
 ## Whether settings were opened from the pause screen (else from the title).
 var _settings_from_pause := false
 var _in_settings := false
@@ -107,13 +104,11 @@ func _ready() -> void:
 			"stage": _start_stage = clampi(parts[1].to_int(), 1, 99)
 			"shape": _shape_override = parts[1] if FloeShape.is_shape(parts[1]) else ""
 			"pools": _pools_override = clampi(parts[1].to_int(), 0, 8)
-			"route": _start_route = clampi(parts[1].to_int(), 0, 1)
 	if TestHooks.start_stage > 0:
 		_start_stage = TestHooks.start_stage
 
 	_field = preload("res://scenes/game/field.gd").new()
 	_field.board_event.connect(_on_board_event)
-	_field.turned.connect(func() -> void: _tutorial_event("turned"))
 	if TestHooks.autoplay != "":
 		_field.stepped_once.connect(func() -> void:
 			if _advisor and screen == Screen.PLAYING:
@@ -135,11 +130,9 @@ func _ready() -> void:
 	_screens.editor_test_pressed.connect(_test_floe)
 	_screens.editor_closed.connect(_close_editor)
 	_screens.seed_pressed.connect(func(value: int) -> void: _start_run("seeded", value))
-	_screens.banish_pressed.connect(_on_banish)
 	_screens.begin_pressed.connect(_begin_play)
 	_screens.continue_pressed.connect(_after_clear)
 	_screens.pick_pressed.connect(_on_pick)
-	_screens.reroll_pressed.connect(_on_reroll)
 	_screens.again_pressed.connect(_restart)
 	_screens.title_pressed.connect(_quit_play)
 	_screens.endless_pressed.connect(_go_endless)
@@ -147,11 +140,6 @@ func _ready() -> void:
 	_screens.settings_closed.connect(_close_settings)
 	_screens.resume_pressed.connect(_resume)
 	_screens.restart_pressed.connect(_restart)
-	_screens.route_pressed.connect(_on_route)
-	_screens.trade_pressed.connect(func(index: int) -> void: _event_done(run.trade(index) if _in_event() else false))
-	_screens.gamble_pressed.connect(func() -> void: _event_done(run.gamble() if _in_event() else false))
-	_screens.elder_pressed.connect(func(id: String) -> void: _event_done(run.consult_elder(id) if _in_event() else false))
-	_screens.leave_pressed.connect(_leave_event)
 	_screens.continue_run_pressed.connect(_continue_run)
 	_screens.progress_changed.connect(_on_progress_changed)
 	_screens.watch_pressed.connect(_watch_replay)
@@ -199,10 +187,6 @@ func _process(delta: float) -> void:
 	if screen == Screen.REPLAY:
 		_update_watch(_field.stepped_seconds if TestHooks.stepped else delta)
 		return
-	if screen == Screen.PLAYING and _tutorial:
-		# Tips time out on board time under the stepped clock, so they wait for a slow player.
-		_tutorial.update(_field.stepped_seconds if TestHooks.stepped else delta)
-		_field.tip = _tutorial.text(_field.touch_mode)
 	if screen != Screen.ENDING:
 		return
 	_end_timer -= _field.stepped_seconds if TestHooks.stepped else delta
@@ -223,10 +207,7 @@ func _process(delta: float) -> void:
 		else:
 			screen = Screen.CLEAR
 			_save_run("between")
-			var tips_finished := _tutorial != null and run.stage == 2
-			if tips_finished:
-				Settings.set_value("tips", false)
-			_screens.show_clear(run, breakdown, tips_finished)
+			_screens.show_clear(run, breakdown)
 	else:
 		run.fail_stage()
 		_show_end(false)
@@ -243,9 +224,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif pause_key:
 			get_viewport().set_input_as_handled()
 			_pause()
-		elif event.keycode == KEY_TAB and _field.tip != "":
-			get_viewport().set_input_as_handled()
-			_hide_tips()
 	elif screen == Screen.PAUSED and not _in_settings and event.keycode == KEY_P:
 		get_viewport().set_input_as_handled()
 		_resume()
@@ -270,22 +248,12 @@ func _on_touch_button(button: String) -> void:
 		"pause":
 			if screen == Screen.PLAYING:
 				_pause()
-		"tip":
-			if screen == Screen.PLAYING and _field.tip != "":
-				_hide_tips()
 		"replay_stop":
 			if screen == Screen.REPLAY:
 				_stop_watching()
 		"replay_speed":
 			if screen == Screen.REPLAY:
 				_cycle_replay_speed()
-
-
-## Tab (or a tap on the tip): the tips go, for good (Settings' Tutorial tips).
-func _hide_tips() -> void:
-	_tutorial = null
-	_field.tip = ""
-	Settings.set_value("tips", false)
 
 
 ## A replay plays at 1, 2 or 4 times speed, in turn.
@@ -311,13 +279,11 @@ func _show_title() -> void:
 	_field.refit()
 	Palette.biome = ""
 	Palette.set_day(Palette.DAY)
-	_tutorial = null
 	_in_settings = false
 	Audio.duck(false)
 	Audio.music("menu")
 	# A small floe with three penguins sliding about on it, behind the menu.
 	_field.show_board(Showcase.title_board(_seed), null)
-	_field.tip = ""
 	_field.running = true
 	_field.input_enabled = false
 	_screens.saved_run = _saved_summary()
@@ -374,7 +340,6 @@ func _start_run(mode := "standard", seed_value := -1) -> void:
 	_last_seed = run_seed if mode == "seeded" else -1
 	run = Run.for_week(Run.this_week()) if mode == "weekly" else Run.new(run_seed, difficulty, mode)
 	run.stage = _start_stage
-	run.route = _start_route
 	run.endless = StageTable.is_endless(_start_stage)
 	run.shape_override = _shape_override
 	run.pools_override = _pools_override
@@ -445,7 +410,6 @@ func _open_editor() -> void:
 	screen = Screen.EDITOR
 	run = null
 	_in_settings = false
-	_tutorial = null
 	Palette.biome = ""
 	Palette.set_day(Palette.DAY)
 	Audio.music("menu")
@@ -502,9 +466,6 @@ func _continue_run() -> void:
 		_advisor.advise_only = true
 	if _saved.get("at", "stage") == "stage":
 		_begin_stage()
-	elif run.event != "":
-		screen = Screen.EVENT
-		_screens.show_event(run)
 	elif not run.offer.is_empty():
 		screen = Screen.PICK
 		_screens.show_pick(run)
@@ -531,9 +492,6 @@ func _begin_stage() -> void:
 		_advisor.begin(run.board)
 	_field.running = false
 	_field.input_enabled = false
-	_field.tip = ""
-	var tips: bool = Settings.value("tips") and Tutorial.has_tips(run.stage) and not run.is_one_floe() and run.mode != "coop"
-	_tutorial = Tutorial.new(run.stage) if tips else null
 	_screens.show_intro(run)
 
 
@@ -601,70 +559,25 @@ func _on_board_event(event: Dictionary) -> void:
 		_progress.on_event(event)
 	if screen != Screen.PLAYING:
 		return
-	_tutorial_event(event["type"])
 	if event["type"] == "cleared" or event["type"] == "game_over":
 		screen = Screen.ENDING
 		_end_timer = END_DELAY
 		_field.input_enabled = false
-		_field.tip = ""
 
 
-func _tutorial_event(type: String) -> void:
-	if _tutorial:
-		_tutorial.on_event(type)
-		_field.tip = _tutorial.text(_field.touch_mode)
-
-
+## From the clear: the upgrade pick if one is due, else on to the next stage.
 func _after_clear() -> void:
-	if not run.cards_between():
-		# Relaxed: no picks, events or route choice; on to the table's floe.
-		run.pending_levels = 0
-		run.advance(0)
-		_save_run("stage")
-		_begin_stage()
-		return
-	if run.event_due():
-		screen = Screen.EVENT
-		run.open_event()
-		Audio.play("goal")
-		_screens.show_event(run)
-	elif run.pending_levels > 0:
-		screen = Screen.PICK
+	if run.pending_levels > 0 and run.cards_between():
 		run.open_offer()
+	if not run.offer.is_empty():
+		screen = Screen.PICK
 		_screens.show_pick(run)
-	else:
-		screen = Screen.ROUTE
-		_screens.show_route(run)
-	_save_run("between")
-
-
-func _on_route(index: int) -> void:
-	if screen != Screen.ROUTE or index < 0 or index >= run.routes().size():
+		_save_run("between")
 		return
-	run.advance(index)
+	run.pending_levels = 0
+	run.advance()
 	_save_run("stage")
 	_begin_stage()
-
-
-func _in_event() -> bool:
-	return screen == Screen.EVENT and run != null and run.event != ""
-
-
-## A choice at the event: taken (on to the picks or the route), or refused with a bump.
-func _event_done(taken: bool) -> void:
-	if not taken:
-		Audio.play("blocked")
-		return
-	Audio.play("pick")
-	_after_clear()
-
-
-func _leave_event() -> void:
-	if not _in_event():
-		return
-	Audio.play("ui_back")
-	run.close_event()
-	_after_clear()
 
 
 func _on_pick(index: int) -> void:
@@ -675,27 +588,6 @@ func _on_pick(index: int) -> void:
 		run.upgrades[run.offer[index]] = run.stacks(run.offer[index]) + 1
 	run.pick(index)
 	_after_clear()
-
-
-func _on_reroll() -> void:
-	if screen == Screen.PICK and run.reroll():
-		_save_run("between")
-		_screens.show_pick(run)
-
-
-func _on_banish(index: int) -> void:
-	if screen != Screen.PICK:
-		return
-	if run.banish(index):
-		Audio.play("banish")
-		_save_run("between")
-		_screens.show_pick(run)
-		if run.offer.is_empty():
-			# Nothing left to offer: the pick is spent.
-			run.pending_levels = maxi(0, run.pending_levels - 1)
-			_after_clear()
-	else:
-		Audio.play("blocked")
 
 
 func _go_endless() -> void:
@@ -762,7 +654,6 @@ func _present_end() -> void:
 		Palette.set_day(1.0)
 		_field.show_board(Showcase.colony_board(_field._reduced()), null)
 		_field.fit_to(VICTORY_VIEW)
-		_field.tip = ""
 		_field.running = true
 		_field.input_enabled = false
 	_screens.can_watch = _last_replay != null and not _last_replay.is_empty()
@@ -809,7 +700,6 @@ func _watch_stage(index: int) -> void:
 	_watch_index = index
 	screen = Screen.REPLAY
 	run = built[0]
-	_tutorial = null
 	_screens.hide_all()
 	Palette.biome = run.biome()
 	Palette.set_day(run.day_time())
@@ -820,7 +710,6 @@ func _watch_stage(index: int) -> void:
 	var record: Dictionary = _watching.stages[index]
 	_field.replay = Replay.Player.new(record["inputs"], int(record["steps"]))
 	_field.replay_label = "Replay  ·  %s  ·  %d of %d" % [_screens._stage_name(run.stage), index + 1, _watching.stages.size()]
-	_field.tip = ""
 	_field.running = true
 	_field.input_enabled = false
 	_end_timer = END_DELAY
@@ -985,7 +874,7 @@ func _apply_wardrobe() -> void:
 
 
 ## Saves the run as it stands: `at` "stage" to start its current stage from the intro, "between"
-## to go on from the clear, event, pick or route screen.
+## to go on from the clear or pick screen.
 func _save_run(at: String) -> void:
 	if not _records():
 		return
@@ -1016,7 +905,7 @@ func _saved_summary() -> Dictionary:
 func test_state() -> Dictionary:
 	var state := _summary_state()
 	var normal: Dictionary = _bests.get("normal", {"score": 0, "stage": 0})
-	state.merge({"tip": _field.tip, "best": {"score": normal["score"], "stage": normal["stage"]}, "bests": _title_bests(),
+	state.merge({"best": {"score": normal["score"], "stage": normal["stage"]}, "bests": _title_bests(),
 		"progress": {"notes": _progress.notes, "unlocked": _progress.unlocked.duplicate(), "ladder": _progress.ladder,
 			"leader": _progress.chosen_leader(), "met": _progress.met.size(), "runs": _progress.stats["runs"]},
 		"saved_run": _saved_summary(),
@@ -1040,12 +929,9 @@ func test_state() -> Dictionary:
 	if run:
 		state["run"] = {"seed": run.run_seed, "difficulty": run.difficulty, "ascension": run.ascension,
 			"leader": run.leader, "locked": run.locked.size(), "mode": run.mode,
-			"goal": run.goal.get("id", ""), "goal_state": run.goal_state(), "streak": run.streak,
-			"banishes_left": run.banishes_left, "banished": run.banished.duplicate(), "endless": run.endless, "xp": int(run.xp),
-			"xp_needed": int(run.xp_needed()), "pending_levels": run.pending_levels,
+			"endless": run.endless, "level": run.level, "pending_levels": run.pending_levels,
 			"upgrades": run.upgrades.duplicate(), "offer": run.offer.duplicate(),
-			"rerolls_left": run.rerolls_left, "route": run.route, "fish": run.fish, "event": run.event,
-			"event_offer": run.event_offer.duplicate(), "mutators": run.mutators().duplicate(), "boss": run.boss(),
+			"route": run.route, "fish": run.fish, "mutators": run.mutators().duplicate(), "boss": run.boss(),
 			"biome": run.biome(), "week": run.week, "puzzle": run.puzzle}
 		if run.versus:
 			state["run"]["versus"] = {"turn": run.versus.turn, "scores": run.versus.scores.duplicate(),

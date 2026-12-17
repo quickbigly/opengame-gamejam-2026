@@ -1,23 +1,23 @@
 class_name Unlocks
 extends RefCounted
 ## The unlock tree: what field notes buy. Three branches, each bought in order: upgrades join the
-## offer pool, creatures join Endless's mix of special creatures, and floes join the shapes the
-## hard route and Endless draw from. The twelve stages before Endless always play their own floes
+## offer pool, creatures join Endless's mix of special creatures, and floes join the shapes
+## Endless draws from. The twelve stages before Endless always play their own floes
 ## and creatures, whatever is unlocked.
 ##
-## A new player starts with STARTING_UPGRADES (the game's first twenty), STARTING_KINDS and
+## A new player starts with STARTING_UPGRADES (the plainest fifteen), STARTING_KINDS and
 ## STARTING_SHAPES. Only standard runs use the tree: a Daily floe, a seed and a Zen run always
 ## have everything, so a seed plays the same for everyone.
 ##
-## Field notes: one per stage cleared and per stage goal met, and WIN_NOTES more for a win
+## Field notes: one per stage cleared, and WIN_NOTES more for a win
 ## (Progress.notes_for). Every node costs TOTAL_COST between them: about five runs for a
 ## player who reaches stage 7 or 8 (docs/balance-progress.md).
 
 const WIN_NOTES := 3
 
 const STARTING_UPGRADES: Array[String] = ["quick_build", "last_stretch", "twin_crews", "hardened_tip",
-	"crossbeam", "thick_air", "shrink", "stun", "loose_fit", "snug_reward", "auto_lock", "greed", "study",
-	"chain", "reroll", "spare", "second_wind", "close_call", "freeze", "repel"]
+	"thick_air", "shrink", "stun", "loose_fit", "snug_reward", "auto_lock", "greed", "chain", "spare",
+	"second_wind", "close_call"]
 const STARTING_KINDS: Array[int] = [Ball.Kind.SWIFT, Ball.Kind.BIG, Ball.Kind.SPLITTER, Ball.Kind.DRIFTER]
 const STARTING_SHAPES: Array[String] = [FloeShape.OPEN, FloeShape.CORNERS, FloeShape.ISLE, FloeShape.BAY]
 
@@ -28,17 +28,9 @@ const BRANCH_NAMES := {"upgrades": "Upgrades", "creatures": "Creatures", "floes"
 ## "kinds" Ball.Kind values or "shapes" FloeShape ids). A branch's nodes are bought in this order.
 const NODES: Array[Dictionary] = [
 	{"id": "old_tricks", "branch": "upgrades", "name": "Old tricks", "cost": 2,
-		"upgrades": ["long_handles", "overflow", "insurance", "streak"]},
-	{"id": "new_actives", "branch": "upgrades", "name": "New actives", "cost": 3,
-		"upgrades": ["whistle", "blizzard", "net", "ice_block"]},
+		"upgrades": ["long_handles", "drowsy"]},
 	{"id": "field_craft", "branch": "upgrades", "name": "Field craft", "cost": 4,
-		"upgrades": ["slow_tip", "reinforced", "drowsy", "huddle_instinct", "igloo", "crowd_warmth"]},
-	{"id": "big_plays", "branch": "upgrades", "name": "Big plays", "cost": 5,
-		"upgrades": ["domino", "close_shave", "survey", "fish_scent", "bounty", "swap"]},
-	{"id": "hard_bargains", "branch": "upgrades", "name": "Hard bargains", "cost": 6,
-		"upgrades": ["blizzard_contract", "heavy_shovels", "snowblower", "rewind"]},
-	{"id": "legends", "branch": "upgrades", "name": "Legends", "cost": 8,
-		"upgrades": ["two_slots", "diagonal_walls"]},
+		"upgrades": ["slow_tip", "igloo"]},
 	{"id": "cousins", "branch": "creatures", "name": "Penguin cousins", "cost": 2,
 		"kinds": [Ball.Kind.SKATER, Ball.Kind.SHY]},
 	{"id": "little_ones", "branch": "creatures", "name": "Little ones", "cost": 3,

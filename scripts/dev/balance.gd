@@ -23,9 +23,7 @@ extends SceneTree
 ##                                      the start; average tier unless --tiers names one;
 ##                                      --only=id,id limits it to some upgrades
 ##
-## Between stages it takes the table's route (the easier one), and at an event buys a random card
-## it can afford at a trading post, takes a gamble with three mittens or more, and leaves the elder.
-## The bot picks upgrades at random, so "lift" (how much more often a stage is cleared with the
+## Every second clear it takes one of the three cards, as a player does. The bot picks upgrades at random, so "lift" (how much more often a stage is cleared with the
 ## upgrade held, comparing like stages) isn't skewed by its taste. Numbers tuned on the bot are
 ## provisional until real runs agree with them.
 
@@ -34,10 +32,8 @@ const STAGE_TIME_CAP := 600.0
 const RUN_LOG := "user://runs.jsonl"
 ## Strongest first, from docs/upgrade-strength.md: the order a "stack" picker prefers.
 const STRENGTH_ORDER := ["thick_air", "hardened_tip", "quick_build", "close_call", "spare",
-	"last_stretch", "study", "greed", "second_wind", "repel", "reroll", "twin_crews", "auto_lock",
-	"snug_reward", "chain", "stun", "shrink", "loose_fit", "crossbeam", "freeze"]
-## The strongest this many are worth keeping an offer for (_wants_reroll).
-const REROLL_FOR := 8
+	"last_stretch", "greed", "second_wind", "twin_crews", "auto_lock", "snug_reward", "chain", "stun",
+	"shrink", "loose_fit"]
 
 var _runs := 20
 var _seed := 1000
@@ -264,52 +260,17 @@ func _play(tier: String, seed_value: int, start_upgrades := {}) -> Dictionary:
 		run.finish_stage()
 		if run.is_final_stage():
 			return _summary(run, true, false, minutes, bot)
-		if run.event_due():
-			run.open_event()
-			_play_event(run, picker)
 		if _no_upgrades or not run.cards_between():
 			run.pending_levels = 0
-		while run.pending_levels > 0:
+		if run.pending_levels > 0:
 			run.open_offer()
-			if run.offer.is_empty():
-				run.pending_levels = 0
-				break
-			while _wants_reroll(run, bot) and run.reroll():
-				pass
+		if not run.offer.is_empty():
 			for id in run.offer:
 				_offered[id] = _offered.get(id, 0) + 1
 			var id := run.pick(_choose(run, bot, picker))
 			_picked[id] = _picked.get(id, 0) + 1
 		run.advance()
 	return {}
-
-
-## The bot at an event: a random card it can afford at the trading post, the gamble when it has
-## three mittens or more, never the elder.
-func _play_event(run: Run, picker: RandomNumberGenerator) -> void:
-	match run.event:
-		"trader":
-			var affordable: Array[int] = []
-			for i in run.event_offer.size():
-				if run.fish >= Run.fish_price(run.event_offer[i]):
-					affordable.append(i)
-			if not affordable.is_empty():
-				run.trade(affordable[picker.randi() % affordable.size()])
-		"gamble":
-			if run.lives >= 3:
-				run.gamble()
-	run.close_event()
-
-
-## A "stack" picker rerolls an offer with nothing it holds and nothing in the strongest
-## REROLL_FOR, while it has rerolls left (so the ladder's last rung and Old Salt's quirk count).
-func _wants_reroll(run: Run, bot: Bot) -> bool:
-	if bot.tier.get("picks", "random") != "stack" or run.rerolls_left <= 0:
-		return false
-	for id in run.offer:
-		if run.stacks(id) > 0 or STRENGTH_ORDER.slice(0, REROLL_FOR).has(id):
-			return false
-	return true
 
 
 ## Which offered upgrade the bot takes: at random, or for a "stack" picker, one it already holds
@@ -402,7 +363,7 @@ func _report(seconds: float) -> String:
 		for result in runs:
 			for entry in result["stages"]:
 				notes += 1 if entry.get("cleared", false) else 0
-			notes += int(result.get("goals_met", 0)) + (Unlocks.WIN_NOTES if result["victory"] else 0)
+			notes += Unlocks.WIN_NOTES if result["victory"] else 0
 			for id in result["upgrades"]:
 				picks += int(result["upgrades"][id])
 			reached.append(13 if result["victory"] else result["stage"])
@@ -481,25 +442,6 @@ func _report(seconds: float) -> String:
 			row += " %s of %d, %s, %.1f |" % [_pct(cleared, attempts), attempts, median, float(lost) / attempts]
 		lines.append(row)
 
-	lines.append("")
-	lines.append("## Events")
-	lines.append("")
-	lines.append("Events met between stages, and how often the bot took what was offered.")
-	lines.append("")
-	lines.append("| Tier | Trading posts | Bought | Gambles | Taken | Elders | Fish per run |")
-	lines.append("| --- | --- | --- | --- | --- | --- | --- |")
-	for tier in tiers:
-		var met := {"trader": 0, "gamble": 0, "elder": 0}
-		var took := {"trader": 0, "gamble": 0, "elder": 0}
-		var fish := 0
-		for result in _results[tier]:
-			fish += int(result.get("fish", 0))
-			for entry in result.get("events", []):
-				met[entry["kind"]] += 1
-				if entry["took"] != "":
-					took[entry["kind"]] += 1
-		lines.append("| %s | %d | %d | %d | %d | %d | %.1f |" % [tier, met["trader"], took["trader"], met["gamble"], took["gamble"],
-			met["elder"], float(fish) / maxi(1, _results[tier].size())])
 	lines.append("")
 	lines.append("## Upgrades")
 	lines.append("")

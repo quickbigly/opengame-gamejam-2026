@@ -142,34 +142,6 @@ func test_domino_and_crowd_warmth_widen_huddles() -> void:
 		warm.add_ball(Ball.new(Vector2(10.5 + i * 5, 16.5), Vector2(1, 1)))
 	warm._update_pens()
 	check_near(warm.pens[0].limit, warm.pen_limit_cells() * 3 * (1.0 + 2 * Board.CROWD_WARMTH), "more room for each after the first")
-	var crowd := Run.new(1003)
-	crowd.stage = 11
-	crowd.upgrades = {"crowd_warmth": 1}
-	var swarm := crowd.start_stage()
-	swarm.step()
-	check_equal(swarm.state, Board.State.PLAYING, "a krill swarm doesn't clear the stage before a wall")
-	check(swarm.pens[0].limit <= swarm.pen_limit_cells() * swarm.pens[0].weight * (1.0 + Board.CROWD_WARMTH_MAX * Board.CROWD_WARMTH) + 0.01, "up to four after the first")
-
-
-func test_close_shave_and_bounty_pay() -> void:
-	var run := Run.new(4)
-	run.upgrades = {"close_shave": 1, "bounty": 1}
-	run.start_stage()
-	check(Run.BOUNTIES.has(run.bounty), "a bounty named")
-	check_equal(run.bounty, Run.roll_bounty(4, 1), "from the seed and the stage")
-	var points := run.stage_points
-	run.handle_event({"type": "near_miss", "wall_id": 0, "at": Vector2.ZERO})
-	check(run.stage_points > points, "a near miss pays")
-	run.bounty = "triple"
-	points = run.stage_points
-	run.handle_event({"type": "wall_finished", "wall_id": 3, "cells": 40, "regions": 3, "solid": 2, "length": 10, "cross": false})
-	check(run.last_bounty and run.bounty_paid, "the bounty paid")
-	var paid := run.stage_points - points
-	run.bounty_paid = false
-	run.bounty = "big"
-	points = run.stage_points
-	run.handle_event({"type": "wall_finished", "wall_id": 4, "cells": 40, "regions": 3, "solid": 2, "length": 10, "cross": false})
-	check(run.stage_points - points < paid, "a wall that isn't the bounty pays less")
 
 
 func test_synergy_pairs_are_real_upgrades() -> void:
@@ -178,62 +150,6 @@ func test_synergy_pairs_are_real_upgrades() -> void:
 			check(not Upgrades.find(id).is_empty(), "%s exists" % id)
 	check(Upgrades.pairs_of("quick_build").has("last_stretch"), "listed both ways")
 	check(Upgrades.pairs_of("last_stretch").has("quick_build"), "and back")
-
-
-func test_trade_offs_cost_something() -> void:
-	var run := Run.new(1)
-	var points := run.point_multiplier()
-	var speed := run.ball_speed()
-	run.upgrades = {"blizzard_contract": 1}
-	check_near(run.point_multiplier() / points, 1.75, "+75% points")
-	check_near(run.ball_speed() / speed, 1.1, "creatures 10% faster")
-	for upgrade in Upgrades.ALL:
-		if upgrade["rarity"] == Upgrades.Rarity.TRADE:
-			check(upgrade.has("cost") and upgrade["cost"] is String, "%s states its cost" % upgrade["id"])
-
-
-func test_snowblower_evolves_from_its_ingredients() -> void:
-	var ids := func(owned: Dictionary) -> Array:
-		return Upgrades.available(owned).map(func(u: Dictionary) -> String: return u["id"])
-	check(not ids.call({}).has("snowblower"), "not without its ingredients")
-	check(not ids.call({"quick_build": 2, "last_stretch": 1}).has("snowblower"), "needs 3 Sharper Shovels")
-	check(ids.call({"quick_build": 3, "last_stretch": 1}).has("snowblower"), "offered once held")
-	var run := Run.new(1)
-	run.upgrades = {"quick_build": 3, "last_stretch": 1, "greed": 1}
-	run.offer.assign(["snowblower"])
-	run.pick(0)
-	check(run.has("snowblower") and not run.has("quick_build") and not run.has("last_stretch"), "replaces them")
-	var board := run.start_stage()
-	check_near(board.wall_speed, Board.WALL_SPEED * 2.5, "2.5× as fast")
-	check_near(board.last_stretch, 8.0, "finishes within 8 cells")
-
-
-func test_legendary_from_stage_six_and_one_a_run() -> void:
-	var ids := func(owned: Dictionary, stage: int) -> Array:
-		return Upgrades.available(owned, [], stage).map(func(u: Dictionary) -> String: return u["id"])
-	check(not ids.call({}, 5).has("two_slots"), "not before stage 6")
-	check(ids.call({}, 6).has("two_slots") and ids.call({}, 6).has("diagonal_walls"), "from stage 6")
-	check(not ids.call({"two_slots": 1}, 8).has("diagonal_walls"), "one a run")
-
-
-func test_two_slots_hold_two_actives() -> void:
-	var run := Run.new(1)
-	run.upgrades = {"two_slots": 1, "freeze": 1}
-	run.offer.assign(["net"])
-	run.pick(0)
-	check_equal(run.actives(), ["freeze", "net"] as Array[String], "both held")
-	run.offer.assign(["swap"])
-	run.pick(0)
-	check_equal(run.actives(), ["net", "swap"] as Array[String], "a third replaces the oldest")
-	var board := run.start_stage()
-	check(board.active_ready(0) and board.active_ready(1), "both ready")
-	check_equal(board.slot_cost(0), Upgrades.find("net")["cost"] - 1, "each refills a wall sooner")
-	check_equal(Run.new(1).active_cost("swap"), 2, "not without Second Pocket")
-	check(board.use_active(Vector2(24, 16), 0), "Q fires the first")
-	check(not board.active_ready(0) and board.active_ready(1), "the other stays charged")
-	board._charge_actives(10)
-	check_equal(board.slot_charge(1), board.slot_cost(1), "charges cap at the cost")
-
 
 func test_net_holds_a_creature_until_the_next_wall() -> void:
 	var board := _board()
@@ -343,24 +259,3 @@ func test_diagonal_walls_fill_a_diagonal() -> void:
 	var plain := _board()
 	plain.start_wall(Vector2i(16, 16), false, false, 1)
 	check(not plain.halves[0].is_diagonal(), "without the upgrade it's a plain wall")
-
-
-func test_bot_uses_every_new_active_without_stalling() -> void:
-	for id in ["net", "ice_block", "swap", "rewind"]:
-		var run := Run.new(3)
-		run.stage = 5
-		run.upgrades = {id: 1, "two_slots": 1, "diagonal_walls": 1}
-		var board := run.start_stage()
-		var bot := Bot.new("expert", 3)
-		bot.begin(board)
-		var used := 0
-		while board.state == Board.State.PLAYING and board.time < 120.0:
-			board.step()
-			for event in board.take_events():
-				run.handle_event(event)
-				if event["type"] == "active_used":
-					used += 1
-			bot.update()
-		check(board.state != Board.State.PLAYING, "%s: the stage ended" % id)
-		if id in ["net", "ice_block"]:
-			check(used > 0, "%s: used" % id)  # Swap and Rewind wait for trouble

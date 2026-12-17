@@ -392,7 +392,7 @@ func _value(segment: Segment, sample: int) -> float:
 	for area in segment.areas:
 		region_area += area
 	region_area += segment.cells.size()
-	var limit := board.pen_limit_cells() * (1.0 + board.auto_lock)
+	var limit := board.lock_area(board.pen_limit_cells())
 	var weight := 0.0
 	var piece_weight := {}
 	var pair_piece := {}

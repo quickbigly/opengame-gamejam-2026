@@ -34,7 +34,7 @@ async function log(command, extra = {}) {
   const s = await h.state(b.page);
   const { rows, ...board } = s?.board ?? {};
   await appendFile(join(out, "log.jsonl"), JSON.stringify({ t: (Date.now() - started) / 1000, command, ...extra,
-    screen: s?.screen, stage: s?.stage, lives: s?.lives, score: s?.score, tip: s?.tip, vertical: s?.vertical,
+    screen: s?.screen, stage: s?.stage, lives: s?.lives, score: s?.score, vertical: s?.vertical,
     walls_started: board.walls_started, pens: board.pens, balls: board.balls?.length, time: board.time }) + "\n");
 }
 

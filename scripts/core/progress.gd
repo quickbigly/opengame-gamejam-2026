@@ -22,7 +22,6 @@ const MILESTONES := {
 	"storm": "Beat the Storm",
 	"win": "Win a run",
 	"endless_3": "Reach Endless 3",
-	"goals_15": "Meet 15 stage goals",
 	"fish_25": "Catch 25 fish piles",
 	"huddle_300": "Huddle 300 creatures",
 	"daily_3": "Play 3 Daily floes",
@@ -88,7 +87,7 @@ func stage_cleared(run: Run) -> void:
 		beaten[id] = int(beaten.get(id, 0)) + 1
 
 
-## The field notes a run earns: one per stage cleared and per goal met, and WIN_NOTES for a win.
+## The field notes a run earns: one per stage cleared, and WIN_NOTES for a win.
 static func notes_for(run: Run, victory: bool) -> int:
 	if run.is_zen():
 		return 0
@@ -96,7 +95,7 @@ static func notes_for(run: Run, victory: bool) -> int:
 	for entry in run.history:
 		if entry.get("cleared", false):
 			cleared += 1
-	return cleared + run.goals_met + (Unlocks.WIN_NOTES if victory else 0)
+	return cleared + (Unlocks.WIN_NOTES if victory else 0)
 
 
 ## A run is over: lost, or won (it may go on into Endless and end again later; only what's new
@@ -117,14 +116,13 @@ func finish_run(run: Run, victory: bool) -> Dictionary:
 		if run.mode == "daily":
 			stats["dailies"] = int(stats["dailies"]) + 1
 	stats["best_stage"] = maxi(int(stats["best_stage"]), run.stage)
-	stats["goals"] = int(stats["goals"]) + maxi(0, run.goals_met - int(run.paid.get("goals", 0)))
 	if victory and not run.paid.get("won", false):
 		stats["wins"] = int(stats["wins"]) + 1
 		var key := run.difficulty_key()
 		wins[key] = int(wins.get(key, 0)) + 1
 		if run.difficulty == "expedition":
 			ladder = clampi(maxi(ladder, run.ascension + 1), 0, LADDER_TOP)
-	run.paid = {"notes": total, "goals": run.goals_met, "won": won}
+	run.paid = {"notes": total, "won": won}
 	var fresh: Array[String] = []
 	for name in _unlocked_names():
 		if not before.has(name):
@@ -146,8 +144,6 @@ func milestone_met(id: String) -> bool:
 			return int(stats["wins"]) >= 1
 		"endless_3":
 			return int(stats["best_stage"]) >= StageTable.count() + 3
-		"goals_15":
-			return int(stats["goals"]) >= 15
 		"fish_25":
 			return int(stats["fish"]) >= 25
 		"huddle_300":
@@ -172,8 +168,6 @@ func milestone_met(id: String) -> bool:
 ## How far along a milestone is, as "12 / 25", or "" for one that's simply met or not.
 func milestone_progress(id: String) -> String:
 	match id:
-		"goals_15":
-			return "%d / 15" % mini(int(stats["goals"]), 15)
 		"fish_25":
 			return "%d / 25" % mini(int(stats["fish"]), 25)
 		"huddle_300":

@@ -32,7 +32,6 @@ const PLANTS := {
 	"shake_ignores_reduced": "Screen shake plays even with reduced motion on.",
 	"double_pick": "One click on an upgrade card applies it twice.",
 	"no_best_save": "The best score and stage are never saved.",
-	"tip_stays_put": "The tutorial tip never moves off the play it covers.",
 	"red_busy_preview": "While a wall builds, the hover preview shows the whole path in red again.",
 	"no_direction_icon": "The next wall's direction shows only while hovering open space.",
 	"no_danger_cue": "A growing wall gives no warning when a ball comes close.",

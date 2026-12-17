@@ -10,7 +10,18 @@
 
 Balls bounce around a field. You split the field with walls that grow out from where you click. Close off empty space to capture it, and keep shrinking the space until **every ball is boxed into a pen no bigger than the level's limit**. There's no clock: the only pressure is the balls themselves, because a ball that touches a wall while it's still growing breaks it and costs a life.
 
-Every point you score is also experience. Level up and you pick one of three upgrades, so each run builds a different toolkit, roguelite style.
+Every second stage you clear, you pick one of three upgrades, so each run builds a small toolkit of its own, roguelite style. The game is meant to be casual: three tiers of twelve stages, one simple pick at a time, and no explanations the floe doesn't already show.
+
+**Casual pass (2026-12-16).** Playtesting found the run too intense and the upgrade screens a source of analysis paralysis, so the run was cut back to its core:
+
+- **Three tiers, twelve stages each** (`StageTable.TIERS`): Relaxed (tier 1, a gentle table), Normal (tier 2, the table below) and Expedition (tier 3, a harder table with the three bosses on stages 4, 8 and 12). Each is its own run; the title's difficulty row picks the tier.
+- **One pick every second stage** (`Run.UPGRADE_EVERY`): after clearing stages 2, 4, 6... the player picks one of three cards, never more than one between two stages. Points are only score: there is no experience bar or level-up. No rerolls, banishes, bonus picks, events or route choice.
+- **Only plain passives** (19 upgrades, section 7): the actives, Snow Cross (it needed Shift held), the trade-offs, the evolution, the Legendaries and the bookkeeping cards (Field Notes, Overflow, Second Look, Mitten Insurance, Hot Streak, Bounty, Close Shave, Survey, Domino, Crowd Warmth, Huddle Instinct, Fish Scent, Reinforced) are gone. Every tier gets the picks, Relaxed too.
+- **No stage goals.** Fish piles pay points (`Run.FISH_POINTS`).
+- **The stage intro** shows only the stage, a boss's name and who's on the ice: no rule, mutator, hazard or "New" lines.
+- **The clear screen** is a band along the bottom of the screen with no veil, so the huddled floe stays in full view for as long as the player likes.
+
+Sections below that describe routes, events, goals, experience or the removed upgrades describe earlier builds and are kept for the balance history.
 
 ## 2. Pillars
 
@@ -68,19 +79,21 @@ The genre and its core verb (grow walls to trap bouncing balls) are classic arca
 
 ### Difficulty and modes
 
-The title picks a **difficulty** (`Run.DIFFICULTIES`); everything above is Normal.
+The title picks a **tier** (`Run.DIFFICULTIES`): each tier plays its own twelve stages (`StageTable.TIERS`: `RELAXED_STAGES`, `STAGES` and `EXPEDITION_STAGES`), scaled by the numbers below; everything above is Normal.
 
-| Difficulty | Pen limit | Ball speed | Starting lives | Life cap | Room cap |
-| --- | --- | --- | --- | --- | --- |
-| Relaxed | ×3 | ×0.8 | 5 | 7 | 90% |
-| Normal | ×1 | ×1 | 3 | 5 | – |
-| Expedition | ×0.9 | ×1.08 | 2 | 5 | – |
+| Difficulty | Pen limit | Ball speed | Dig speed | Starting lives | Life cap | Room cap |
+| --- | --- | --- | --- | --- | --- | --- |
+| Relaxed (tier 1) | ×2 | ×0.75 | ×1.3 | 6 | 8 | 90% |
+| Normal (tier 2) | ×1.5 | ×0.9 | ×1 | 3 | 6 | – |
+| Expedition (tier 3) | ×1.35 | ×1 | ×1 | 3 | 5 | – |
 
-The room cap (`Board.room_cap`) holds a space with every creature in it to that share of the floe, so a generous pen limit never makes a stage that starts won (without it, ×1.9 or more already clears the Leopard Seal and the Storm before the first wall).
+Tuned on the balance bot after the casual pass (60 runs a tier, seeds 1000–1059; [balance-relaxed.md](balance-relaxed.md), [balance.md](balance.md), [balance-expedition.md](balance-expedition.md)), wins for the random, novice, average and expert bots: tier 1 25%, 95%, 100%, 100%; tier 2 0%, 3%, 40%, 100%; tier 3 0%, 0%, 8%, 95%; no stalls. With five plain picks a run and no actives, Normal at ×1 gave the average bot 5% (it had 32% with about nine picks and the actives), so Normal's limit went to ×1.5, and its two first bosses eased (the Old Bull's stage from 6 creatures at 8% and 1.2× to 5 at 9% and 1.1×; the Leopard's from 7 at 4.5% and 1.35× to 6 at 5.5% and 1.3×). Tier 3's first stages were eased too, after the novice bot lost three runs in four on stage 1. `test_no_stage_of_any_tier_starts_won` checks that a generous tier never hands a stage over before a wall.
+
+The room cap (`Board.room_cap`) holds a space with every creature in it to that share of the floe. On top of it, in every tier, no space ever huddles at more than half the floe after every bonus (`Board.MOST_HUDDLE`: Relaxed with Close Enough and Roomy Huddles once cleared a stage before it was played, and the game hung), and before the first wall nothing huddles if everything would (`Board.never_starts_won`). The cap took Relaxed's novice bot from 90% to 50%; slower creatures (×0.85 to ×0.75), a mitten more (5 to 6, cap 7 to 8) and faster digging (×1.3) bring it back: 27%, 88%, 100%, 100% (60 runs, [balance-relaxed.md](balance-relaxed.md)). The cap took Normal's average bot from 40% to 27%; slower creatures (×1 to ×0.9) and a mitten cap of 6 (from 5) bring it back: 0%, 5%, 40%, 100% ([balance.md](balance.md)); faster digging didn't help there. Puzzles and editor floes keep their own creature speed whatever the tier. Expedition, untuned, is 0%, 0%, 5%, 98% with the cap ([balance-expedition.md](balance-expedition.md)).
 
 Winning at Expedition opens the **difficulty ladder**, Expedition +1 to +5 (see Between runs).
 
-**Relaxed is the casual difficulty, and the default:** no cards between stages (no upgrade picks, no events, no route choice), so a clear goes straight on to the table's floe for the next stage, and the experience bar and level-ups don't show. After the last stage, Endless carries on the same way. Relaxed is tuned without cards for the balance bot's novice tier to win at least 25% of runs (`dev -Balance --difficulty=relaxed`, which skips the picks as the game does; 120 runs: 29% on seeds 1000–1119, 33% on 2000–2119, none lost on stage 1; average wins 98%). Its old numbers (×1.4, ×0.85, no cap) were tuned with upgrades in play and gave the novice 0% without them, losing on the Old Bull and the Leopard Seal. The best score is kept per difficulty (`save.cfg` section `best` for Normal, `best_relaxed` and `best_expedition`).
+**Relaxed is tier 1, and the default.** (Before the casual pass it had no cards between stages; now every tier gets one pick every second stage.) Relaxed is tuned without cards for the balance bot's novice tier to win at least 25% of runs (`dev -Balance --difficulty=relaxed`, which skips the picks as the game does; 120 runs: 29% on seeds 1000–1119, 33% on 2000–2119, none lost on stage 1; average wins 98%). Its old numbers (×1.4, ×0.85, no cap) were tuned with upgrades in play and gave the novice 0% without them, losing on the Old Bull and the Leopard Seal. The best score is kept per difficulty (`save.cfg` section `best` for Normal, `best_relaxed` and `best_expedition`).
 
 **Modes** (`Run.mode`):
 - **Standard**: the run as described.
@@ -101,31 +114,29 @@ A **Game speed** setting (60–100%) slows the whole board for players who need 
 | Clean clear | +25% of the level's score if no life was lost this level |
 
 - A **stage multiplier** of (1 + 0.15 × stage) applies to all points, so later stages are worth more.
-- **XP equals points.** Level *n* needs 5000 × 1.35^(n−1) XP: about 5 upgrades in a novice's run, 8 in an average one and 10 in an expert's. (The first guess, 800 × 1.3^(n−1), gave about five level-ups on stage 1 alone.)
-- Level-ups during play are queued and shown with a small pip on the HUD. They're resolved on the level-clear screen, so play is never interrupted mid-wall.
-- Each level-up offers **3 upgrades; pick 1**. Several level-ups mean several picks in a row. Each pick comes with 1 reroll (more with the Reroll upgrade).
-- **Banish:** twice a run, a card can be banished (its button, or B on the focused card): that upgrade leaves the pool for the rest of the run and a new card takes its place.
+- **Upgrades come with stages, not points.** Clearing every second stage (`Run.UPGRADE_EVERY`) offers **3 upgrades; pick 1** (Scout Wren's 2), on its own screen after the clear: five picks in a won twelve-stage run. A pick never stacks up: there is at most one between two stages. (Before the casual pass, points were experience, picks queued with every level, and rerolls and banishes let a player reshape the offer.)
+- A fish pile a capture takes pays 300 points (before the stage and Fish Tax multipliers).
 - Each card for an upgrade that stacks says what one more does ("Dig speed ×1.20 → ×1.44"), from `Upgrades.change_text`.
 
-**Stage goals.** From stage 2 each stage names one optional goal (`StageGoals`), rolled from the run's seed and the stage number: clear in balls + 2 walls or fewer (at least 3), lose no lives, capture two regions with one wall, or finish with a pen at half its limit or less. The intro and the HUD show it, the HUD marks it met or missed in words as well as colour, and meeting it pays a quarter of the current level's XP at the clear. (A whole bonus pick lifted the average bot's Normal wins from 33% to 43%, half a level to 41%; a quarter keeps it at 34%.)
+**Stage goals** (removed in the casual pass). From stage 2 each stage named one optional goal (`StageGoals`), rolled from the run's seed and the stage number: clear in balls + 2 walls or fewer (at least 3), lose no lives, capture two regions with one wall, or finish with a pen at half its limit or less. The intro and the HUD show it, the HUD marks it met or missed in words as well as colour, and meeting it pays a quarter of the current level's XP at the clear. (A whole bonus pick lifted the average bot's Normal wins from 33% to 43%, half a level to 41%; a quarter keeps it at 34%.)
 
 **Combos** show as a callout: "Double!", "Triple!" and "Avalanche!" for 4 or more, with a sound that rises with the count. On the clear, the camera eases in ×1.1 on the last pen (not under reduced motion).
 
 ## 6. Run Structure
 
 - A run is **12 stages**. Stage 12 is the finale. Clearing it wins the run, and then you can keep going in **Endless**: each stage past 12 tightens the limit by 6% (to a floor of 2.5%), speeds the balls up by 0.02× (to 1.6×), adds a ball every other stage (to 10) and another special ball every other stage, cycling Swift, Speed skater, Big, Shy penguin, Splitter, Curious chick, Drifter, Rockhopper, Emperor and Elephant seal. Endless counts on from its own base (4.3% and 1.45×), not from the Storm's boss tuning. Every 6 stages it moves to the next **biome** (pack ice, then the glacier front, then the aurora field, and round again), each with its own four-stage hazard cycle, and from stage 14 each stage rolls a **mutator** (see Run structure, Phase 3). Score is all that matters there.
-- Each new stage adds balls, speeds them up a little, tightens the pen limit and, from stage 4 on, mixes in special balls.
+- Each new stage adds balls, speeds them up a little, tightens the pen limit and, from stage 4 on, mixes in special balls. The table below is tier 2's (Normal); tier 1's and tier 3's are `StageTable.RELAXED_STAGES` and `EXPEDITION_STAGES`.
 
 | Stage | Balls | Special balls among them | Speed | Pen limit (per ball, % of field) | Floe | Hazards (Phase 2) |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 1 | — | 0.85× | 20% | Open floe | — |
 | 2 | 2 | Egg (new) | 0.9× | 16% | Open floe | 2 snowdrifts (new) |
 | 3 | 2 | Curious chick (new) | 1.0× | 12% | Cut corners | 2 fish piles (new) |
-| 4 | 6 | **Boss: the Old Bull** (new), two Swifts (new), Curious chick | 1.2× | 8% | Ice isle | 2 slick patches (new) |
+| 4 | 5 | **Boss: the Old Bull** (new), a Swift (new), Curious chick | 1.1× | 9% | Ice isle | 2 slick patches (new) |
 | 5 | 3 | Swift, Shy penguin (new) | 1.1× | 10% | The bay | A fish pile |
 | 6 | 4 | Big (new), Speed skater (new) | 1.15× | 9% | Broken floe | Wind (new) |
 | 7 | 4 | Swift, Big, two Mated pairs (new) | 1.2× | 8% | The narrows | 3 thin-ice patches (new) |
-| 8 | 7 | **Boss: the Leopard Seal**; Splitter (new), Rockhopper (new), Swift | 1.35× | 4.5% | Round floe | Leopard seal (new), 4 pairs of breathing holes |
+| 8 | 6 | **Boss: the Leopard Seal**; Splitter (new), Rockhopper (new), Swift | 1.3× | 5.5% | Round floe | Leopard seal (new), 4 pairs of breathing holes |
 | 9 | 6 | Swift, Splitter, Emperor (new) | 1.3× | 6.5% | Seracs | A drifting berg (new), a fish pile |
 | 10 | 6 | Drifter (new), Elephant seal (new) | 1.35× | 6% | Diamond | Fault line (new) |
 | 11 | 7 | Big, Drifter, Krill swarm (new) | 1.4× | 5.7% | Crescent | 2 slick patches |
@@ -164,7 +175,7 @@ Tuned on the balance bot (plan, M3; report in [balance.md](balance.md)). Stages 
 
 ### Run structure (Phase 3)
 
-**Routes.** After each clear (and its event and picks) the player chooses the next floe from two cards. Each card shows the floe's shape, its creatures, its terrain and hazards, any mutator and its reward. The first is the table's floe. The second, **the hard way**, is another floe shape (never the open floe) with one more mutator, and clearing it pays an extra upgrade pick ("+1 pick" on the clear screen). A boss stage has one route only. `StageTable.variants(stage, seed)` builds both from the run's seed, so a seed always offers the same routes, and the balance bot takes the table's floe (route 0) so its numbers compare with earlier phases. `dev --stage=8 --route=1` starts on a hard floe.
+**Routes** (removed in the casual pass: every stage is its table's floe). After each clear (and its event and picks) the player chooses the next floe from two cards. Each card shows the floe's shape, its creatures, its terrain and hazards, any mutator and its reward. The first is the table's floe. The second, **the hard way**, is another floe shape (never the open floe) with one more mutator, and clearing it pays an extra upgrade pick ("+1 pick" on the clear screen). A boss stage has one route only. `StageTable.variants(stage, seed)` builds both from the run's seed, so a seed always offers the same routes, and the balance bot takes the table's floe (route 0) so its numbers compare with earlier phases. `dev --stage=8 --route=1` starts on a hard floe.
 
 **Mutators** (a `mutators` list in a stage plan, `StageTable.MUTATORS`). The intro gives each one a line, the route card names it and the HUD lists it under the goal.
 
@@ -175,7 +186,7 @@ Tuned on the balance bot (plan, M3; report in [balance.md](balance.md)). Stages 
 
 Endless stages roll one each from stage 14, from the run's seed and the stage number; a hard route adds one more.
 
-**Events.** After stages 3, 6 and 9 (and every third Endless stage), the clear screen's button reads "Something on the ice", and one event comes before the picks, chosen from a seed derived from the run's seed and the stage (never the run's own random numbers, so the upgrade offers don't change):
+**Events** (removed in the casual pass). After stages 3, 6 and 9 (and every third Endless stage), the clear screen's button reads "Something on the ice", and one event comes before the picks, chosen from a seed derived from the run's seed and the stage (never the run's own random numbers, so the upgrade offers don't change):
 
 - **Trading post**: three upgrade cards priced in fish (1 for a Common, 2 Rare, 3 Epic or Legendary, 1 trade-off). Fish come from fish piles: each pile a capture takes is one fish, and the run keeps them. A card you can't afford is dimmed.
 - **A gamble**: a walrus offers one Epic upgrade for a mitten. Only offered with two mittens or more.
@@ -291,6 +302,8 @@ Each special ball has its own mark as well as its look (Swift: an arrowhead poin
 
 ## 7. Upgrades
 
+**Since the casual pass the catalogue is 19 plain passives** (`Upgrades.ALL`): Sharper Shovels, Final Push, Night Shift, Packed Snow, Long Handles, Slow Tip, Igloo, Slush, Molting Season, Cold Snap, Drowsy, Roomy Huddles, Warm Huddle, Close Enough, Fish Tax, Avalanche, Spare Mittens, Hot Cocoa and Thin Ice. A new player starts with 15 of them; Old tricks (Long Handles, Drowsy) and Field craft (Slow Tip, Igloo) unlock the rest. Every other upgrade listed below is from earlier builds.
+
 Upgrades come in three rarities: common, rare and epic. Most of them stack. Each offer shows three distinct upgrades, weighted by rarity. Values below are from the M3 balance pass: each upgrade was measured by holding it from stage 1 against the same seeds without it ([upgrade-strength.md](upgrade-strength.md)), and the outliers were changed.
 
 **Walls**
@@ -361,14 +374,14 @@ Strength (held from stage 1, against the same seeds without it) is in [upgrade-s
 
 ## 8. Screens and Flow
 
-Title → Run start → Stage intro (balls, pen limit, floe shape, boss, mutators) → Play → Stage clear (score breakdown) → an event every third stage → queued upgrade picks → route choice (two floes) → next stage. Then either Game over (run summary, best score) or Victory after stage 12 (summary, then the Endless offer).
+Title → Run start → Stage intro (the stage, a boss's name, the creatures) → Play → Stage clear (a band along the bottom: the stage's points, the score and the mittens; the floe stays unveiled above it) → every second stage, one upgrade pick of three → next stage. Then either Game over (run summary, best score) or Victory after stage 12 (summary, then the Endless offer).
 
 - **Pause** with Esc or P: resume, restart run, settings, quit to title.
 - **Pause** also happens by itself when the window or the game's frame loses focus. Restart run and Quit to title ask for a second press.
 - **Title:** Continue (when a run is saved, with its stage, score, difficulty, mode and leader), Start run, a difficulty row (with that difficulty's best; the ladder's rungs once unlocked) and beside it the leader (once there's a choice, with the leader's perk and quirk under it), Daily floe (today's best) and Weekly (this week's best, with the week's two mutators under it), More modes (Puzzle floes with the stars won, Floe editor, Hot-seat versus, Co-op run, Zen run and Run history, two to a row with a line saying what the focused one is; and a seed box), Camp (with the field notes to spend, when something can be bought) and Settings. **Run history** lists the last 20 runs a player played (`user://runs.jsonl`, leaving out staged and test runs): date, mode, difficulty, how far it got, score and upgrades.
 - **Pause** also lists the upgrades held, two columns with stacks and a line each, and the run's seed.
 - **Settings:** volume (master, music, sound effects), music track (rotate all, or one of the five), game speed, reduced motion, colour-blind-safe palette, high-contrast creatures, sound captions, show grid, tutorial tips, arrow keys aim, text size (100%, 125%, 150%; a phone, a touch screen whose short side is under 600 CSS px, starts at 150%). Two columns; one, scrolling, when larger text leaves no room. One schema in `scripts/settings.gd` drives the screen, the defaults and the sanitiser; each change is saved at once. Reduced motion starts on if the browser asks for it.
-- **Tutorial:** tips over the bottom of the field on stages 1 and 2, one at a time, each until the player has done what it teaches (build, turn) or for a few seconds (danger, two balls). Tab (or a tap on the tip) hides them for good; with touch they speak of taps and the Turn button; they turn themselves off after stage 2, and the stage-clear screen says so. Settings can turn them back on. No separate tutorial mode.
+- **Tutorial:** none in play (the tip pop-ups on stages 1 and 2 were cut as not needed): the stage intro and the on-screen controls teach the verbs.
 - **Saving:** settings, the best score and stage per difficulty, the progress between runs and a run in progress are saved locally, in one versioned file (see Between runs).
 - **Camp** (from the title): Field notes (the unlock tree), Bestiary, Leaders and Wardrobe (see Between runs).
 - **End of run:** beside the seed, **Share card** saves the run's card (a download on the web; a PNG in `user://share` on desktop). **Watch replay** plays the run back stage by stage; Run history offers **Watch the last run** too. Only the last run's replay is kept, and the best Daily Floe of the day as its ghost (see Reach).
@@ -381,7 +394,6 @@ Title → Run start → Stage intro (balls, pen limit, floe shape, boss, mutator
 | Switch direction | Right-click or Space (with Diagonal Walls it also cycles the two diagonals) |
 | Use active | Q (second slot, with Second Pocket: E) |
 | Pause | Esc or P (or click outside the game) |
-| Hide tips | Tab |
 | Banish the focused card | B |
 | Menus | Mouse, or arrows/Enter |
 

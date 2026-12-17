@@ -67,7 +67,6 @@ async function play(page) {
     await sleep(page, 400);
   }
   if ((await summary(page))?.screen !== "PLAYING") throw new Error(`never reached play: ${JSON.stringify(await summary(page))}`);
-  await press(page, "Tab");  // hide the tips so clicks land on the board
   await sleep(page, 1000);
   await page.evaluate(() => {
     window.__dt = [];

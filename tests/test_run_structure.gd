@@ -22,7 +22,7 @@ func _with_plan(run: Run, changes: Dictionary) -> void:
 	var plan := StageTable.stage(run.stage).duplicate(true)
 	plan.merge(changes, true)
 	run._plan = plan
-	run._plan_key = [run.stage, run.route]
+	run._plan_key = [run.stage, run.difficulty]
 
 
 func _finish_wall(board: Board, id: int) -> void:
@@ -38,7 +38,7 @@ func test_mutators_change_the_stage() -> void:
 	frenzy.stage = 5
 	_with_plan(frenzy, {"mutators": ["frenzy"]})
 	check_near(frenzy.ball_speed(), plain.ball_speed() * StageTable.FRENZY_SPEED, "Feeding Frenzy: faster creatures")
-	check_near(frenzy.xp_multiplier(), plain.xp_multiplier() * StageTable.FRENZY_XP, "and double experience")
+	check_near(frenzy.point_multiplier(), plain.point_multiplier() * StageTable.FRENZY_POINTS, "and double points")
 	var dark := Run.new(4)
 	dark.stage = 5
 	_with_plan(dark, {"mutators": ["midnight"]})
@@ -96,150 +96,7 @@ func test_endless_rolls_a_mutator_from_stage_14() -> void:
 
 # --- Routes -------------------------------------------------------------------------------------
 
-func test_each_stage_but_a_boss_has_two_routes() -> void:
-	for number in range(2, StageTable.count() + 4):
-		var options := StageTable.variants(number, 31)
-		if StageTable.stage(number).has("boss"):
-			check_equal(options.size(), 1, "stage %d: the boss's floe only" % number)
-			continue
-		check_equal(options.size(), 2, "stage %d: two routes" % number)
-		var easy: Dictionary = options[0]
-		var hard: Dictionary = options[1]
-		check_equal(easy["shape"], StageTable.stage(number)["shape"], "the first is the table's floe")
-		check(hard["shape"] != easy["shape"] and hard["shape"] != FloeShape.OPEN, "the hard way is another shape")
-		check_equal(hard["mutators"].size(), easy.get("mutators", []).size() + 1, "with one more mutator")
-		check_equal(hard["reward"], "pick", "and pays a pick")
-		check_equal(StageTable.variants(number, 31), options, "the same seed gives the same routes")
-	check_equal(StageTable.variants(4, 31)[0]["boss"], "bull", "stage 4: the Old Bull")
-	check_equal(StageTable.variants(8, 31)[0]["boss"], "leopard", "stage 8: the Leopard Seal")
-	check_equal(StageTable.variants(12, 31)[0]["boss"], "storm", "stage 12: the Storm")
-
-
-func test_the_hard_route_pays_an_extra_pick() -> void:
-	var easy := Run.new(12)
-	easy.stage = 5
-	easy.start_stage()
-	var easy_breakdown := easy.finish_stage()
-	var hard := Run.new(12)
-	hard.stage = 5
-	hard.route = 1
-	hard.start_stage()
-	check_equal(hard.board.grid.shape, StageTable.variants(5, 12)[1]["shape"], "the hard floe is played")
-	var hard_breakdown := hard.finish_stage()
-	check_equal(hard.pending_levels, easy.pending_levels + 1, "one more pick")
-	check(hard_breakdown["route_pick"] and not easy_breakdown["route_pick"], "the clear says so")
-	check_equal(hard.history[0]["route"], 1, "recorded")
-
-
-func test_advance_takes_a_route() -> void:
-	var run := Run.new(3)
-	run.stage = 4
-	check_equal(run.routes().size(), 2, "after the Old Bull, two ways on")
-	run.advance(1)
-	check_equal(run.stage, 5, "the next stage")
-	check_equal(run.route, 1, "the hard way")
-	check_equal(run.plan()["reward"], "pick", "its plan")
-	run.advance()
-	check_equal(run.route, 0, "the usual floe by default")
-
-
 # --- Events -------------------------------------------------------------------------------------
-
-func test_an_event_every_third_stage() -> void:
-	var run := Run.new(5)
-	for number in range(1, StageTable.count() + 1):
-		run.stage = number
-		check_equal(run.event_due(), number % 3 == 0 and number != StageTable.count(), "stage %d" % number)
-	run.stage = 6
-	var state := run.rng.state
-	run.open_event()
-	check(Run.EVENTS.has(run.event), "an event opens")
-	check_equal(run.rng.state, state, "it never draws from the run's own numbers")
-	run.close_event()
-	check_equal(run.event, "", "and closes")
-	check(not run.event_due(), "once a stage")
-	run.endless = true
-	run.stage = 15
-	check(run.event_due(), "Endless has them too")
-
-
-func test_events_are_chosen_by_seed() -> void:
-	var kinds := {}
-	for seed_value in 30:
-		var a := Run.new(seed_value)
-		a.stage = 3
-		a.upgrades = {"quick_build": 1}
-		a.open_event()
-		var b := Run.new(seed_value)
-		b.stage = 3
-		b.upgrades = {"quick_build": 1}
-		b.open_event()
-		check_equal(a.event, b.event, "seed %d: the same event" % seed_value)
-		check_equal(a.event_offer, b.event_offer, "and offer")
-		kinds[a.event] = true
-	check_equal(kinds.size(), 3, "every kind turns up")
-
-
-func test_trading_post_sells_for_fish() -> void:
-	var run := Run.new(9)
-	run.stage = 3
-	run.event = ""
-	run.lives = 1  # no gamble
-	run.upgrades = {}
-	run.open_event()
-	check_equal(run.event, "trader", "only the trading post fits")
-	check_equal(run.event_offer.size(), Run.TRADER_CARDS, "three cards")
-	check(not run.trade(0), "no fish, no sale")
-	run.fish = 5
-	var id := run.event_offer[0]
-	var price := Run.fish_price(id)
-	check(run.trade(0), "a sale")
-	check_equal(run.fish, 5 - price, "paid in fish")
-	check(run.has(id), "the upgrade is held")
-	check_equal(run.event, "", "the event is over")
-	check_equal(run.events[0]["took"], id, "recorded")
-
-
-func test_fish_piles_count_toward_trading() -> void:
-	var run := Run.new(2)
-	run.start_stage()
-	run.handle_event({"type": "fish_caught", "piles": 2, "at": Vector2.ZERO})
-	check_equal(run.fish, 2, "two piles, two fish")
-
-
-func test_gamble_trades_a_mitten_for_an_epic() -> void:
-	var run := Run.new(4)
-	run.stage = 6
-	run.lives = 3
-	run.upgrades = {}
-	run.event = "gamble"
-	run.event_offer = [run._gamble_prize()]
-	run.events.append({"stage": 6, "kind": "gamble", "took": ""})
-	var id := run.event_offer[0]
-	check_equal(Upgrades.find(id)["rarity"], Upgrades.Rarity.EPIC, "an Epic")
-	check(run.gamble(), "taken")
-	check_equal(run.lives, 2, "a mitten paid")
-	check(run.has(id), "the Epic held")
-	run.lives = 1
-	check(not run.available_events().has("gamble"), "never for the last mitten")
-
-
-func test_elder_takes_an_upgrade_back_for_a_level() -> void:
-	var run := Run.new(4)
-	run.stage = 3
-	run.upgrades = {"quick_build": 2}
-	run.event = "elder"
-	run.events.append({"stage": 3, "kind": "elder", "took": ""})
-	check(not run.consult_elder("greed"), "only what you hold")
-	var level := run.level
-	check(run.consult_elder("quick_build"), "given up")
-	check_equal(run.stacks("quick_build"), 1, "one stack")
-	check_equal(run.level, level + 1, "a level's experience")
-	check(run.pending_levels >= 1, "so a pick")
-	var none := Run.new(4)
-	none.stage = 3
-	check(not none.available_events().has("elder"), "no elder with nothing to give")
-
 
 # --- Bosses -------------------------------------------------------------------------------------
 
@@ -444,3 +301,43 @@ func test_biomes_recolour_the_scenery_only() -> void:
 			check(key in ["background", "sea_near", "sea_far", "foam", "grid_line"], "%s only recolours scenery (%s)" % [biome, key])
 	Palette.biome = ""
 	check_equal(Palette.c("sea_near"), sea, "and back")
+
+
+func test_no_stage_starts_won() -> void:
+	# Every perk that widens a huddle, on Relaxed: the open floe would fit every creature.
+	for difficulty in Run.DIFFICULTY_ORDER:
+		for stage in range(1, 13):
+			var run := Run.new(7 + stage, difficulty)
+			run.stage = stage
+			for id in ["loose_fit", "auto_lock", "crowd_warmth", "domino"]:
+				run.upgrades[id] = Upgrades.find(id).get("max", 1)
+			var board := run.start_stage()
+			check_equal(board.state, Board.State.PLAYING, "%s stage %d still to play" % [difficulty, stage])
+			check(board.locked_count() < board.balls.size(), "%s stage %d: a creature still loose" % [difficulty, stage])
+			for pen in board.pens:
+				check(board.lock_area(pen.limit) <= Board.MOST_HUDDLE * board.grid.playable_area + 0.01,
+					"%s stage %d: a huddle at most half the floe" % [difficulty, stage])
+
+
+func test_a_huddle_is_at_most_half_the_floe() -> void:
+	var board := Board.new(0.25, 3, Grid.new())
+	board.most_huddle = Board.MOST_HUDDLE
+	board.auto_lock = 0.35
+	for i in 4:
+		board.add_ball(Ball.new(Vector2(10.5 + i * 5, 16.5), Vector2(1, 1)))
+	board._update_pens()
+	check_near(board.pens[0].limit, Board.MOST_HUDDLE * board.grid.playable_area, "the limit stops at half the floe")
+	check(not board.pens[0].locked, "so the open floe doesn't huddle")
+
+
+func test_nothing_huddles_before_the_first_wall() -> void:
+	var board := Board.new(1.0, 3, Grid.new())
+	board.never_starts_won = true
+	board.add_ball(Ball.new(Vector2(10.5, 16.5), Vector2(1, 1)))
+	board.add_ball(Ball.new(Vector2(30.5, 16.5), Vector2(1, 1)))
+	board._update_pens()
+	check_equal(board.state, Board.State.PLAYING, "not cleared before play")
+	check_equal(board.locked_count(), 0, "every creature loose")
+	board.walls_started = 1
+	board._update_pens()
+	check_equal(board.state, Board.State.CLEARED, "the first wall's capture can clear it")

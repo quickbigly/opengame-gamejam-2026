@@ -60,13 +60,6 @@ func test_a_weekly_run_puts_its_mutators_on_every_floe_they_suit() -> void:
 			if not bare.get("mutators", []).has(id) and StageTable.mutator_fits(id, bare):
 				check(mutators.has(id), "stage %d has %s" % [stage, id])
 		check_equal(mutators.size(), _as_set(mutators).size(), "stage %d: no mutator twice" % stage)
-	run.stage = 1
-	var bare_routes := StageTable.variants(2, run.run_seed, {})
-	var routes := run.routes()
-	for i in routes.size():
-		for id in run.run_mutators:
-			if StageTable.mutator_fits(id, bare_routes[i]):
-				check(routes[i]["mutators"].has(id), "route %d to stage 2 has %s" % [i, id])
 
 
 func _as_set(list: Array) -> Dictionary:

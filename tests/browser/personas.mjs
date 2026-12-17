@@ -66,8 +66,8 @@ export async function P1(ctx) {
     await h.sleep(b.page, 1000);
     let s = await h.state(b.page);
     const frame = await h.shot(b.page, ctx.out, "P1-one-second-after-play");
-    ctx.check("frame 1 s after Play shows the field, HUD and a tip", s.screen === "PLAYING" && s.board.balls.length > 0 && s.tip !== "",
-      `screen ${s.screen}, ${s.board?.balls.length} balls, tip "${s.tip}"`, frame);
+    ctx.check("frame 1 s after Play shows the field and HUD", s.screen === "PLAYING" && s.board.balls.length > 0,
+      `screen ${s.screen}, ${s.board?.balls.length} balls`, frame);
 
     // A judge's first click lands on open space away from the ball: it should build a wall.
     const ball = s.board.balls[0];
@@ -102,8 +102,7 @@ export async function P2(ctx) {
     await h.boot(b.page, ctx.url + query(ctx, { step: true, autoplay: "newcomer" }));
     await startRun(b.page);
     await beginStage(b.page);
-    let s = await h.until(b.page, n => n.tip !== "", { what: "first tip", timeoutMs: 2000 }).catch(() => h.state(b.page));
-    ctx.check("the first tip teaches building", /click/i.test(s.tip), `tip: "${s.tip}"`);
+    let s = await h.state(b.page);
 
     // The pen line under the huddle count, read off the screen where the game drew it.
     const line = s.effects.pen_line;
@@ -118,13 +117,12 @@ export async function P2(ctx) {
     ctx.check("right-click turns the wall", s.vertical !== vertical, `vertical ${vertical} -> ${s.vertical}`);
     if (s.vertical !== vertical) await h.press(b.page, "Space");
 
-    // A click on open space away from the ball builds; then the tip moves on to turning.
+    // A click on open space away from the ball builds.
     const ball = s.board.balls[0];
     const before = s.board.walls_started;
     await h.clickCell(b.page, s, ball.x < 24 ? 38 : 10, ball.y < 16 ? 26 : 6);
     await h.step(b.page, 2); s = await h.state(b.page);
     ctx.check("a click on open space builds a wall", s.board.walls_started > before, `walls started ${before} -> ${s.board.walls_started}`);
-    ctx.note(`Tip after the first wall: "${s.tip}"`);
 
     // While that wall builds, hovering elsewhere must not paint a red path (P1 and P2 read it
     // as "where the wall will end"). Hover a row the wall and balls aren't on.
@@ -175,60 +173,9 @@ export async function P2(ctx) {
     }
 
     // How far the newcomer bot gets is one seed's worth of balance evidence, not a pass/fail:
-    // dev -Balance --tiers=newcomer gives the spread over many seeds. On the way, with tips on
-    // (stages 1 and 2), measure the longest a ball sits under the tip box.
-    let covered = 0, worstCover = 0, coverAt = "", near = 0;
-    // A ball lingering at the tip box (within 20 px, where the game itself looks) while the box
-    // stays put and solid: it should move or fade within about half a second.
-    let lingerFrom = 0, lingerBox = "", worstLinger = 0, lingerAt = "";
-    const watch = n => {
-        const box = n.effects?.tip_box;
-        const inside = (m) => n.screen === "PLAYING" && box?.length >= 4 && n.board.balls.some(bl => {
-          const [x, y] = h.cellCentre(n, bl.x, bl.y); return x >= box[0] - m && x <= box[0] + box[2] + m && y >= box[1] - m && y <= box[1] + box[3] + m; });
-        // Hidden: under the box while it's solid (a box faded to let play show through doesn't hide it).
-        const under = inside(0) && (box[4] ?? 0) < 0.5;
-        // Chances to cover a ball: a ball on the canvas within 60 px of the tip box (the board is
-        // turned, so the box sits over a corner of the floe, not along a row of cells).
-        if (box?.length >= 4 && inside(60)) near++;
-        if (under) { covered = covered || n.board.time; const span = n.board.time - covered; if (span > worstCover) { worstCover = span; coverAt = `stage ${n.stage}`; } }
-        else covered = 0;
-        const close = inside(20) && (box[4] ?? 0) < 0.5, boxKey = close ? `${box[0]},${box[1]},${n.stage}` : "";
-        if (close && boxKey === lingerBox && n.board.time >= lingerFrom) {
-          const span = n.board.time - lingerFrom; if (span > worstLinger) { worstLinger = span; lingerAt = `stage ${n.stage}`; }
-        } else if (close) { lingerFrom = n.board.time; lingerBox = boxKey; }
-        else lingerBox = "";
-      };
-    const firstRun = await play(b.page, { stepped: true, chunk: 8, stop: n => n.stage >= 3, timeoutMs: 480000, seed: ctx.seed, onState: watch });
+    // dev -Balance --tiers=newcomer gives the spread over many seeds.
+    const firstRun = await play(b.page, { stepped: true, chunk: 8, stop: n => n.stage >= 3, timeoutMs: 480000, seed: ctx.seed });
     s = firstRun;
-    // Keep playing new runs (tips stay on until stage 2 is cleared) until the tip check has had
-    // enough chances to measure.
-    for (let again = 1; again < 4 && near < 50; again++) {
-      if (s.screen === "OVER" && s.settings_values.tips) await h.clickControl(b.page, s, "Play again");
-      else {
-        // Clearing stage 2 switches the tips off: switch them back on from the pause menu and
-        // start the run over, so the tips come back.
-        if (s.screen === "OVER") { await h.clickControl(b.page, s, "Play again"); s = await toScreen(b.page, "INTRO"); }
-        if (s.screen === "INTRO") s = await beginStage(b.page);
-        if (s.screen === "PLAYING") { await h.press(b.page, "Escape"); s = await h.until(b.page, n => n.screen === "PAUSED", { what: "pause" }); }
-        if (s.screen !== "PAUSED") break;
-        if (!s.settings_values.tips) {
-          await h.clickControl(b.page, s, "Settings");
-          s = await h.until(b.page, n => n.settings, { what: "settings" });
-          await h.clickControl(b.page, s, { setting: "tips" });
-          await h.sleep(b.page, 150); s = await h.state(b.page);
-          await h.clickControl(b.page, s, "Back");
-          s = await h.until(b.page, n => n.screen === "PAUSED" && !n.settings, { what: "back to pause" });
-        }
-        await h.clickControl(b.page, s, "Restart run"); s = await h.state(b.page);
-        await h.clickControl(b.page, s, "Restart?");
-        await h.until(b.page, n => n.screen !== "PAUSED", { what: "restart" });
-      }
-      s = await play(b.page, { stepped: true, chunk: 8, stop: n => n.stage >= 3 || near >= 50, timeoutMs: 300000, seed: ctx.seed + again, onState: watch });
-    }
-    // A ball crossing under a box that never moves stays about 0.9 s; the box should move within 0.4 s.
-    ctx.check("the tip box never hides a ball for more than 0.6 s", near >= 3 && worstCover <= 0.6 && worstLinger <= 0.8,
-      near >= 3 ? `longest a ball sat under the tip: ${worstCover.toFixed(2)} s of play${coverAt ? ` (${coverAt})` : ""}; longest at its edge with the box unmoved: ${worstLinger.toFixed(2)} s${lingerAt ? ` (${lingerAt})` : ""}; ${near} looks with a tip up and a ball within 60 px of it`
-        : `incomplete: only ${near} looks had a tip up and a ball within 60 px of it`);
     await h.shot(b.page, ctx.out, "P2-end");
     ctx.note(`Newcomer bot (one seed, after one life thrown away on purpose): ${firstRun.screen}, stage ${firstRun.stage}, lives ${firstRun.lives}.`);
     const errors = noErrors(b);
@@ -322,17 +269,7 @@ export async function P4(ctx) {
     if (s.screen !== "PICK") { ctx.check("upgrade pick by keys", false, `never reached a pick (${s.screen}, stage ${s.stage})`); return; }
     await h.shot(p, ctx.out, "P4-pick");
     const offer = s.run.offer.join(",");
-    if (s.run.rerolls_left > 0) {
-      await h.press(p, "r"); await h.sleep(p, 150); s = await h.state(p);
-      ctx.check("R rerolls the offer", s.run.offer.join(",") !== offer || s.run.offer.length < 3, `${offer} -> ${s.run.offer.join(",")}`);
-    }
-    if (s.run.banishes_left > 0) {
-      const first = s.controls.find(c => c.focused)?.upgrade;
-      const left = s.run.banishes_left;
-      await h.press(p, "b"); await h.sleep(p, 150); s = await h.state(p);
-      ctx.check("B banishes the focused card", s.run.banishes_left === left - 1 && s.run.banished.includes(first) && !s.run.offer.includes(first),
-        `${first}: banishes ${left} -> ${s.run.banishes_left}, banished [${s.run.banished}], offer [${s.run.offer}]`);
-    }
+    ctx.check("three cards on the pick", s.run.offer.length === 3, offer);
     const stacks = Object.values(s.run.upgrades).reduce((a, n) => a + n, 0);
     const pending = s.run.pending_levels;
     await h.press(p, "1"); await h.sleep(p, 200); s = await h.state(p);
@@ -606,8 +543,6 @@ export async function P8(ctx) {
     ctx.check("a second run in the same page starts clean", clean, `stage ${s.stage}, lives ${s.lives}, score ${s.score}, level ${s.level}, upgrades ${JSON.stringify(s.run.upgrades)}`);
 
     s = await beginStage(p);
-    await h.press(p, "Tab"); await h.sleep(p, 150); s = await h.state(p);
-    ctx.check("Tab switches the tips off", s.tip === "" && s.settings_values.tips === false, `tip "${s.tip}", tips ${s.settings_values.tips}`);
 
     await h.sleep(p, 3000); // let the browser's storage catch up, as a person would before leaving
     await h.boot(p, url);
@@ -615,8 +550,8 @@ export async function P8(ctx) {
     await h.shot(p, ctx.out, "P8-return-visit");
     ctx.check("best score and stage survive a reload", best.score > 0 && s.best.score === best.score && s.best.stage === best.stage,
       `before ${JSON.stringify(best)}, after ${JSON.stringify(s.best)}`);
-    ctx.check("settings survive a reload", s.settings_values.show_grid === false && s.settings_values.tips === false,
-      `show_grid ${s.settings_values.show_grid}, tips ${s.settings_values.tips}`);
+    ctx.check("settings survive a reload", s.settings_values.show_grid === false,
+      `show_grid ${s.settings_values.show_grid}`);
   } finally { await b.close(); }
 }
 
@@ -690,16 +625,7 @@ export async function P11(ctx) {
     const sizes = Object.entries(touchState.buttons).map(([k, r]) => [k, Math.min(r[2], r[3]) * cssPerPixel]);
     ctx.check("touch HUD: Turn and Pause buttons, each at least 40 CSS px", touchState.mode && touchState.buttons.turn && touchState.buttons.pause && sizes.every(([, v]) => v >= 40),
       sizes.map(([k, v]) => `${k} ${v.toFixed(0)} px`).join(", "));
-    ctx.check("the tip says tap, not click", /^Tap /.test(s.tip) || s.tip === "", `"${s.tip}"`);
     const shotPlay = await h.shot(b.page, ctx.out, "P11-phone-play");
-
-    // A tap on the tip hides the tips (Tab, with keys).
-    const tipBox = s.effects.tip_box;
-    if (tipBox.length) {
-      await h.tap(b.page, b.cdp, tipBox[0] + tipBox[2] / 2, tipBox[1] + tipBox[3] / 2);
-      s = await h.until(b.page, n => n.tip === "", { what: "tip hidden", timeoutMs: 2000 }).catch(() => h.state(b.page));
-    }
-    ctx.check("a tap on the tip hides it, and digs nothing", s.tip === "" && s.board.walls_started === 0, `tip "${s.tip}", walls ${s.board.walls_started}`);
 
     // A tap on open ice digs a wall there.
     const area = regions(s);
@@ -793,7 +719,6 @@ export const PLANT_PROOFS = [
   { plant: "hide_locks", persona: "P5", check: "default: locked pen differs from open space under every vision type" },
   { plant: "shake_ignores_reduced", persona: "P6", check: "system reduced motion: no shake, particles or rings" },
   { plant: "no_best_save", persona: "P8", check: "best score and stage survive a reload" },
-  { plant: "tip_stays_put", persona: "P2", check: "the tip box never hides a ball for more than 0.6 s" },
   { plant: "red_busy_preview", persona: "P2", check: "no red path while a wall builds" },
   { plant: "no_direction_icon", persona: "P2", check: "the HUD shows which way the next wall grows" },
   { plant: "no_danger_cue", persona: "P2", check: "a growing wall warns before a ball hits it" },

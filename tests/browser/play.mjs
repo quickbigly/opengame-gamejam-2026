@@ -95,20 +95,6 @@ export async function tick(page, s, ctx) {
       await h.until(page, n => n.screen !== "PICK" || n.run.pending_levels < before, { what: "pick taken" });
       break;
     }
-    case "EVENT": {
-      // Events are optional: move on (the bot's own balance runs try them).
-      if (ctx.keys) await h.press(page, "Escape");
-      else await h.clickControl(page, s, "Move on");
-      await h.until(page, n => n.screen !== "EVENT", { what: "leave event" });
-      break;
-    }
-    case "ROUTE": {
-      // The usual floe (route 0), as the bot plays it.
-      if (ctx.keys) await h.press(page, "1");
-      else { const c = s.controls.find(c => c.route === 0); await h.clickAt(page, c.rect[0] + c.rect[2] / 2, c.rect[1] + c.rect[3] / 2); }
-      await h.until(page, n => n.screen !== "ROUTE", { what: "route taken" });
-      break;
-    }
     case "PAUSED": if (ctx.keys) await h.press(page, "p"); else await h.clickControl(page, s, "Resume"); break;
     default: await h.sleep(page, 50);
   }

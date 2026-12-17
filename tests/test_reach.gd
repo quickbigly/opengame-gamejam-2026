@@ -76,7 +76,7 @@ func test_the_share_card_shows_the_run() -> void:
 	var run := Run.new(4242, "expedition", "daily")
 	run.stage = 7
 	run.score = 12340
-	run.upgrades = {"quick_build": 2, "crossbeam": 1}
+	run.upgrades = {"quick_build": 2, "stun": 1}
 	var card := ShareCard.content(run, false)
 	check_equal(card["headline"], "Out of mittens", "a loss")
 	check_equal(card["score"], "12,340", "the score, in thousands")
@@ -84,7 +84,7 @@ func test_the_share_card_shows_the_run() -> void:
 	check(card["tags"].has("Daily floe") and card["tags"].has(run.difficulty_label()), "the mode and difficulty: %s" % [card["tags"]])
 	check_equal(card["seed"], "Seed 4242", "the seed, to play the same floes")
 	var ids: Array = card["upgrades"].map(func(u: Dictionary) -> String: return u["id"])
-	check_equal(ids, ["quick_build", "crossbeam"], "a tile per upgrade held, in the catalogue's order")
+	check_equal(ids, ["quick_build", "stun"], "a tile per upgrade held, in the catalogue's order")
 	check_equal(card["upgrades"][0]["stacks"], 2, "with its stacks")
 	check_equal(ShareCard.content(run, true)["headline"], "Victory", "a win")
 	run.stage = run.stage_count() + 2
@@ -204,9 +204,11 @@ func test_a_ghost_shows_the_walls_set_so_far_on_the_same_floe() -> void:
 	var board := _record_stage(run, replay, "expert", 6)
 	var walls: Array = replay.stages[0]["walls"]
 	check(not walls.is_empty(), "the halves that set are kept")
-	var halfway := int(walls[walls.size() / 2][0])
-	var early := replay.ghost_walls(2, run.route, halfway)
-	check(early.size() > 0 and early.size() < walls.size() or walls.size() == 1, "by halfway, only the walls set by then")
+	var first := int(walls[0][0])
+	var early := replay.ghost_walls(2, run.route, first)
+	check(early.size() > 0, "the first wall shows once it has set")
+	if int(walls[walls.size() - 1][0]) > first:
+		check(early.size() < walls.size(), "and the later ones only once they have set")
 	check_equal(replay.ghost_walls(2, run.route, board.steps).size(), walls.size(), "by the end, all of them")
 	check(replay.ghost_walls(3, run.route, board.steps).is_empty(), "nothing on another stage")
 	check(replay.ghost_walls(2, 1 - run.route, board.steps).is_empty(), "nor on the other route's floe")
@@ -294,12 +296,3 @@ func test_a_third_finger_is_ignored() -> void:
 	g.touch(2, Vector2(50, 50), true, 0.0)
 	check_equal(g.fingers(), 2, "two at most")
 	check(g.drag(2, Vector2(80, 80), 0.1).is_empty(), "the third moves nothing")
-
-
-func test_touch_tips_say_tap() -> void:
-	var tutorial := Tutorial.new(1)
-	check(tutorial.text(false).begins_with("Click"), "with a mouse: click")
-	check(tutorial.text(true).begins_with("Tap"), "with touch: tap")
-	tutorial.on_event("wall_started")
-	check(tutorial.text(true).contains("Turn button"), "the Turn button turns")
-	check(tutorial.text(false).contains("Space"), "Space turns")

@@ -279,22 +279,6 @@ func test_crossbeam_builds_four_halves() -> void:
 	check(board.grid.is_filled(Vector2i(10, 1)) and board.grid.is_filled(Vector2i(1, 10)), "all four arms set")
 	check_equal(board.grid.open_count(), 36 * 20, "only the ball's quarter is left")
 
-
-func test_freeze_active() -> void:
-	var run := Run.new(1)
-	run.upgrades = {"freeze": 1}
-	var board := run.start_stage()
-	check_equal(board.active, "freeze", "active set")
-	check(board.active_ready(), "ready at the start of a stage")
-	var at := board.balls[0].position
-	check(board.use_active(Vector2(1, 1)), "used")
-	check(not board.active_ready(), "spent")
-	for i in 120:
-		board.step()
-	check_equal(board.balls[0].position, at, "balls stop")
-	check_equal(_events_of(board, "active_used").size(), 1, "event")
-
-
 func test_actives_recharge_by_walls() -> void:
 	var board := Board.new(0.2)
 	board.active = "repel"
@@ -319,23 +303,8 @@ func test_repel_turns_every_ball_away() -> void:
 	check(near.velocity.x > 0 and near.velocity.y > 0, "the near ball heads away")
 	check(far.velocity.x > 0 and far.velocity.y > 0, "so does the far one")
 
-
-func test_a_new_active_replaces_the_old() -> void:
-	var run := Run.new(1)
-	run.offer = ["freeze", "greed", "study"]
-	run.pick(0)
-	check_equal(run.active(), "freeze", "holding Freeze")
-	run.offer = ["repel", "greed", "study"]
-	run.pick(0)
-	check_equal(run.active(), "repel", "swapped")
-	check(not run.has("freeze"), "Freeze is gone")
-	for i in 30:
-		run.open_offer()
-		check(not run.offer.has("repel"), "the held active isn't offered")
-
-
 func test_stage_kinds() -> void:
-	check_equal(StageTable.stage(4)["kinds"], [Ball.Kind.BULL, Ball.Kind.SWIFT, Ball.Kind.SWIFT, Ball.Kind.CHICK], "Swift arrives on stage 4, with the Old Bull")
+	check_equal(StageTable.stage(4)["kinds"], [Ball.Kind.BULL, Ball.Kind.SWIFT, Ball.Kind.CHICK], "Swift arrives on stage 4, with the Old Bull")
 	check_equal(StageTable.new_kinds(4), [Ball.Kind.BULL, Ball.Kind.SWIFT], "and both are new there")
 	check_equal(StageTable.new_kinds(5), [Ball.Kind.SHY], "and on stage 5 only the shy one is new")
 	for kind in [Ball.Kind.SWIFT, Ball.Kind.BIG, Ball.Kind.SPLITTER, Ball.Kind.DRIFTER]:

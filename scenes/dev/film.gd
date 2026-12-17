@@ -84,7 +84,6 @@ func _ready() -> void:
 		_saved_settings[entry["key"]] = Settings.value(entry["key"])
 	for path in BEST_FILES:
 		_saved_files[path] = FileAccess.get_file_as_bytes(path) if FileAccess.file_exists(path) else null
-	Settings.set_value("tips", false)
 	Settings.set_value("reduced_motion", false)
 	Settings.set_value("colorblind", false)
 	assert(TestHooks.autoplay != "", "film needs --autoplay=<tier>")

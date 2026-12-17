@@ -1,44 +1,5 @@
 extends TestSuite
-## M4: tutorial tips, settings, palettes and sound files.
-
-
-func test_stage_one_tips_follow_the_player() -> void:
-	var tutorial := Tutorial.new(1)
-	check(tutorial.tip.begins_with("Click"), "first tip: build")
-	tutorial.update(30.0)
-	check(tutorial.tip.begins_with("Click"), "waits for a wall, however long")
-	tutorial.on_event("wall_started")
-	check(tutorial.tip.begins_with("Right-click"), "then: turn")
-	tutorial.on_event("turned")
-	check(tutorial.tip.begins_with("A penguin"), "then: danger")
-	tutorial.update(4.0)
-	check(tutorial.tip.begins_with("A penguin"), "danger shows for a while")
-	tutorial.update(4.0)
-	check(tutorial.tip.begins_with("Ice with no penguin"), "then: capture and squeeze")
-	tutorial.update(60.0)
-	check(tutorial.tip.begins_with("Ice with no penguin"), "until the stage clears")
-	tutorial.on_event("cleared")
-	check_equal(tutorial.tip, "", "no tip after the clear")
-
-
-func test_turn_tip_gives_up_after_a_few_walls() -> void:
-	var tutorial := Tutorial.new(1)
-	for i in 4:
-		tutorial.on_event("wall_started")
-	check(tutorial.tip.begins_with("A penguin"), "skipped the turn tip")
-
-
-func test_a_tip_for_something_already_done_is_skipped() -> void:
-	var tutorial := Tutorial.new(1)
-	tutorial.on_event("turned")  # turned before building anything
-	tutorial.on_event("wall_started")
-	check(tutorial.tip.begins_with("A penguin"), "no turn tip: the player already turned")
-
-
-func test_only_stages_one_and_two_have_tips() -> void:
-	check(Tutorial.has_tips(1) and Tutorial.has_tips(2), "stages 1 and 2")
-	check(not Tutorial.has_tips(3), "not stage 3")
-	check_equal(Tutorial.new(3).tip, "", "no tip on stage 3")
+## M4: settings, palettes and sound files.
 
 
 func test_settings_sanitize() -> void:
