@@ -49,6 +49,12 @@ const STEPPER_ARROW_COMPACT := 26.0
 const STEPPER_GAP := 4
 ## The size of a results screen's lines (_summary_caps).
 const SUMMARY_CAPS_SIZE := 17
+## Small spaced capitals on the menus (_caps), and how much larger than asked other small text
+## (_label under 26 px) is drawn: both were heard as too small and faint to read.
+const CAPS_SIZE := 15
+## A field notes branch's width: a name with "4 notes  ·  after the one above" beside it.
+const UNLOCK_COLUMN := 450.0
+const SMALL_TEXT_LIFT := 2
 ## Huddle limits the editor offers, as shares of the floe per creature.
 const EDITOR_LIMITS: Array[float] = [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2, 0.25, 0.3, 0.35]
 
@@ -504,7 +510,7 @@ func show_unlocks() -> void:
 	# The branches side by side, or one under another when larger text leaves no room.
 	var columns := GridContainer.new()
 	var count := Unlocks.BRANCHES.size()
-	columns.columns = count if _room() >= count * 320 + 24 * (count - 1) else 1
+	columns.columns = count if _room() >= count * UNLOCK_COLUMN + 24 * (count - 1) else 1
 	columns.add_theme_constant_override("h_separation", 24)
 	columns.add_theme_constant_override("v_separation", 18)
 	var centre := CenterContainer.new()
@@ -513,7 +519,7 @@ func show_unlocks() -> void:
 	for branch in Unlocks.BRANCHES:
 		var column := VBoxContainer.new()
 		column.add_theme_constant_override("separation", 8)
-		column.custom_minimum_size = Vector2(320, 0)
+		column.custom_minimum_size = Vector2(UNLOCK_COLUMN, 0)
 		column.add_child(_caps(Unlocks.BRANCH_NAMES[branch], Palette.c("xp")))
 		for node in Unlocks.branch_nodes(branch):
 			var id: String = node["id"]
@@ -552,7 +558,7 @@ func show_unlocks() -> void:
 			column.add_child(row)
 			var what := _label(Unlocks.describe(node), 14, Palette.c("text_dim") if not owned else Palette.c("text"))
 			what.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-			what.custom_minimum_size = Vector2(320, 0)
+			what.custom_minimum_size = Vector2(UNLOCK_COLUMN, 0)
 			column.add_child(what)
 		columns.add_child(column)
 	box.add_child(centre)
@@ -793,7 +799,12 @@ func show_modes() -> void:
 	var box := _open(560)
 	box.add_child(_label("Modes", 40, Palette.c("text")))
 	box.add_child(_spacer(4))
+	# What the focused mode is: wrapped in a fixed width and two lines tall, so a longer line
+	# never widens the screen (which shifted every button left and right as focus moved).
 	var about := _caps("")
+	about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	about.custom_minimum_size = Vector2(minf(560.0, _room()), CAPS_SIZE * 2.0 * 1.6)
+	about.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 12)
@@ -1638,8 +1649,11 @@ func _setting_row(box: VBoxContainer, entry: Dictionary) -> Control:
 	var show_state := func(on: bool) -> void:
 		toggle.text = "On" if on else "Off"
 		var color := Palette.c("good") if on else Palette.c("text_dim")
-		for color_name in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
+		for color_name in ["font_color", "font_pressed_color"]:
 			toggle.add_theme_color_override(color_name, color)
+		# Hovered or focused it's on snow: the same colour, dark enough to read there.
+		for color_name in ["font_focus_color", "font_hover_color", "font_hover_pressed_color"]:
+			toggle.add_theme_color_override(color_name, color.darkened(0.6))
 	show_state.call(current)
 	toggle.toggled.connect(func(on: bool) -> void:
 		show_state.call(on)
@@ -1842,15 +1856,34 @@ func _label(text: String, size: int, color: Color) -> Label:
 	if size >= 26:
 		label.add_theme_font_override("font", UiStyle.heading())
 		label.uppercase = true
+	else:
+		# Smaller text (what a mode, a creature or a setting does): bolder, a size up, and set on
+		# a dark outline and drop shadow, so it reads over the sea through the veil.
+		label.add_theme_font_override("font", UiStyle.body_bold())
+		label.add_theme_font_size_override("font_size", size + SMALL_TEXT_LIFT)
+		_shadow(label)
 	return label
+
+
+## A dark outline and drop shadow under a label's text.
+static func _shadow(label: Label) -> void:
+	label.add_theme_color_override("font_outline_color", Color(Palette.c("ink"), 0.85))
+	label.add_theme_constant_override("outline_size", 5)
+	label.add_theme_color_override("font_shadow_color", Color(Palette.c("ink"), 0.7))
+	label.add_theme_constant_override("shadow_offset_x", 1)
+	label.add_theme_constant_override("shadow_offset_y", 2)
+	label.add_theme_constant_override("shadow_outline_size", 6)
 
 
 ## A small label in spaced capitals.
 func _caps(text: String, color := Color.TRANSPARENT) -> Label:
-	var label := _label(text, 13, Palette.c("text_dim") if color == Color.TRANSPARENT else color)
+	# By default a lighter teal than text_dim: on the veil over the sea, that was hard to read.
+	var dim := Palette.c("text_dim").lerp(Palette.c("text"), 0.45)
+	var label := _label(text, 13, dim if color == Color.TRANSPARENT else color)
 	label.uppercase = true
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	label.add_theme_font_override("font", UiStyle.caps())
+	label.add_theme_font_override("font", UiStyle.caps_bold())
+	label.add_theme_font_size_override("font_size", CAPS_SIZE)
 	return label
 
 
@@ -2058,7 +2091,7 @@ func _make_theme() -> Theme:
 	theme.set_font_size("font_size", "Button", 19)
 	var ink := Palette.c("ink")
 	var side := Palette.c("slab_side")
-	var states := {"normal": Palette.c("slab"), "hover": Palette.c("slab"), "pressed": Color(Palette.c("text"), 0.25),
+	var states := {"normal": Palette.c("slab"), "pressed": Color(Palette.c("text"), 0.25),
 		"hover_pressed": Color(Palette.c("text"), 0.25), "disabled": Color(Palette.c("text"), 0.04)}
 	for state in states:
 		theme.set_stylebox(state, "Button", _button_box(states[state], side))
@@ -2068,9 +2101,14 @@ func _make_theme() -> Theme:
 	theme.set_stylebox("hover_pressed", "Button", on)
 	# Focus: the slab turns to snow, lettering dark. Drawn under the text.
 	theme.set_stylebox("focus", "Button", _button_box(Palette.c("focus"), Palette.c("filled_rim")))
-	for color_name in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
+	# Hover looks like focus (the pointer takes focus as it enters): snow with dark lettering. Its
+	# lettering was the light text colour, which Godot uses over the focus colour while hovered,
+	# so a hovered button's text all but vanished on the snow.
+	theme.set_stylebox("hover", "Button", _button_box(Palette.c("focus"), Palette.c("filled_rim")))
+	for color_name in ["font_color", "font_pressed_color"]:
 		theme.set_color(color_name, "Button", Palette.c("text"))
-	theme.set_color("font_focus_color", "Button", ink)
+	for color_name in ["font_focus_color", "font_hover_color", "font_hover_pressed_color"]:
+		theme.set_color(color_name, "Button", ink)
 	theme.set_color("font_disabled_color", "Button", Color(Palette.c("text_dim"), 0.6))
 	theme.set_type_variation("PrimaryButton", "Button")
 	var xp := Palette.c("xp")

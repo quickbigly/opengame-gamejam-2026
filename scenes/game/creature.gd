@@ -39,6 +39,7 @@ var _flippers: Array[Node3D] = []
 var _feet: Array[Node3D] = []
 var _roll: Node3D
 var _heads: Node3D
+var _jaw: Node3D
 var _meshes: Array[MeshInstance3D] = []
 var _tint := Color(-1, -1, -1)
 var _roll_angle := 0.0
@@ -305,6 +306,42 @@ func _build_seal() -> void:
 		_flippers.append(flipper)
 
 
+## The leopard seal (a hazard, not a ball): long and sleek, spotted grey over a pale belly, with a
+## big reptile head whose lower jaw opens (leopard_pose). Unlike the creatures it is centred on its
+## own middle, not standing on y = 0, as it breaches nose first out of a breathing hole.
+static func leopard() -> Creature:
+	var creature := Creature.new()
+	creature._body = creature._node(creature)
+	creature._add_mesh(creature._body, _cached("leopard", _leopard_mesh))
+	creature._jaw = creature._node(creature._body, Vector3(1.95, -0.06, 0.0))
+	creature._add_mesh(creature._jaw, _cached("leopard_jaw", func() -> ArrayMesh:
+		var b := Builder.new()
+		b.ellipsoid(Vector3(0.42, -0.02, 0.0), Vector3(0.5, 0.12, 0.27), Color("#d6dde3"))
+		b.ellipsoid(Vector3(0.38, 0.06, 0.0), Vector3(0.4, 0.06, 0.2), Color("#b8404f"))
+		for side in [1.0, -1.0]:
+			for k in 3:
+				var at := Vector3(0.25 + k * 0.2, 0.06, 0.2 * side)
+				b.cone(at, at + Vector3(0.0, 0.16, 0.0), 0.04, 0.04, WHITE, 5)
+		return b.mesh()))
+	var flipper_mesh := _cached("leopard_flipper", func() -> ArrayMesh:
+		return Builder.new().ellipsoid(Vector3(-0.45, 0.0, 0.0), Vector3(0.6, 0.07, 0.22), Color("#3c4650")).mesh())
+	for side in [1.0, -1.0]:
+		var flipper := creature._node(creature._body, Vector3(0.95, -0.28, 0.5 * side))
+		flipper.rotation = Vector3(0.0, -0.5 * side, 0.0)
+		creature._add_mesh(flipper, flipper_mesh)
+		creature._flippers.append(flipper)
+	creature.set_tint(Color.WHITE)
+	return creature
+
+
+## The leopard seal's jaw (0 shut to 1 wide) and fore flippers (a swimming stroke, radians).
+func leopard_pose(jaw: float, stroke: float) -> void:
+	_jaw.rotation = Vector3(0.0, 0.0, -0.75 * jaw)
+	for i in _flippers.size():
+		var side := 1.0 if i == 0 else -1.0
+		_flippers[i].rotation = Vector3(stroke * side, -0.5 * side, 0.0)
+
+
 ## A krill: a curled pink shrimp, eyes forward, feelers out.
 func _build_krill() -> void:
 	_body = _node(self)
@@ -524,6 +561,33 @@ static func _seal_mesh() -> ArrayMesh:
 	b.ellipsoid(head + Vector3(0.72, -0.38, 0.0), Vector3(0.18, 0.24, 0.2), Color("#6a737c"))
 	for side in [1.0, -1.0]:
 		b.ellipsoid(head + Vector3(0.3, 0.24, 0.3 * side), Vector3.ONE * 0.08, EYE)
+	return b.mesh()
+
+
+static func _leopard_mesh() -> ArrayMesh:
+	var b := Builder.new()
+	var spotted := func(d: Vector3) -> Color:
+		if d.y < -0.25:
+			return Color("#cfd7de")
+		# Dark rosettes over the grey back and flanks.
+		return Color("#2a3139") if sin(d.x * 19.0 + d.z * 7.0) * sin(d.z * 17.0 - d.y * 11.0) > 0.6 else Color("#56616c")
+	# Body: long and slim, thickest at the shoulders.
+	b.ellipsoid(Vector3(-0.15, 0.0, 0.0), Vector3(1.75, 0.5, 0.56), spotted)
+	b.ellipsoid(Vector3(-1.55, -0.02, 0.0), Vector3(0.75, 0.32, 0.36), spotted)
+	# Rear flippers, fanned out behind.
+	for side in [1.0, -1.0]:
+		b.ellipsoid(Vector3(-2.45, 0.0, 0.17 * side), Vector3(0.45, 0.05, 0.24), Color("#3c4650"), Basis(Vector3.UP, 0.4 * side))
+	# The head: big, flat-topped and long-snouted, like a reptile's.
+	var head := Vector3(1.6, 0.06, 0.0)
+	b.ellipsoid(head, Vector3(0.62, 0.4, 0.44), spotted)
+	b.ellipsoid(head + Vector3(0.62, 0.04, 0.0), Vector3(0.52, 0.2, 0.3), Color("#4a545e"))
+	for side in [1.0, -1.0]:
+		b.ellipsoid(head + Vector3(0.28, 0.24, 0.27 * side), Vector3.ONE * 0.09, EYE)
+		# Teeth down from the upper jaw.
+		for k in 3:
+			var at := head + Vector3(0.62 + k * 0.17, -0.12, 0.19 * side)
+			b.cone(at, at + Vector3(0.0, -0.15, 0.0), 0.04, 0.04, WHITE, 5)
+	b.ellipsoid(head + Vector3(1.1, 0.08, 0.0), Vector3(0.06, 0.05, 0.1), EYE)
 	return b.mesh()
 
 

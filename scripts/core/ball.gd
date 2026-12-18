@@ -30,7 +30,7 @@ const KIND_TEXT := [
 	"A big penguin the others follow: every penguin within 8 cells drifts toward it.",
 	"Asleep until a wall sets within 3 cells of it. Then it charges in a straight line at 1.6× until it bumps into something, and dozes off again. Counts as 1.5.",
 	"Eight tiny krill that spread out across the floe. Each counts as a quarter of a penguin.",
-	"A huge old walrus who counts as 3 penguins and won't share: a space with him in it gets his room only. When he bumps a growing wall he shoves it back a cell instead of breaking it, and he rests twice as long.",
+	"A huge old walrus who counts as 3 penguins. Penguins can huddle with him, but a huddle with him in it gets 3 penguins' room, however many join him. When he bumps a growing wall he shoves it back a cell instead of breaking it, and he rests twice as long.",
 ]
 const SWIFT_SPEED := 1.5
 const BIG_RADIUS := 2.0

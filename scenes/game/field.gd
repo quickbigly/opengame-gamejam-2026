@@ -607,6 +607,8 @@ func _on_event(event: Dictionary) -> void:
 			Audio.play("leopard_surface")
 			_floor_ring(Vector2(event["cell"]) + Vector2(0.5, 0.5), 8.0, board.leopard_reach * iso.scale * 1.2, 0.5, Palette.c("bad"), 3.0)
 			_shake = maxf(_shake, SHAKE_BREAK * 0.5)
+			if event.get("bitten", 0) > 0:
+				_float("The leopard seal bit through your wall!", _cell_center(event["cell"]) + Vector2(0, -40), Palette.c("bad"), 20)
 		"berg_frozen":
 			Audio.play("snap", 0.7)
 		"netted":
@@ -1080,11 +1082,28 @@ func _try_wall(cell: Vector2i, cross: bool, crew := 0, along: Variant = null, sl
 		_floor_ring(Vector2(cell) + Vector2(0.5, 0.5), 4.0, 18.0, 0.25, Palette.c("bad"))
 		# Say why, at most twice a second: a refused click otherwise does nothing a player can read.
 		var busy := "Your crew is still digging" if _coop() else "Wall still building"
-		var why: String = {"busy": busy, "ball": "A penguin is in the way", "wall": "A wall is in the way",
+		var why: String = {"busy": busy, "ball": _blocking_creature(cell) + " in the way", "wall": "A wall is in the way",
 			"pool": "Too slushy: start on solid ice", "tether": "A mated pair's tether is in the way"}.get(blocker, "")
 		if why != "" and _now - _last_refusal > 0.5:
 			_last_refusal = _now
 			_float(why, _cell_center(cell) + Vector2(0, -14), Palette.c("text"), 15)
+
+
+## "A walrus is", "Krill are", ...: the creature on a cell a wall was refused at, as players name it.
+func _blocking_creature(cell: Vector2i) -> String:
+	var rect := Rect2(cell, Vector2.ONE)
+	for ball in board.balls:
+		if ball.overlaps_rect(rect):
+			match ball.kind:
+				Ball.Kind.KRILL:
+					return "Krill are"
+				Ball.Kind.BULL:
+					return "The Old Bull is"
+				Ball.Kind.PAIR:
+					return "A mated penguin is"
+			var label := (Ball.KIND_LABELS[ball.kind] as String).to_lower()
+			return ("An %s is" if "aeiou".contains(label[0]) else "A %s is") % label
+	return "A penguin is"
 
 
 # --- Effects ----------------------------------------------------------------------------------
@@ -1660,19 +1679,54 @@ func _draw_leopard() -> void:
 		draw_string_outline(UiStyle.heading(), mark + Vector2(-20, 0), "!", HORIZONTAL_ALIGNMENT_CENTER, 40, 24, 5, Palette.c("ink"))
 		draw_string(UiStyle.heading(), mark + Vector2(-20, 0), "!", HORIZONTAL_ALIGNMENT_CENTER, 40, 24, Palette.c("bad"))
 		return
+	if leopard_leap() >= 0.0:
+		return  # out of the water: the 3D model (IsoBoard._sync_leopard)
 	var at := board.leopard_position()
 	var heading := Vector2.from_angle(board.time * 0.7 + PI * 0.5)
-	var points := PackedVector2Array()
-	for j in 16:
-		var a := j * TAU / 16.0
-		var local := Vector2(cos(a) * 1.8, sin(a) * 0.55)
-		points.append(_to_screen(at + local.rotated(heading.angle())))
-	draw_colored_polygon(points, shade)
-	# Its front flippers, so it reads as an animal and not a puddle.
+	# A seal's outline seen from above, swimming: a big head, a pinched neck, a body tapering to the
+	# tail, the length (s, -1 tail to 1 nose) waving a little side to side.
+	var wave := 0.0 if _reduced() else _now * 6.0
+	var spine := func(s: float) -> Vector2:
+		return Vector2(s * 1.9, sin(wave - s * 2.5) * 0.18 * (1.0 - s) * 0.5)
+	var half_width := func(s: float) -> float:
+		if s > 0.55:
+			return 0.42 * sqrt(maxf(0.0, 1.0 - pow((s - 0.78) / 0.25, 2.0)))  # head
+		if s > 0.45:
+			return 0.28  # neck
+		return 0.52 * sqrt(maxf(0.0, 1.0 - s * s)) + 0.05  # body
+	var right := PackedVector2Array()
+	var left := PackedVector2Array()
+	for j in 21:
+		var s := -1.0 + j * 0.1
+		var mid: Vector2 = spine.call(s)
+		var w: float = half_width.call(s)
+		right.append(_to_screen(at + (mid + Vector2(0.0, w)).rotated(heading.angle())))
+		left.append(_to_screen(at + (mid - Vector2(0.0, w)).rotated(heading.angle())))
+	left.reverse()
+	right.append_array(left)
+	draw_colored_polygon(right, shade)
+	var width := maxf(2.0, iso.scale * 0.25)
 	for side in [1.0, -1.0]:
-		var root := at + heading * 0.5
-		var tip := root + heading.rotated(side * 2.2) * 1.0
-		draw_line(_to_screen(root), _to_screen(tip), shade, maxf(2.0, iso.scale * 0.25))
+		# Front flippers, swept back and stroking, and the tail flippers fanned out.
+		var stroke := 0.0 if _reduced() else sin(_now * 3.0) * 0.35
+		var root := at + (spine.call(0.3) as Vector2).rotated(heading.angle())
+		draw_line(_to_screen(root), _to_screen(root + heading.rotated(side * (2.3 + stroke)) * 1.0), shade, width)
+		var tail := at + (spine.call(-1.0) as Vector2).rotated(heading.angle())
+		draw_line(_to_screen(tail), _to_screen(tail + heading.rotated(side * 2.7) * 0.6), shade, width)
+
+
+## How long the leopard seal's breach out of its hole lasts as it surfaces, in seconds.
+const LEOPARD_LEAP := 0.9
+
+
+## How far through its breach the leopard seal is (0 to 1), or -1 when it isn't breaching.
+func leopard_leap() -> float:
+	if board == null or not board.leopard or board.state != Board.State.PLAYING:
+		return -1.0
+	if board.leopard_phase != "under" or board.leopard_from.x < 0.0:
+		return -1.0
+	var t := (board.leopard_every - board.leopard_timer) / LEOPARD_LEAP
+	return t if t >= 0.0 and t < 1.0 else -1.0
 
 
 ## Walls on thin ice that will crumble: an X on each cell and the seconds left.
@@ -2351,7 +2405,7 @@ func _draw_huddle_count(ci: CanvasItem) -> void:
 func _boss_line() -> Array:
 	match board.boss:
 		"bull":
-			return ["The Old Bull won't share his room", Palette.c("text_dim")]
+			return ["A huddle with the Old Bull gets 3 penguins' room", Palette.c("text_dim")]
 		"leopard":
 			if not board.leopard:
 				return ["The leopard seal has gone", Palette.c("good")]

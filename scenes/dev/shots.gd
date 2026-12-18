@@ -12,6 +12,10 @@ extends Node
 ##   dev -Shots --out=C:/some/folder --phase=7   just Phase 7's reach (high-contrast creatures,
 ##                                               sound cues and captions, the share card, replays
 ##                                               and ghosts, touch and phone-sized screens)
+##   dev -Shots --out=C:/some/folder --phase=8   just the leopard seal: under the ice, its snout
+##                                               up a hole, and its breach
+##   dev -Shots --out=C:/some/folder --phase=9   the menus' small text, and the Modes screen with
+##                                               each mode focused (prints where its buttons are)
 
 const SHOTS_SAVE := "user://shots_save.cfg"
 const SHOTS_REPLAY := "user://shots_replay.bin"
@@ -55,6 +59,55 @@ func _key(keycode: Key, pressed: bool) -> InputEventKey:
 	return key
 
 
+## --phase=8: the leopard seal on stage 8: its snout up through a hole as it warns, and its breach
+## as it surfaces.
+func _leopard_shots() -> void:
+	_main._start_run()
+	await _wait(0.5)
+	var run: Run = _main.run
+	run.stage = 8
+	_main._begin_stage()
+	_main._begin_play()
+	await _wait(0.5)
+	await _shot("80_leopard_under")
+	run.board.leopard_timer = Board.LEOPARD_WARN * 0.1
+	await _wait(0.1)
+	await _shot("81_leopard_snout")
+	await _wait(0.3)
+	await _shot("82_leopard_breach_rising")
+	await _wait(0.15)
+	await _shot("83_leopard_breach_top")
+	await _wait(0.2)
+	await _shot("84_leopard_breach_diving")
+
+
+## --phase=9: the menus' small text, and the Modes screen with each mode focused in turn (its
+## buttons must not move: it prints where the first one is each time).
+func _menu_text_shots() -> void:
+	await _shot("90_title")
+	var screens = _main._screens
+	screens.show_modes()
+	await _wait(0.3)
+	var buttons: Array = screens.find_children("*", "Button", true, false)
+	var first: Button = buttons[0]
+	for i in 6:
+		(buttons[i] as Button).grab_focus()
+		await _wait(0.1)
+		print("modes focus %d: first button at %s" % [i, first.global_position])
+		await _shot("91_modes_%d" % i)
+	var mouse := InputEventMouseMotion.new()
+	mouse.position = (buttons[3] as Button).get_global_rect().get_center()
+	Input.parse_input_event(mouse)
+	await _wait(0.2)
+	await _shot("92_modes_hover")
+	screens.show_bestiary()
+	await _wait(0.3)
+	await _shot("93_bestiary")
+	screens.show_settings()
+	await _wait(0.3)
+	await _shot("94_settings")
+
+
 func _wait(seconds: float) -> void:
 	await get_tree().create_timer(seconds).timeout
 
@@ -90,6 +143,14 @@ func _tour() -> void:
 		return
 	if _phase == 7:
 		await _phase_seven()
+		_finish(saved)
+		return
+	if _phase == 8:
+		await _leopard_shots()
+		_finish(saved)
+		return
+	if _phase == 9:
+		await _menu_text_shots()
 		_finish(saved)
 		return
 	await _shot("01_title")

@@ -45,6 +45,9 @@ var _crews: Array[MeshInstance3D] = []
 var _poses: Array[MeshInstance3D] = []
 const POSE_POOL := 4
 var _balls: Array[Creature] = []
+## The leopard seal, made the first time a board has one: hidden under the ice (the field draws
+## its shape there), its snout up through the hole as it warns, breaching as it surfaces.
+var _leopard: Creature
 var _last_now := 0.0
 var _shadows: Array[MeshInstance3D] = []
 var _shadow_material: ShaderMaterial
@@ -226,6 +229,7 @@ func sync() -> void:
 	_sync_halves(board)
 	_sync_poses()
 	_sync_balls(board)
+	_sync_leopard(board)
 	_sync_shards()
 
 
@@ -712,3 +716,56 @@ func _sync_balls(board: Board) -> void:
 		if _shadows[i].get_meta("shade", -1.0) != shade:
 			_shadows[i].set_meta("shade", shade)
 			(_shadows[i].material_override as ShaderMaterial).set_shader_parameter("albedo", Color(0.06, 0.18, 0.32, shade))
+
+
+## The leopard seal out of the water. As it warns, its snout rises up through the hole, jaws
+## parting; as it surfaces it breaches in an arc, nose first, jaws wide, and dives back down the
+## same hole. Below the ice the floor hides it. Reduced motion holds the snout up instead.
+const LEOPARD_SCALE := 1.0
+## The pitch its snout pokes up at, radians (nose up).
+const LEOPARD_PITCH := 1.3
+
+
+func _sync_leopard(board: Board) -> void:
+	var warning := board.leopard and board.state == Board.State.PLAYING and board.leopard_phase == "warning"
+	var leap: float = field.leopard_leap()
+	if not warning and leap < 0.0:
+		if _leopard:
+			_leopard.visible = false
+		return
+	if _leopard == null:
+		_leopard = Creature.leopard()
+		add_child(_leopard)
+	_leopard.visible = true
+	var hole := Vector2(board.leopard_cell) + Vector2(0.5, 0.5)
+	# It comes up heading for the floe's middle (where it swims off to).
+	var toward := Vector2(board.grid.width, board.grid.height) * 0.5 - hole
+	var heading := toward.normalized() if toward.length() > 0.5 else Vector2.RIGHT
+	var reduced: bool = field._reduced()
+	var now: float = field._now
+	var pitch := LEOPARD_PITCH
+	var height: float
+	# Heights and offsets below were set at scale 0.8; they grow with it.
+	var size := LEOPARD_SCALE / 0.8
+	var along := -0.8 * size
+	var jaw: float
+	if warning:
+		var k := clampf(1.0 - board.leopard_timer / Board.LEOPARD_WARN, 0.0, 1.0)
+		var rise := smoothstep(0.35, 1.0, k)
+		height = lerpf(-2.2, -1.25, rise) * size + (0.0 if reduced else sin(now * 9.0) * 0.04 * rise)
+		jaw = smoothstep(0.7, 1.0, k) * 0.6
+	elif reduced:
+		height = -1.25 * size
+		jaw = 1.0
+	else:
+		pitch = lerpf(LEOPARD_PITCH, -LEOPARD_PITCH, leap)
+		height = (lerpf(-1.25, -2.3, leap) + sin(PI * leap) * 2.8) * size
+		along = lerpf(-0.8, 0.8, leap) * size
+		# Jaws wide on the way up, snapping shut at the top.
+		jaw = 1.0 - smoothstep(0.35, 0.55, leap) * 0.9
+	var at := hole + heading * along
+	var yaw := atan2(-heading.y, heading.x)
+	var turn := Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, pitch)
+	_leopard.transform = Transform3D(turn.scaled(Vector3.ONE * LEOPARD_SCALE), Vector3(at.x, height, at.y))
+	_leopard.leopard_pose(jaw, 0.0 if reduced else sin(now * 8.0) * 0.4)
+	_leopard.set_outline(Settings.value("high_contrast"))

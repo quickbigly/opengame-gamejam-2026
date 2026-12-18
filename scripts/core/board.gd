@@ -33,7 +33,7 @@ extends RefCounted
 ##   floe_sank      {cells}                 the fault reached the far rim; a side sank
 ##   wind_changed   {direction}             the wind turned (a unit vector)
 ##   leopard_warning {cell}                 bubbles at a breathing hole: the leopard seal is coming
-##   leopard_surfaced {cell}                it came up, breaking growing halves near the hole
+##   leopard_surfaced {cell, bitten}        it came up, breaking `bitten` growing halves near the hole
 ##   berg_frozen    {rect}                  a drifting berg got stuck and became snow
 ##   netted         {position}              Net caught a creature
 ##   ice_block      {wall_id, cells}        Ice Block set a straight segment of snow
@@ -1735,10 +1735,14 @@ func _step_leopard(dt: float) -> void:
 		leopard_timer = leopard_every
 		var centre := Vector2(leopard_cell) + Vector2(0.5, 0.5)
 		leopard_from = centre
-		_events.append({"type": "leopard_surfaced", "cell": leopard_cell})
+		var bitten := 0
 		for half in halves:
 			if half.is_growing() and half.gap_to(centre, 0.0) <= leopard_reach:
 				_hit(half, null)
+				bitten += 1
+		# "bitten": the growing halves it broke (the field says so: a wall lost to it otherwise
+		# looked like nothing at all).
+		_events.append({"type": "leopard_surfaced", "cell": leopard_cell, "bitten": bitten})
 		_check_game_over()
 
 

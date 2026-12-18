@@ -22,6 +22,13 @@ const PRESENCE_DB := -4.5
 const SHELF_HZ := 6000.0
 const SHELF_DB := -6.0
 const ROLL_OFF_HZ := 8500.0
+## The music's finishing chain (_finish_music): the same idea as the effects', set darker, since
+## a loop sounds for minutes under them.
+const MUSIC_PRESENCE_HZ := 2800.0
+const MUSIC_PRESENCE_DB := -6.0
+const MUSIC_SHELF_HZ := 4000.0
+const MUSIC_SHELF_DB := -6.0
+const MUSIC_ROLL_OFF_HZ := 6000.0
 ## Compressor: threshold below the peak, ratio, soft knee width, attack, release and look-ahead.
 const COMP_THRESHOLD_DB := -20.0
 const COMP_RATIO := 3.0
@@ -90,6 +97,7 @@ func _initialize() -> void:
 	rng.state = -8556388782026763663
 	var started := Time.get_ticks_msec()
 	var samples := _music_menu()
+	_finish_music(samples)
 	_normalize(samples, MUSIC_PEAK_DB)
 	rows.append(_write("music_menu", samples, true) + "   (%.1f s to render)" % ((Time.get_ticks_msec() - started) / 1000.0))
 	print("file                 length    peak dBFS   RMS dBFS")
@@ -202,6 +210,27 @@ func _bell(b: PackedFloat32Array, start: float, freq: float, amp: float, length 
 	var partials := [[1.0, 1.0, 3.0], [2.0, 0.35, 5.0], [3.01, 0.18, 8.0], [4.17, 0.08, 12.0]]
 	for p in partials:
 		_tone(b, start, length, freq * p[0], freq * p[0], amp * p[1], "sine", 0.002, p[2], 0.05, wrap)
+
+
+## A soft bell for music: harmonic partials only (no inharmonic 3rd and 4th that ring shrill), its
+## octave quiet, and it dies away in about a second. The effects' _bell was heard as piercing in the
+## music, under and over the effects.
+func _soft_bell(b: PackedFloat32Array, start: float, freq: float, amp: float, length := 1.0, wrap := false) -> void:
+	_tone(b, start, length, freq, freq, amp, "sine", 0.004, 4.5, 0.08, wrap)
+	_tone(b, start, length * 0.5, freq * 2.0, freq * 2.0, amp * 0.12, "sine", 0.004, 9.0, 0.05, wrap)
+
+
+## The finishing chain every music loop goes through: a dip where ears are sharpest, a shelf off
+## the top and a low-pass, so nothing in a loop rings out over the effects. Run round the loop
+## (over two copies, keeping the second) so the filters carry across the seam.
+func _finish_music(b: PackedFloat32Array) -> void:
+	var twice := b.duplicate()
+	twice.append_array(b)
+	_eq(twice, "peak", MUSIC_PRESENCE_HZ, 0.8, MUSIC_PRESENCE_DB)
+	_eq(twice, "shelf", MUSIC_SHELF_HZ, 0.7071, MUSIC_SHELF_DB)
+	_eq(twice, "low", MUSIC_ROLL_OFF_HZ, 0.7071, 0.0)
+	for i in b.size():
+		b[i] = twice[b.size() + i]
 
 
 ## A plucked note: a triangle that dies away quickly.
@@ -1172,5 +1201,5 @@ func _music_menu() -> PackedFloat32Array:
 		for beat in [0.5, 2.0, 3.0]:
 			if rng.randf() < 0.6:
 				var note: int = PENTATONIC[rng.randi_range(0, PENTATONIC.size() - 1)]
-				_bell(b, at + beat, _midi(note), 0.09, 2.0, true)
+				_soft_bell(b, at + beat, _midi(note), 0.09, 1.6, true)
 	return b

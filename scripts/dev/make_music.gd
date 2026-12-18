@@ -40,6 +40,7 @@ func _initialize() -> void:
 	for track_name in tracks:
 		var started := Time.get_ticks_msec()
 		var b: PackedFloat32Array = tracks[track_name].call()
+		_finish_music(b)
 		_normalize(b, MUSIC_PEAK_DB)
 		print(_write("music_" + track_name, b, true) + "   (%.1f s to render)" % ((Time.get_ticks_msec() - started) / 1000.0))
 	quit()
@@ -110,10 +111,11 @@ func _marimba(b: PackedFloat32Array, t: float, f: float, amp: float) -> void:
 	_tone(b, t, 0.08, f * 9.9, f * 9.9, amp * 0.05, "sine", 0.001, 60.0, 0.02, true)
 
 
-## Music box: a bright bell with a little tine ping on top.
+## Music box: a soft bell with a little pluck at its start (the bright bell and high tine ping it
+## had were heard as piercing).
 func _music_box(b: PackedFloat32Array, t: float, f: float, amp: float) -> void:
-	_bell(b, t, f, amp, 2.6, true)
-	_tone(b, t, 0.15, f * 6.3, f * 6.3, amp * 0.06, "sine", 0.001, 40.0, 0.02, true)
+	_soft_bell(b, t, f, amp, 1.2, true)
+	_tone(b, t, 0.12, f * 2.0, f * 2.0, amp * 0.1, "tri", 0.003, 25.0, 0.02, true)
 
 
 ## Electric piano: sine tine with tremolo, a quick 2nd harmonic and a soft bark.
@@ -155,7 +157,7 @@ func _flute(b: PackedFloat32Array, t: float, f: float, amp: float, length: float
 ## Glass lead: very pure, slow attack, wide slow vibrato.
 func _glass(b: PackedFloat32Array, t: float, f: float, amp: float, length: float) -> void:
 	_voice(b, t, length + 0.6, f, amp, "sine", 0.35, 0.12, 0.6, 4.0, 0.18, 0.6)
-	_voice(b, t, length + 0.6, f * 3.0, amp * 0.06, "sine", 0.5, 0.4, 0.6)
+	_voice(b, t, length + 0.6, f * 2.0, amp * 0.05, "sine", 0.5, 0.4, 0.6)
 
 
 ## Chase lead: reed with vibrato, plus a quiet detuned double.
@@ -170,8 +172,10 @@ func _string_pad(b: PackedFloat32Array, t: float, f: float, amp: float, length: 
 
 
 # --- 1. Snowfall Waltz --------------------------------------------------------------------------
-## Title and menus. 3/4 at 90 BPM, C major. Music box over an oom-pah-pah of pizzicato bass and soft
-## chord plucks; the second pass adds a pad and a flute an octave under the music box. 32 bars, 64 s.
+## A gameplay track. 3/4 at 90 BPM, C major. Music box over an oom-pah-pah of pizzicato bass and
+## soft chord plucks; the second pass adds a pad and a flute an octave under the music box. The music
+## box plays an octave under the tune as written and its snowflakes two under: up where they were
+## they were heard as piercing. 32 bars, 64 s.
 
 func _snowfall_waltz() -> PackedFloat32Array:
 	var beat := 60.0 / 90.0
@@ -201,15 +205,15 @@ func _snowfall_waltz() -> PackedFloat32Array:
 		if second:
 			for n in range(1, 4):
 				_tone(cur, at, bar + 0.8, _midi(c[n]), _midi(c[n]), 0.06, "pad", 0.7, 0.0, 0.8, true)
-	_play_bars(tune, 0.0, beat, func(t, f, d): _music_box(cur, t, f, 0.16), 3.0)
-	_play_bars(tune, 16 * bar, beat, func(t, f, d): _music_box(cur, t, f * 2.0, 0.09), 3.0)
-	_play_bars(tune, 16 * bar, beat, func(t, f, d): _flute(cur, t, f, 0.11, d), 3.0)
+	_play_bars(tune, 0.0, beat, func(t, f, d): _music_box(cur, t, f * 0.5, 0.2), 3.0)
+	_play_bars(tune, 16 * bar, beat, func(t, f, d): _music_box(cur, t, f * 0.5, 0.13), 3.0)
+	_play_bars(tune, 16 * bar, beat, func(t, f, d): _flute(cur, t, f * 0.5, 0.11, d), 3.0)
 	# A few high snowflake twinkles.
 	for i in 32:
 		if rng.randf() < 0.35:
-			var note: int = [91, 88, 96, 93][rng.randi_range(0, 3)]
-			_bell(cur, i * bar + beat * 2.5, _midi(note), 0.025, 1.5, true)
-	_reverb(cur, 0.55, 1.2, 0.86)
+			var note: int = [91, 88, 96, 93][rng.randi_range(0, 3)] - 24
+			_soft_bell(cur, i * bar + beat * 2.5, _midi(note), 0.03, 1.0, true)
+	_reverb(cur, 0.4, 1.0, 0.8)
 	return cur
 
 
@@ -281,8 +285,8 @@ func _waddle_parade() -> PackedFloat32Array:
 
 # --- 3. Aurora -------------------------------------------------------------------------------
 ## Calm, open play loop (the game has no timer). D major with a Lydian lift; 6 s per chord, no
-## drums. Pads, a high shimmer, sparse glass bells and wind; a slow glass melody on the second pass.
-## 16 chords, 96 s.
+## drums. Pads, a shimmer, sparse soft bells and wind; a slow glass melody on the second pass. The
+## shimmer, bells and melody sit an octave under where they were (heard as piercing). 16 chords, 96 s.
 
 func _aurora() -> PackedFloat32Array:
 	var span := 6.0
@@ -309,15 +313,15 @@ func _aurora() -> PackedFloat32Array:
 		_tone(cur, at, span + 2.0, _midi(c[0]), _midi(c[0]), 0.2, "warm", 1.5, 0.0, 2.0, true)
 		for n in range(1, 5):
 			_tone(cur, at, span + 2.5, _midi(c[n]), _midi(c[n]), 0.1, "pad", 2.0, 0.0, 2.5, true)
-		_voice(cur, at + 0.5, span + 2.0, _midi(c[4] + 24), 0.025, "sine", 2.5, 0.0, 2.5, 0.0, 0.0, 0.0, 0.3, 0.6)
+		_voice(cur, at + 0.5, span + 2.0, _midi(c[4] + 12), 0.02, "sine", 2.5, 0.0, 2.5, 0.0, 0.0, 0.0, 0.3, 0.6)
 		for k in 2:
-			var note: int = pent[rng.randi_range(0, pent.size() - 1)]
-			_bell(cur, at + rng.randf_range(0.5, span - 0.5), _midi(note), 0.05, 3.0, true)
+			var note: int = pent[rng.randi_range(0, pent.size() - 1)] - 12
+			_soft_bell(cur, at + rng.randf_range(0.5, span - 0.5), _midi(note), 0.06, 1.6, true)
 		# Wind: a swell up then down.
 		_noise(cur, at, span * 0.5, 0.05, 300.0, 900.0, 150.0, span * 0.5, 0.0, 0.01, true)
 		_noise(cur, at + span * 0.5, span * 0.5, 0.05, 900.0, 300.0, 150.0, 0.01, 0.0, span * 0.5, true)
-	_play_bars(melody, 8 * span, 1.0, func(t, f, d): _glass(cur, t, f, 0.13, d), span)
-	_reverb(cur, 0.75, 1.4, 0.88, 0.4)
+	_play_bars(melody, 8 * span, 1.0, func(t, f, d): _glass(cur, t, f * 0.5, 0.15, d), span)
+	_reverb(cur, 0.55, 1.2, 0.84, 0.5)
 	return cur
 
 
@@ -400,8 +404,8 @@ func _fishing_hole() -> PackedFloat32Array:
 
 # --- 5. Last Mitten ----------------------------------------------------------------------------
 ## Tense but friendly chase for late levels or the last life. 138 BPM, D minor: pulsing bass,
-## 16th-note arpeggio, kick, snare and hats; a reed lead from bar 9, doubled an octave up from
-## bar 17 with strings. 24 bars, 42 s.
+## 16th-note arpeggio, kick, snare and hats; a reed lead from bar 9, doubled an octave down from
+## bar 17 with strings (an octave up was heard as piercing). 24 bars, 42 s.
 
 func _last_mitten() -> PackedFloat32Array:
 	var beat := 60.0 / 138.0
@@ -452,7 +456,7 @@ func _last_mitten() -> PackedFloat32Array:
 				_string_pad(cur, at, _midi(c[n] - 12), 0.045, bar + 0.4)
 	_play_bars(tune, 8 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.15, d))
 	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.12, d))
-	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f * 2.0, 0.06, d))
+	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f * 0.5, 0.06, d))
 	_reverb(cur, 0.28, 0.9, 0.8)
 	return cur
 
@@ -508,7 +512,7 @@ func _boss_bull() -> PackedFloat32Array:
 # --- 7. The Leopard Seal ------------------------------------------------------------------------
 ## Stage 8's boss. Something hunting under the ice: E minor with a flat second (Phrygian) at
 ## 120 BPM. A low drone, a pizzicato ostinato in eighths, ticking hats, marimba stabs, and a glass
-## lead that leans on the flat second. 16 bars, 32 s.
+## lead (an octave under the tune as written) that leans on the flat second. 16 bars, 32 s.
 
 func _boss_leopard() -> PackedFloat32Array:
 	var beat := 60.0 / 120.0
@@ -541,8 +545,8 @@ func _boss_leopard() -> PackedFloat32Array:
 			_snare(cur, at + 3.0 * beat, 0.12)
 			_marimba(cur, at + 1.5 * beat, _midi(root + 24), 0.1)
 			_marimba(cur, at + 1.5 * beat, _midi(root + 25), 0.06)
-	_play_bars(tune, 4 * bar, beat, func(t, f, d): _glass(cur, t, f, 0.12, d))
-	_play_bars(tune, 12 * bar, beat, func(t, f, d): _glass(cur, t, f, 0.13, d))
+	_play_bars(tune, 4 * bar, beat, func(t, f, d): _glass(cur, t, f * 0.5, 0.14, d))
+	_play_bars(tune, 12 * bar, beat, func(t, f, d): _glass(cur, t, f * 0.5, 0.15, d))
 	_reverb(cur, 0.3, 1.0, 0.82)
 	return cur
 
@@ -550,7 +554,7 @@ func _boss_leopard() -> PackedFloat32Array:
 # --- 8. The Storm --------------------------------------------------------------------------------
 ## Stage 12's boss, the finale. C minor at 150 BPM, driving: sixteenth plucks, a kick on every beat,
 ## snare on two and four with fills, a reed bass in eighths, a wind of filtered noise rising over
-## each four bars, and a lead with a high double on the second pass. 24 bars, 38 s.
+## each four bars, and a lead with a low double on the second pass. 24 bars, 38 s.
 
 func _boss_storm() -> PackedFloat32Array:
 	var beat := 60.0 / 150.0
@@ -598,7 +602,7 @@ func _boss_storm() -> PackedFloat32Array:
 				_string_pad(cur, at, _midi(c[n] - 12), 0.04, bar + 0.3)
 	_play_bars(tune, 8 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.15, d))
 	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f, 0.13, d))
-	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f * 2.0, 0.05, d))
+	_play_bars(tune, 16 * bar, beat, func(t, f, d): _lead(cur, t, f * 0.5, 0.05, d))
 	_reverb(cur, 0.25, 0.85, 0.78)
 	return cur
 

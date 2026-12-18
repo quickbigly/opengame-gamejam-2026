@@ -98,7 +98,7 @@ static func table(tier: String) -> Array[Dictionary]:
 ## The bosses: name, the win rule the intro gives, what they do and their own music (Audio).
 const BOSSES := {
 	"bull": {"name": "The Old Bull", "music": "boss_bull",
-		"rule": "He won't share: a space with him in it gets three penguins' room, however many are in it.",
+		"rule": "Huddle him with others if you like, but a huddle with him in it gets three penguins' room, however many join him.",
 		"text": "A huge old walrus. He shoves a growing wall back a cell instead of breaking it, and rests twice as long."},
 	"leopard": {"name": "The Leopard Seal", "music": "boss_leopard",
 		"rule": "Huddle everyone, or seal every breathing hole to drive it off.",

@@ -67,11 +67,14 @@ signal played(sound_name: String)
 
 ## Music level per loop, in dB. The menu loop is denser (RMS -13.9 dBFS); the five gameplay
 ## tracks all measure about -19 LUFS (RMS -17.8 to -18.7 dBFS), so they share one level. The boss
-## tracks (RMS -17.4, -15.5 and -19.0) are set to sit with them.
+## tracks (RMS -17.4, -15.5 and -19.0) are set to sit with them. The darker remake (soft bells,
+## leads an octave down, every loop through make_sounds.gd's _finish_music) moved some RMS: Aurora
+## -18.3 to -16.3, Snowfall Waltz -18.7 to -19.6, the Leopard -15.5 to -16.3, the Storm -19.0 to
+## -18.3; each level moved by as much the other way.
 const MUSIC_LEVELS := {
-	"menu": -14.0, "waddle_parade": -9.0, "aurora": -9.0, "fishing_hole": -9.0,
-	"snowfall_waltz": -9.0, "last_mitten": -9.0,
-	"boss_bull": -9.8, "boss_leopard": -11.8, "boss_storm": -8.7,
+	"menu": -14.0, "waddle_parade": -9.0, "aurora": -11.0, "fishing_hole": -9.0,
+	"snowfall_waltz": -8.1, "last_mitten": -9.0,
+	"boss_bull": -9.8, "boss_leopard": -11.0, "boss_storm": -9.4,
 	"deep_floe": -7.6,
 }
 ## Each track's tension stem (music_<track>_tension, two bars of unpitched pulse at its tempo), at

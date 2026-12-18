@@ -28,6 +28,11 @@ static func body() -> Font:
 	return _variant(MEDIUM, 0)
 
 
+## Text that must read at a glance over the sea (descriptions on the menus): Chakra Petch SemiBold.
+static func body_bold() -> Font:
+	return _variant(SEMIBOLD, 0)
+
+
 ## Headings and numbers: Chakra Petch Bold, a little spaced.
 static func heading() -> Font:
 	return _variant(BOLD, 1)
@@ -37,6 +42,11 @@ static func heading() -> Font:
 ## text (Label.uppercase, or String.to_upper()).
 static func caps() -> Font:
 	return _variant(SEMIBOLD, 2)
+
+
+## Small spaced capitals on the menus, a weight up: Chakra Petch Bold.
+static func caps_bold() -> Font:
+	return _variant(BOLD, 2)
 
 
 static func _variant(base: FontFile, spacing: int) -> Font:
