@@ -9,7 +9,7 @@ func _ball(x: float, y: float, radius := Ball.DEFAULT_RADIUS) -> Ball:
 ## A board whose left 11 columns are one locked huddle holding `balls` (the wall at x = 12 takes
 ## the empty right side).
 func _locked_board(balls: Array[Ball]) -> Board:
-	var board := Board.new(0.2)
+	var board := Board.new(0.25)  # one creature's room (345) holds the 330 cells left of the wall
 	for ball in balls:
 		board.add_ball(ball)
 	board.start_wall(Vector2i(12, 15), true)

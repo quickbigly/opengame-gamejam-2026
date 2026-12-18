@@ -133,7 +133,7 @@ func test_the_old_bull_wont_share() -> void:
 	for i in 4:
 		penguins.add_ball(Ball.new(Vector2(10.5 + i * 5, 16.5), Vector2(1, 1)))
 	penguins._update_pens()
-	check(penguins.pens[0].locked, "four penguins' room does")
+	check_near(penguins.pens[0].limit, penguins.pen_limit_cells(), "four penguins sharing get one penguin's room")
 
 
 func test_the_old_bull_shoves_walls_back() -> void:
@@ -220,7 +220,7 @@ func test_the_storm_sinks_the_outer_ring() -> void:
 
 
 func test_a_huddle_made_before_the_storm_stays_made() -> void:
-	var board := Board.new(0.25, 3, Grid.new())
+	var board := Board.new(0.7, 3, Grid.new())
 	board.boss = "storm"
 	for i in 4:
 		board.add_ball(Ball.new(Vector2(10.5 + i * 5, 16.5), Vector2(1, 1)))
@@ -320,7 +320,7 @@ func test_no_stage_starts_won() -> void:
 
 
 func test_a_huddle_is_at_most_half_the_floe() -> void:
-	var board := Board.new(0.25, 3, Grid.new())
+	var board := Board.new(0.6, 3, Grid.new())
 	board.most_huddle = Board.MOST_HUDDLE
 	board.auto_lock = 0.35
 	for i in 4:

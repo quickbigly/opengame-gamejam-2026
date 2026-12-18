@@ -491,7 +491,7 @@ func _on_event(event: Dictionary) -> void:
 				_crew_poses.append({"at": tip[0], "pose": "cheer", "color": tip[1], "t0": _now})
 			_wall_tips.erase(event["wall_id"])
 			var size: int = event["cells"].size()
-			Audio.play("capture", clampf(1.25 - size / 1200.0, 0.8, 1.25))
+			Audio.play("capture", clampf(1.1 - size / 1500.0, 0.8, 1.1))  # never pitched far up: it brightens
 		"half_broken":
 			var rect := _rect_to_screen(event["rect"], IsoProjection.BLOCK_HEIGHT)
 			_slump_at(event["wall_id"], event["rect"])

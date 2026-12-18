@@ -494,16 +494,17 @@ func _back_to_camp() -> void:
 	show_camp()
 
 
-## The unlock tree: three branches side by side, each node in order. The next node in a branch
+## The unlock tree: its branches side by side, each node in order. The next node in a branch
 ## can be bought with field notes; the ones after it wait.
 func show_unlocks() -> void:
 	var box := _open(1100)
 	box.add_child(_label("Field notes", 40, Palette.c("text")))
 	box.add_child(_caps("%d to spend   ·   %d earned" % [progress.notes, progress.notes_earned], Palette.c("xp")))
-	box.add_child(_label("A note for every stage cleared and goal met, and %d more for a win. Standard runs draw from what's unlocked; Daily floes, seeds and Zen runs always have everything." % Unlocks.WIN_NOTES, 15, Palette.c("text_dim")))
-	# Three branches side by side, or one under another when larger text leaves no room.
+	box.add_child(_label("A note for every stage cleared, and %d more for a win. What you unlock joins Endless; Daily floes, seeds and Zen runs always have everything." % Unlocks.WIN_NOTES, 15, Palette.c("text_dim")))
+	# The branches side by side, or one under another when larger text leaves no room.
 	var columns := GridContainer.new()
-	columns.columns = 3 if _room() >= 3 * 320 + 48 else 1
+	var count := Unlocks.BRANCHES.size()
+	columns.columns = count if _room() >= count * 320 + 24 * (count - 1) else 1
 	columns.add_theme_constant_override("h_separation", 24)
 	columns.add_theme_constant_override("v_separation", 18)
 	var centre := CenterContainer.new()

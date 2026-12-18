@@ -141,7 +141,7 @@ func test_domino_and_crowd_warmth_widen_huddles() -> void:
 	for i in 3:
 		warm.add_ball(Ball.new(Vector2(10.5 + i * 5, 16.5), Vector2(1, 1)))
 	warm._update_pens()
-	check_near(warm.pens[0].limit, warm.pen_limit_cells() * 3 * (1.0 + 2 * Board.CROWD_WARMTH), "more room for each after the first")
+	check_near(warm.pens[0].limit, warm.pen_limit_cells() * (1.0 + 2 * Board.CROWD_WARMTH), "more room for each after the first")
 
 
 func test_synergy_pairs_are_real_upgrades() -> void:

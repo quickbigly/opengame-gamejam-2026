@@ -393,7 +393,10 @@ func _value(segment: Segment, sample: int) -> float:
 		region_area += area
 	region_area += segment.cells.size()
 	var limit := board.lock_area(board.pen_limit_cells())
+	# The heaviest creature in the region, and in each piece (a huddle's room is its heaviest
+	# creature's, however many share it); piece_weight sums them, for the lock bonus.
 	var weight := 0.0
+	var piece_heavy := {}
 	var piece_weight := {}
 	var pair_piece := {}
 	## Pieces the Old Bull is in.
@@ -402,7 +405,7 @@ func _value(segment: Segment, sample: int) -> float:
 		var ball := board.balls[j]
 		if board.regions.region_at(ball.cell()) != segment.region:
 			continue
-		weight += ball.weight
+		weight = maxf(weight, ball.weight)
 		var at := Vector2i(positions[j].floor())
 		if not board.grid.in_bounds(at):
 			return NAN
@@ -414,6 +417,7 @@ func _value(segment: Segment, sample: int) -> float:
 				return NAN  # it would split a mated pair
 			pair_piece[ball.pair_id] = piece
 		piece_weight[piece] = piece_weight.get(piece, 0.0) + ball.weight
+		piece_heavy[piece] = maxf(piece_heavy.get(piece, 0.0), ball.weight)
 		if ball.kind == Ball.Kind.BULL:
 			bull_piece[piece] = true
 	if segment.diagonal == 0 and not segment.cross and _crumbles(segment):
@@ -424,7 +428,7 @@ func _value(segment: Segment, sample: int) -> float:
 	var locked_weight := 0.0
 	for piece in piece_weight:
 		# The Old Bull won't share: a piece with him in it gets his room only.
-		var room: float = Board.room_for(piece_weight[piece], bull_piece.has(piece)) * limit
+		var room: float = Board.room_for(piece_heavy[piece], bull_piece.has(piece)) * limit
 		after += maxf(0.0, segment.areas[piece] - room)
 		kept += segment.areas[piece]
 		if segment.areas[piece] <= room:
@@ -541,7 +545,13 @@ func _find_foreseen() -> void:
 # --- Layout: runs of open cells and the pieces a wall on each leaves --------------------------
 
 func _refresh_layout() -> void:
-	var version := board.grid.version * 64 + board.pens.size()
+	# Spaces change with the grid unchanged (one huddles when a wall digging in it breaks, a puffin
+	# hops into another), so each space's region, huddle and creatures are part of the key: runs
+	# kept in a space that had huddled were all NAN, and the bot stalled.
+	var key := [board.grid.version]
+	for pen in board.pens:
+		key.append_array([pen.region, pen.locked, pen.balls.size()])
+	var version := hash(key)
 	if version == _layout_version:
 		return
 	_layout_version = version

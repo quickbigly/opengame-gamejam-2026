@@ -13,7 +13,7 @@ const SECTION := "settings"
 ## title's difficulty choice).
 const SCHEMA: Array[Dictionary] = [
 	{"key": "master_volume", "label": "Master", "default": 0.8},
-	{"key": "music_volume", "label": "Music", "default": 0.6},
+	{"key": "music_volume", "label": "Music", "default": 0.5},
 	{"key": "sfx_volume", "label": "Sound effects", "default": 0.8},
 	# "all" rotates through every track in play; the others are Audio.PLAYLIST, in order.
 	{"key": "music_track", "label": "Music track", "default": "all",
@@ -137,8 +137,8 @@ func apply() -> void:
 
 
 ## A fixed trim on each bus, in dB, under the player's slider: heard in play, the effects were far
-## too loud over the music and the music a little quiet.
-const BUS_TRIM_DB := {"Music": 3.0, "SFX": -8.0}
+## too loud over the music and the music a little quiet (+3 dB was then a little too much).
+const BUS_TRIM_DB := {"Music": 1.5, "SFX": -8.0}
 
 
 func _set_bus(bus_name: String, level: float) -> void:

@@ -1,6 +1,6 @@
 # Iced In
 
-A penguin-wrangling arcade puzzler with roguelite upgrades, made in Godot for the OpenGame Game Jam 2026. Dig snow walls to split the ice floe, huddle every penguin into a small enough space, and pick an upgrade every second stage across three tiers of twelve stages. (Formerly "Boxed In": the code and docs still say ball, wall and pen for the rules; players see penguin, snow wall and huddle.)
+A penguin-wrangling arcade puzzler, made in Godot for the OpenGame Game Jam 2026. Dig snow walls to split the ice floe, huddle every penguin into a small enough space, across three tiers of twelve stages played straight through. (Formerly "Boxed In": the code and docs still say ball, wall and pen for the rules; players see penguin, snow wall and huddle.)
 
 - Design: [docs/design.md](docs/design.md)
 - Build plan: [docs/plan.md](docs/plan.md)

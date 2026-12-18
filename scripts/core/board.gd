@@ -141,7 +141,8 @@ const SNAPSHOT_EVERY := 0.5
 class Pen extends RefCounted:
 	var region: int
 	var area: int
-	## Sum of the weights of its balls.
+	## The weight of its heaviest ball: a shared huddle gets no more room than its biggest
+	## creature would alone.
 	var weight := 0.0
 	var limit := 0.0
 	var locked := false
@@ -439,7 +440,7 @@ func pen_limit_cells() -> float:
 	if room_cap > 0.0:
 		var weight := 0.0
 		for ball in balls:
-			weight += ball.weight
+			weight = maxf(weight, ball.weight)
 		limit = minf(limit, room_cap / room_for(weight, has_bull(balls)))
 	return limit * (grid.playable_area - storm_sunk)
 
@@ -1063,7 +1064,10 @@ func step(dt := STEP) -> void:
 	for half in completed:
 		if half.is_growing():  # an earlier capture this step may have finished it already
 			_solidify(half)
+	var broke := halves.any(func(h: WallHalf) -> bool: return h.state == WallHalf.State.BROKEN)
 	halves = halves.filter(func(h: WallHalf) -> bool: return h.is_growing())
+	if broke and state == State.PLAYING:
+		_update_pens()  # a space a broken half was digging in may huddle now
 	_watch_near_misses()
 	_finish_walls()
 
@@ -1751,14 +1755,15 @@ func leopard_position() -> Vector2:
 
 # --- Pens ---------------------------------------------------------------------------------------
 
-## How many penguins' worth of room a huddle of this weight gets: its weight, but never less than
-## one penguin's (a lone chick or krill isn't squeezed into a sliver).
+## How many penguins' worth of room a huddle gets, from its heaviest creature's weight (Pen.weight):
+## that weight, but never less than one penguin's (a lone chick or krill isn't squeezed into a
+## sliver). More creatures in one huddle never make it bigger.
 static func room_weight(weight: float) -> float:
 	return maxf(weight, 1.0)
 
 
-## The room a space gets, in penguins: its creatures' weight (room_weight), but the Old Bull
-## won't share: a space with him in it gets his own room only, however many are in there.
+## The room a space gets, in penguins: its heaviest creature's weight (room_weight); with the Old
+## Bull in it, his room.
 static func room_for(weight: float, with_bull: bool) -> float:
 	return Ball.BULL_WEIGHT if with_bull else room_weight(weight)
 
@@ -1788,7 +1793,7 @@ func _update_pens(fresh := true, wall_id := -1) -> void:
 			pen.area = regions.area(region)
 			by_region[region] = pen
 			pens.append(pen)
-		pen.weight += ball.weight
+		pen.weight = maxf(pen.weight, ball.weight)
 		pen.balls.append(ball)
 
 	# Centroids: sum the cell centres of each region that holds a ball.
@@ -1811,6 +1816,16 @@ func _update_pens(fresh := true, wall_id := -1) -> void:
 	for region in by_region:
 		sums[region] = Vector2(sum_x[region], sum_y[region])
 
+	# Spaces with a wall still digging in them: a space only huddles once every wall in it has set
+	# or broken (a huddle already made stays made when a wall is dug into it).
+	var digging := {}
+	for half in halves:
+		if half.is_growing():
+			for i in half.reach(grid):
+				var region := regions.region_at(half.origin + half.direction * i)
+				if region != Grid.Regions.NONE:
+					digging[region] = true
+
 	var any_new := false
 	var most := most_huddle_cells()
 	for pen in pens:
@@ -1824,6 +1839,8 @@ func _update_pens(fresh := true, wall_id := -1) -> void:
 			# A huddle made before the Storm shrank the room stays made.
 			var share := float(grid.playable_area - storm_sunk) / grid.playable_area
 			pen.locked = pen.area <= minf(pen.limit / share * (1.0 + auto_lock), most / share)
+		if pen.locked and digging.has(pen.region) and not pen.balls.all(func(b: Ball) -> bool: return b.locked):
+			pen.locked = false
 		pen.centroid = sums[pen.region] / pen.area
 	if never_starts_won and walls_started == 0 and not pens.is_empty() and pens.all(func(p: Pen) -> bool: return p.locked):
 		# Before the player has dug anything the creatures stay loose (the capture of their first
@@ -1842,8 +1859,18 @@ func _update_pens(fresh := true, wall_id := -1) -> void:
 			ball.snug = huddle_instinct and not pen.locked and pen.area < 2.0 * pen.limit
 	_settle_piles()
 
-	if state == State.PLAYING and not balls.is_empty() and locked_count() == balls.size():
-		_clear_stage()
+	_check_clear()
+
+
+## Clears the stage once every creature is huddled, no wall is still digging and no wall is still
+## to crumble, so a stage never ends with a wall left open.
+func _check_clear() -> void:
+	if state != State.PLAYING or balls.is_empty() or locked_count() != balls.size() or not _crumbling.is_empty():
+		return
+	for half in halves:
+		if half.is_growing():
+			return
+	_clear_stage()
 
 
 ## Gives each locked huddle's creatures their places in its pile (Huddle), keeping the places of

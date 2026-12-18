@@ -15,8 +15,10 @@ const QUARTERMASTER_POINTS := 0.85
 ## Old Salt: each fish pile pays this many times its points; and his crews' dig speed.
 const ANGLER_FISH := 2
 const ANGLER_DIG := 0.9
-## Scout Wren travels light: cards on each pick (Run.OFFER_SIZE for everyone else).
-const SCOUT_OFFER := 2
+## Scout Wren ranges far and stirs the colony up: creatures slide this much faster. (Her quirk was
+## fewer cards on each pick, which meant nothing once the picks went. At ×1.08 she won the average
+## bot 70% of Normal runs to the Crew's 40%; ×1.2 evens it, 30 runs a tier.)
+const SCOUT_SPEED := 1.2
 
 const ALL: Array[Dictionary] = [
 	{"id": CREW, "name": "The Crew", "perk": "", "quirk": "", "unlock": "", "start": {}},
@@ -26,7 +28,7 @@ const ALL: Array[Dictionary] = [
 		"perk": "Starts with Slush, and every fish pile pays double.",
 		"quirk": "Crews dig 10% slower."},
 	{"id": "scout", "name": "Scout Wren", "unlock": "endless_3", "start": {"slow_tip": 1, "long_handles": 1},
-		"perk": "Starts with Slow Tip and Long Handles.", "quirk": "Picks from 2 cards, not 3."},
+		"perk": "Starts with Slow Tip and Long Handles.", "quirk": "Creatures slide 20% faster."},
 	{"id": "quartermaster", "name": "Quartermaster Bo", "unlock": "huddle_300", "start": {"spare": 1},
 		"perk": "Starts with Spare Mittens: one more mitten, and one more at most.", "quirk": "Points −15%."},
 ]

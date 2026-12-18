@@ -154,7 +154,7 @@ func test_change_text_for_stacking_upgrades() -> void:
 	check_equal(Upgrades.change_text("quick_build", 0), "Dig speed ×1.00 → ×1.20", "first stack")
 	check_equal(Upgrades.change_text("greed", 2), "Points +30% → +45%", "third stack")
 	check_equal(Upgrades.change_text("stun", 0), "", "nothing for one-offs")
-	check_equal(Upgrades.change_text("spare", 0, Run.new(1, "relaxed")), "Mitten cap 8 → 9", "uses the run's cap")
+	check_equal(Upgrades.change_text("spare", 0, Run.new(1, "relaxed")), "Mitten cap %d → %d" % [Run.DIFFICULTIES["relaxed"]["cap"], Run.DIFFICULTIES["relaxed"]["cap"] + 1], "uses the run's cap")
 
 
 func test_the_catalogue_is_plain_passives() -> void:

@@ -45,11 +45,11 @@ const STAGES: Array[Dictionary] = [
 	{"balls": 3, "limit": 0.10, "speed": 1.1, "kinds": [SWIFT, SHY], "shape": FloeShape.BAY, "pools": 0, "holes": 2, "fish": 1},
 	{"balls": 4, "limit": 0.09, "speed": 1.15, "kinds": [BIG, SKATER], "shape": FloeShape.RAGGED, "pools": 3, "wind": true},
 	{"balls": 4, "limit": 0.08, "speed": 1.2, "kinds": [SWIFT, BIG, PAIR, PAIR], "shape": FloeShape.NARROWS, "pools": 0, "igloos": 3, "thin": 3},
-	{"balls": 6, "limit": 0.055, "speed": 1.3, "kinds": [SPLITTER, HOPPER, SWIFT], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
-	{"balls": 6, "limit": 0.065, "speed": 1.3, "kinds": [SWIFT, SPLITTER, EMPEROR], "shape": FloeShape.SERACS, "pools": 0, "igloos": 2, "berg": 1, "fish": 1},
-	{"balls": 6, "limit": 0.06, "speed": 1.35, "kinds": [DRIFTER, SEAL], "shape": FloeShape.DIAMOND, "pools": 4, "cracks": true},
-	{"balls": 7, "limit": 0.057, "speed": 1.4, "kinds": [BIG, DRIFTER, KRILL], "shape": FloeShape.CRESCENT, "pools": 3, "holes": 1, "slick": 2},
-	{"balls": 8, "limit": 0.035, "speed": 1.5, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER, HOPPER, SKATER], "shape": FloeShape.BERG, "pools": 4, "wind": true, "fish": 2, "drift": 2, "boss": "storm"},
+	{"balls": 6, "limit": 0.075, "speed": 1.3, "kinds": [SPLITTER, HOPPER, SWIFT], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
+	{"balls": 6, "limit": 0.085, "speed": 1.3, "kinds": [SWIFT, SPLITTER, EMPEROR], "shape": FloeShape.SERACS, "pools": 0, "igloos": 2, "berg": 1, "fish": 1},
+	{"balls": 6, "limit": 0.08, "speed": 1.35, "kinds": [DRIFTER, SEAL], "shape": FloeShape.DIAMOND, "pools": 4, "cracks": true},
+	{"balls": 7, "limit": 0.077, "speed": 1.4, "kinds": [BIG, DRIFTER, KRILL], "shape": FloeShape.CRESCENT, "pools": 3, "holes": 1, "slick": 2},
+	{"balls": 8, "limit": 0.05, "speed": 1.5, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER, HOPPER, SKATER], "shape": FloeShape.BERG, "pools": 4, "wind": true, "fish": 2, "drift": 2, "boss": "storm"},
 ]
 
 ## Tier 1 (Relaxed): a gentle twelve. One creature kind at a time, light hazards, and the Old
@@ -79,11 +79,11 @@ const EXPEDITION_STAGES: Array[Dictionary] = [
 	{"balls": 5, "limit": 0.08, "speed": 1.2, "kinds": [SEAL, SWIFT], "shape": FloeShape.NARROWS, "pools": 0, "igloos": 2, "thin": 3},
 	{"balls": 5, "limit": 0.075, "speed": 1.25, "kinds": [SPLITTER, PAIR, PAIR], "shape": FloeShape.BAY, "pools": 0, "holes": 2, "wind": true},
 	{"balls": 6, "limit": 0.07, "speed": 1.3, "kinds": [EMPEROR, DRIFTER, SHY], "shape": FloeShape.SERACS, "pools": 0, "berg": 1, "fish": 1},
-	{"balls": 7, "limit": 0.045, "speed": 1.4, "kinds": [SPLITTER, HOPPER, SWIFT, SKATER], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
-	{"balls": 7, "limit": 0.06, "speed": 1.35, "kinds": [KRILL, BIG, SWIFT], "shape": FloeShape.CRESCENT, "pools": 3, "cracks": true},
-	{"balls": 7, "limit": 0.055, "speed": 1.4, "kinds": [DRIFTER, SEAL, HOPPER], "shape": FloeShape.DIAMOND, "pools": 3, "wind": true, "slick": 2},
-	{"balls": 8, "limit": 0.052, "speed": 1.45, "kinds": [BIG, KRILL, PAIR, PAIR], "shape": FloeShape.TWIN, "pools": 0, "holes": 2, "thin": 2, "drift": 2},
-	{"balls": 9, "limit": 0.033, "speed": 1.55, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER, HOPPER, SKATER, SEAL], "shape": FloeShape.BERG, "pools": 4, "wind": true, "fish": 2, "drift": 2, "boss": "storm"},
+	{"balls": 7, "limit": 0.06, "speed": 1.4, "kinds": [SPLITTER, HOPPER, SWIFT, SKATER], "shape": FloeShape.ROUND, "pools": 0, "holes": 4, "leopard": true, "boss": "leopard"},
+	{"balls": 7, "limit": 0.08, "speed": 1.35, "kinds": [KRILL, BIG, SWIFT], "shape": FloeShape.CRESCENT, "pools": 3, "cracks": true},
+	{"balls": 7, "limit": 0.072, "speed": 1.4, "kinds": [DRIFTER, SEAL, HOPPER], "shape": FloeShape.DIAMOND, "pools": 3, "wind": true, "slick": 2},
+	{"balls": 8, "limit": 0.068, "speed": 1.45, "kinds": [BIG, KRILL, PAIR, PAIR], "shape": FloeShape.TWIN, "pools": 0, "holes": 2, "thin": 2, "drift": 2},
+	{"balls": 9, "limit": 0.045, "speed": 1.55, "kinds": [SWIFT, BIG, SPLITTER, DRIFTER, HOPPER, SKATER, SEAL], "shape": FloeShape.BERG, "pools": 4, "wind": true, "fish": 2, "drift": 2, "boss": "storm"},
 ]
 
 ## Each tier's table, by difficulty key (Run.DIFFICULTIES).

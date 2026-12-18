@@ -644,25 +644,30 @@ func _blocked() -> PackedFloat32Array:
 	return b
 
 
-## A half sets solid: a packed-snow block thumps into place, with a small ice ring (C7, G7).
+## A half sets solid: a packed-snow block thumps into place (a soft muffled puff, no crackle
+## grains: it plays with every capture), with a faint ice ring (C7, G7).
 func _snap() -> PackedFloat32Array:
 	var b := _buffer(0.3)
 	_tone(b, 0.0, 0.18, 170.0, 70.0, 0.8, "sine", 0.001, 22.0)
-	_crunch(b, 0.0, 0.05, 0.8, 3000.0, 3000.0, 700.0, 0.003, 50.0)
-	_tone(b, 0.005, 0.25, 1047.0, 1047.0, 0.12, "sine", 0.003, 18.0)
-	_tone(b, 0.005, 0.2, 1568.0, 1568.0, 0.05, "sine", 0.003, 25.0)
+	_noise(b, 0.0, 0.08, 0.45, 900.0, 300.0, 120.0, 0.004, 35.0)
+	_tone(b, 0.005, 0.25, 1047.0, 1047.0, 0.07, "sine", 0.003, 18.0)
+	_tone(b, 0.005, 0.2, 1568.0, 1568.0, 0.025, "sine", 0.003, 25.0)
 	return b
 
 
-## Space fills in: snow pours in as a smooth rising hush (no crackle grains), settles with a soft
-## flump, and two kalimba notes sparkle (E5 B5).
+## Space fills in: snow settles in as a low, muffled hush (it was a brighter rising hiss, heard as
+## crunchy and hard on the ears), lands with a soft round flump, and two quiet pure notes glint
+## (E5 B5, without the kalimba's overtone and click).
 func _capture() -> PackedFloat32Array:
 	var b := _buffer(0.8)
-	_noise(b, 0.0, 0.5, 0.5, 500.0, 1400.0, 150.0, 0.14, 0.0, 0.28)
-	_tone(b, 0.36, 0.3, 115.0, 70.0, 0.5, "sine", 0.006, 12.0)
-	_noise(b, 0.36, 0.14, 0.3, 450.0, 220.0, 90.0, 0.006, 22.0)
-	_kalimba(b, 0.42, _midi(76.0), 0.25, 0.35)
-	_kalimba(b, 0.47, _midi(83.0), 0.2, 0.3)
+	_noise(b, 0.0, 0.5, 0.5, 220.0, 420.0, 90.0, 0.18, 0.0, 0.3)
+	_tone(b, 0.36, 0.34, 105.0, 62.0, 0.6, "sine", 0.015, 10.0)
+	_noise(b, 0.36, 0.18, 0.22, 260.0, 140.0, 60.0, 0.015, 18.0)
+	_tone(b, 0.42, 0.35, _midi(76.0), _midi(76.0), 0.16, "sine", 0.008, 6.0, 0.05)
+	_tone(b, 0.47, 0.3, _midi(83.0), _midi(83.0), 0.11, "sine", 0.008, 7.0, 0.05)
+	# A steep low-pass over it all, so nothing of the noise reaches where ears are sharpest.
+	_eq(b, "low", 1400.0, 0.7071, 0.0)
+	_eq(b, "low", 1400.0, 0.7071, 0.0)
 	return b
 
 

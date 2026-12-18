@@ -24,10 +24,12 @@ const SOUNDS := [
 ## above 120 Hz) as it did before it, except that none was raised more than 1 dB to get there
 ## (Break, Turn and Capture, whose bright layers were cut, are a little quieter). Wall Start and
 ## Capture were then remade without crackle (heard as jarring and crunchy) and set 1.5 dB under
-## where they were.
+## where they were. Capture, still heard as crunchy, was remade again (a low muffled hush, pure
+## tones, a steep low-pass: 2-5 kHz from -17 to -35 dB) and set 1.4 dB under that; Snap lost its
+## crackle grains too.
 const LEVELS := {
 	"ui_move": -7.2, "ui_select": -3.9, "ui_back": -4.6, "turn": -12.1, "blocked": -12.0,
-	"wall_start": -6.0, "snap": -3.7, "capture": -4.6, "break": -1.4, "shield": -1.0,
+	"wall_start": -6.0, "snap": -3.7, "capture": -6.0, "break": -1.4, "shield": -1.0,
 	"lock": -3.2, "split": -2.0, "freeze": -3.8, "repel": -4.0, "level_up": -3.9, "clear": -1.9,
 	"game_over": -1.9, "victory": -1.4, "pick": -4.0,
 	# Added with the feature plan, set by meter (loud50 + level) against a neighbour: near_miss

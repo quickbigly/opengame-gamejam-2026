@@ -10,7 +10,7 @@
 
 Balls bounce around a field. You split the field with walls that grow out from where you click. Close off empty space to capture it, and keep shrinking the space until **every ball is boxed into a pen no bigger than the level's limit**. There's no clock: the only pressure is the balls themselves, because a ball that touches a wall while it's still growing breaks it and costs a life.
 
-Every second stage you clear, you pick one of three upgrades, so each run builds a small toolkit of its own, roguelite style. The game is meant to be casual: three tiers of twelve stages, one simple pick at a time, and no explanations the floe doesn't already show.
+The game is meant to be casual: three tiers of twelve stages played back to back, with no upgrade picks between them and no explanations the floe doesn't already show.
 
 **Casual pass (2026-12-16).** Playtesting found the run too intense and the upgrade screens a source of analysis paralysis, so the run was cut back to its core:
 
@@ -21,7 +21,13 @@ Every second stage you clear, you pick one of three upgrades, so each run builds
 - **The stage intro** shows only the stage, a boss's name and who's on the ice: no rule, mutator, hazard or "New" lines.
 - **The clear screen** is a band along the bottom of the screen with no veil, so the huddled floe stays in full view for as long as the player likes.
 
-Sections below that describe routes, events, goals, experience or the removed upgrades describe earlier builds and are kept for the balance history.
+**No picks (2026-12-17).** Play was more fun when the action wasn't interrupted, so the upgrade cards are gone too: `Run.cards_between()` is false, a clear goes straight to "Next stage", and a run's only upgrades are its expedition leader's starting perk.
+
+**Shared huddles and closed walls (2026-12-17).** A space no longer gets more room for each creature in it: its room is its heaviest creature's (a walrus 1.5 penguins, the Old Bull 3), however many share it (`Pen.weight`). And a space only huddles once no wall is still digging in it (a huddle already made stays made if a wall is dug into it), and the stage only clears once no wall is digging and no wall on thin ice is still to crumble, so a stage never ends with a wall left open.
+
+**Retune for both (30 bot runs a tier, seeds 1000–1029).** Without picks and with the new room rule, wins (random, novice, average, expert) fell to Relaxed 0%, 7%, 100%, 100%; Normal 0%, 0%, 0%, 77%; Expedition 0%, 0%, 0%, 37%. The limit alone barely moved the average bot on Normal (0% at ×2.4): what ends its runs is mittens, lost on the 6-to-8-creature stages from 8 on. So every tier digs faster, creatures are slower and there are more mittens, and those late stages have more room (`Run.DIFFICULTIES`; Normal's stages 8–12 limits 7.5%, 8.5%, 8%, 7.7%, 5%; Expedition's 6%, 8%, 7.2%, 6.8%, 4.5%). Now: Relaxed (×3 limit, ×0.65 speed, ×1.8 dig, 7 mittens, cap 9) 7%, 83%, 100%, 100%; Normal (×2, ×0.8, ×1.6, 6, cap 9) 0%, 0%, 40%, 100%; Expedition (×2.2, ×0.85, ×1.7, 6, cap 8) 0%, 0%, 0%, 100% (the average bot's median run ends on stage 9). No stalls: the bot had stalled when a space huddled with the grid unchanged (its cached runs were all in the huddled space), so its layout key now includes each space's huddle.
+
+Sections below that describe routes, events, goals, experience, picks or the removed upgrades describe earlier builds and are kept for the balance history.
 
 ## 2. Pillars
 
@@ -66,7 +72,7 @@ The genre and its core verb (grow walls to trap bouncing balls) are classic arca
 ### The squeeze (the twist)
 
 - Each level has a **pen limit**, shown as a number of cells and as a percent of the field.
-- A region that holds *k* balls is a **pen** when its area is **≤ k × the pen limit**. A shared pen is allowed, but it gets no extra room per ball.
+- A region that holds balls is a **pen** when its area is **≤ the pen limit** (× its heaviest creature's weight), however many balls share it, and no wall is still digging in it. A shared pen is allowed, but it gets no extra room for sharing.
 - A pen **locks**: it glows, its balls dim, and nothing more needs to happen there.
 - **The level clears when every ball is in a locked pen.** Captured percentage doesn't matter on its own.
 - Under the huddle count, the HUD names the open pen nearest to locking: its ice left and the size it locks at ("Ice left 1,380 · locks at 276", and "+N more pens" when several are open), with a bar that fills as it shrinks, so you always know how much more to cut. Nothing is drawn on the ice for it: a locked pen shows by its green rim and its creatures settling down to sleep. The huddled count top centre is a penguin and huddled / total, with no padlock anywhere.
@@ -212,11 +218,10 @@ Every event can be left with "Move on" (or Esc). Each run's events go in its his
 
 **Bestiary** (Camp). Every creature, hazard and boss gets an entry the first time it's on the ice (`Progress.meet_stage`, from `Bestiary.on_stage`). An entry shows its model turning slowly (still under reduced motion), its habit text and a counter: creatures huddled, stages met, bosses beaten. Unmet entries show as "?". Every run counts, Zen included.
 
-**Field notes and the unlock tree** (Camp, Field notes). A finished run pays a note per stage cleared and per stage goal met, plus 3 for a win; Endless pays for what it adds after the win; Zen pays nothing. Notes buy nodes in three branches, each bought in order (`Unlocks.NODES`, 46 notes in all):
+**Field notes and the unlock tree** (Camp, Field notes). A finished run pays a note per stage cleared, plus 3 for a win; Endless pays for what it adds after the win; Zen pays nothing. Notes buy nodes in two branches, each bought in order (`Unlocks.NODES`, 18 notes in all). The Upgrades branch went with the picks (its last two nodes, Old tricks and Field craft, are `Unlocks.RETIRED`: a save that bought them gets the notes back):
 
 | Branch | Nodes (cost) |
 | --- | --- |
-| Upgrades | Old tricks (2), New actives (3), Field craft (4), Big plays (5), Hard bargains (6), Legends (8) |
 | Creatures | Penguin cousins (2), Little ones (3), Big company (4) |
 | Floes | Broken floes (2), Round floes (3), Far floes (4) |
 
@@ -238,10 +243,10 @@ The expert bot wins 91% of plain Expedition runs, then 84%, 69%, 64% and 56% fro
 | --- | --- | --- | --- |
 | Digger Mo | 2 Sharper Shovels | Huddle limit −8% | Win a run |
 | Old Salt | A Fish Bucket; fish piles count twice at the trading post | One fewer reroll | Catch 25 fish piles |
-| Scout Wren | Survey and Long Handles; 2 more banishes | Picks from 2 cards, not 3 | Reach Endless 3 |
+| Scout Wren | Slow Tip and Long Handles | Creatures slide 20% faster | Reach Endless 3 |
 | Quartermaster Bo | Spare Mittens | Points −15% | Meet 15 stage goals |
 
-Each is a sidegrade, within a few points of the Crew's win rate for every tier ([balance-progress.md](balance-progress.md)). Scout's first quirk, faster creatures, cost the average bot 19 points: the bot can't use Survey or banishes, and Survey rules out Twin Crews. So the quirk became two cards on each pick, and Long Handles joined the perk.
+Each is a sidegrade, within a few points of the Crew's win rate for every tier ([balance-progress.md](balance-progress.md)). Scout's first quirk, faster creatures, cost the average bot 19 points: the bot can't use Survey or banishes, and Survey rules out Twin Crews. So the quirk became two cards on each pick, and Long Handles joined the perk. With the picks gone that quirk did nothing, so it is faster creatures again, now that her perk is Slow Tip and Long Handles: at 20% the average bot wins 40% of Normal runs with her, as with the Crew (8% gave her 70%); Relaxed's novice 77% to the Crew's 83%, Expedition's expert 97% to 100% (30 runs a tier).
 
 **Wardrobe** (Camp). Hats and scarves for the plain penguins (no other kind is dressed, so a creature's kind always reads from its shape), a parka pattern for the crew (the crew's colour stays; only trim and pattern change) and igloo skins (all pale, so an igloo still reads as snow). Each is unlocked by a milestone: a top hat for beating the Old Bull, a sou'wester for 3 Daily floes, earmuffs for huddling 300 creatures; striped and knitted scarves for a first run and beating the Storm; striped, fur and patchwork parkas for the Leopard Seal, an Expedition win and a full bestiary; blue, aurora and candy igloos for a win, Endless 3 and Expedition +5. The page lists what's still locked and how close each milestone is.
 
@@ -255,16 +260,18 @@ Each is a sidegrade, within a few points of the Crew's win rate for every tier (
 
 | # | Puzzle | Limit | Par | # | Puzzle | Limit | Par |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | First huddle | 25% | 1 | 11 | Mated pair | 10% | 2 |
-| 2 | Two rooms | 12% | 2 | 12 | Thin ice | 8% | 2 |
-| 3 | The nest | 10% | 4 | 13 | Shy ones | 12% | 2 |
-| 4 | Meltwater | 12% | 2 | 14 | Snowball | 9% | 2 |
-| 5 | Igloo row | 8% | 3 | 15 | Speed skaters | 7% | 3 |
-| 6 | Three lanes | 7% | 5 | 16 | Sleeping seal | 9% | 3 |
-| 7 | Breathing holes | 12% | 3 | 17 | Curious chicks | 9% | 3 |
-| 8 | Slick lanes | 12% | 3 | 18 | Emperor's court | 7% | 5 |
-| 9 | Puffin run | 12% | 2 | 19 | Krill bloom | 10% | 6 |
-| 10 | Walrus nap | 7% | 2 | 20 | The old bull | 6% | 4 |
+| 1 | First huddle | 25% | 1 | 11 | Mated pair | 10% | 5 |
+| 2 | Two rooms | 12% | 2 | 12 | Thin ice | 8% | 4 |
+| 3 | The nest | 10% | 5 | 13 | Shy ones | 12% | 4 |
+| 4 | Meltwater | 12% | 3 | 14 | Snowball | 9% | 4 |
+| 5 | Igloo row | 8% | 5 | 15 | Speed skaters | 7% | 5 |
+| 6 | Three lanes | 7% | 5 | 16 | Sleeping seal | 9% | 4 |
+| 7 | Breathing holes | 12% | 4 | 17 | Curious chicks | 9% | 5 |
+| 8 | Slick lanes | 12% | 4 | 18 | Emperor's court | 7% | 8 |
+| 9 | Puffin run | 12% | 3 | 19 | Krill bloom | 10% | 6 |
+| 10 | Walrus nap | 7% | 4 | 20 | The old bull | 6% | 6 |
+
+Pars were solved again (`dev -Puzzles`, 40 seeds a tier) when a shared huddle stopped getting room per creature.
 
 **Floe editor** (More modes). The board on the left, a panel on the right. Tools: ice, snow and sea (the outline), meltwater, slick ice, drifts, thin ice and fish (on ice), igloos, breathing holes (they pair in the order placed; one without a partner is ringed in red), creatures and an eraser. Click or drag paints, with a 1 × 1 or 3 × 3 brush; right-click takes a piece away; Space turns the next creature's heading (Shift+Space turns it back), and an arrow on each creature shows where it will go. Ctrl+Z or Undo goes back a stroke. The rules are steppers: huddle limit (3–35%), speed (0.6–1.6×), mittens (1–7) and par (none, or 1–30), and the floe takes a name. The panel always says what stops the floe being played (`FloeLayout.problems`: no creatures, no open ice, a creature stuck in snow, half a mated pair, a hole with no partner, everyone huddled before a wall). **Test play** plays it as a one-floe run, with its par and stars if it has a par; the result and pause lead back to the editor. The floe is kept as a draft in `[editor]`. **Share codes:** `ICED-` and the floe (every cell, the pieces, the creatures with their headings, the rules and the name) DEFLATE-compressed, with a 32-bit FNV-1a checksum after it, in base64. A puzzle's code is under 600 characters. Loading checks the checksum before unpacking, then every size, kind, place and rule, so a code that's cut short, mistyped or out of range loads nothing.
 
@@ -294,7 +301,7 @@ Each is a sidegrade, within a few points of the Crew's win rate for every tier (
 | Krill swarm | Eight balls of 0.55× radius, each counts as 0.25 | Spawned together and spreading out; they wiggle. |
 | The Old Bull (boss, Phase 3) | 2.4× radius, counts as 3; a space with him in it gets his room only | Rests like a walrus but lies still twice as long (1.4 s). Shoves a growing half back a cell instead of breaking it. Mark: a double floor ring. |
 
-The leopard seal is a hazard, not a creature (see Hazards above). **Room floor:** a huddle's room is its weight times the per-penguin limit, but never less than one penguin's, so a lone chick, egg or krill isn't squeezed into a sliver (`Board.room_weight`; it fixed a stall where the average bot could not fit a 16-cell space round one krill). Every new kind has a 3D model, a HUD sprite and a voice that plays when its huddle locks, and the bot predicts all of them (their state is in `Ball.copy()`).
+The leopard seal is a hazard, not a creature (see Hazards above). **Room floor:** a huddle's room is its heaviest creature's weight times the per-penguin limit (since 2026-12-17; it was the sum of every creature's weight), but never less than one penguin's, so a lone chick, egg or krill isn't squeezed into a sliver (`Board.room_weight`; it fixed a stall where the average bot could not fit a 16-cell space round one krill). Every new kind has a 3D model, a HUD sprite and a voice that plays when its huddle locks, and the bot predicts all of them (their state is in `Ball.copy()`).
 
 Habits live in `Ball` (`_habit`, `_bounced`), are deterministic (cycle phases come from the spawn position, not the RNG) and are copied by `Ball.copy()`, so the bot's prediction follows them. Balance bot, 40 runs a tier on seeds 1000-1039, before → after: novice reached stage 6+ in 35% → 50% of runs, average won 38% → 33%, expert 100% → 98%, no stalls. The first version cost the average tier 13 points of win rate and found the puffin-in-snow stall; then the penguin's range went from 0.85-1.15 to 0.9-1.1 and the tube's kick from 1.6× to 1.4×. Stage 10, where the Tuber arrives, is the one that got harder (average clears 92% → 79%).
 
@@ -302,7 +309,7 @@ Each special ball has its own mark as well as its look (Swift: an arrowhead poin
 
 ## 7. Upgrades
 
-**Since the casual pass the catalogue is 19 plain passives** (`Upgrades.ALL`): Sharper Shovels, Final Push, Night Shift, Packed Snow, Long Handles, Slow Tip, Igloo, Slush, Molting Season, Cold Snap, Drowsy, Roomy Huddles, Warm Huddle, Close Enough, Fish Tax, Avalanche, Spare Mittens, Hot Cocoa and Thin Ice. A new player starts with 15 of them; Old tricks (Long Handles, Drowsy) and Field craft (Slow Tip, Igloo) unlock the rest. Every other upgrade listed below is from earlier builds.
+**Since the casual pass the catalogue is 19 plain passives** (`Upgrades.ALL`): Sharper Shovels, Final Push, Night Shift, Packed Snow, Long Handles, Slow Tip, Igloo, Slush, Molting Season, Cold Snap, Drowsy, Roomy Huddles, Warm Huddle, Close Enough, Fish Tax, Avalanche, Spare Mittens, Hot Cocoa and Thin Ice. There are no picks now (see No picks above): the only upgrades a run holds are its leader's. Every other upgrade listed below is from earlier builds.
 
 Upgrades come in three rarities: common, rare and epic. Most of them stack. Each offer shows three distinct upgrades, weighted by rarity. Values below are from the M3 balance pass: each upgrade was measured by holding it from stage 1 against the same seeds without it ([upgrade-strength.md](upgrade-strength.md)), and the outliers were changed.
 

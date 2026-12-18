@@ -29,10 +29,12 @@ const FISH_POINTS := 300
 ## lives is how many mittens the run starts with and cap how many a clear tops up to; room
 ## (Board.room_cap, 0 for none) caps a huddle holding every creature at that share of the floe
 ## (Board.most_huddle caps every space, after every bonus, and no stage starts won).
+## Retuned when the picks went and a shared huddle stopped getting room per creature (60 bot runs
+## a tier would be better; these are 30, docs/design.md has the numbers).
 const DIFFICULTIES := {
-	"relaxed": {"label": "Relaxed", "limit": 2.0, "speed": 0.75, "lives": 6, "cap": 8, "room": 0.9, "dig": 1.3},
-	"normal": {"label": "Normal", "limit": 1.5, "speed": 0.9, "lives": 3, "cap": 6, "room": 0.0},
-	"expedition": {"label": "Expedition", "limit": 1.35, "speed": 1.0, "lives": 3, "cap": 5, "room": 0.0},
+	"relaxed": {"label": "Relaxed", "limit": 3.0, "speed": 0.65, "lives": 7, "cap": 9, "room": 0.9, "dig": 1.8},
+	"normal": {"label": "Normal", "limit": 2.0, "speed": 0.8, "lives": 6, "cap": 9, "room": 0.0, "dig": 1.6},
+	"expedition": {"label": "Expedition", "limit": 2.2, "speed": 0.85, "lives": 6, "cap": 8, "room": 0.0, "dig": 1.7},
 }
 const DIFFICULTY_ORDER: Array[String] = ["relaxed", "normal", "expedition"]
 ## standard: a run as chosen. daily: today's shared seed, at Normal. zen: no mitten is ever
@@ -280,9 +282,10 @@ func is_one_floe() -> bool:
 	return ONE_FLOE_MODES.has(mode)
 
 
-## Whether the run stops between stages for upgrade picks: every tier does.
+## Whether the run stops between stages for upgrade picks: none does, so play is never interrupted
+## (a run's upgrades come from its leader only).
 func cards_between() -> bool:
-	return true
+	return false
 
 
 ## Whether walls break without a mitten lost: Zen, and versus (where a break ends the turn).
@@ -404,7 +407,8 @@ func ball_count() -> int:
 ## The stage's ball speed, as a multiple of the base speed.
 func ball_speed() -> float:
 	# A hand-made floe (a puzzle or the editor's) moves at its own speed, never a tier's.
-	return plan()["speed"] * (1.0 if layout else tuning()["speed"]) * (1.1 if has("blizzard_contract") else 1.0) * (StageTable.FRENZY_SPEED if has_mutator("frenzy") else 1.0)
+	return plan()["speed"] * (1.0 if layout else tuning()["speed"]) * (1.1 if has("blizzard_contract") else 1.0) * (StageTable.FRENZY_SPEED if has_mutator("frenzy") else 1.0) \
+		* (Leaders.SCOUT_SPEED if has_leader("scout") and not layout else 1.0)
 
 
 func ball_kinds() -> Array:
@@ -467,7 +471,10 @@ func start_stage() -> Board:
 	if mode == "coop":
 		board.crews = 2
 	board.hazard_seed = hash([run_seed, stage, "hazards"])
-	board.wall_speed = Board.WALL_SPEED * pow(1.2, stacks("quick_build")) * tuning().get("dig", 1.0)
+	# A one-floe mode (a puzzle, the editor's floe, versus) digs at the plain speed whatever the
+	# tier, so a puzzle plays as its par was solved.
+	var dig: float = 1.0 if is_one_floe() else tuning().get("dig", 1.0)
+	board.wall_speed = Board.WALL_SPEED * pow(1.2, stacks("quick_build")) * dig
 	board.max_walls = 2 if has("twin_crews") else 1
 	if has("twin_crews"):
 		board.wall_speed *= 1.5
@@ -597,7 +604,7 @@ func finish_stage() -> Dictionary:
 	var lives_gained := clampi(max_lives() - board.lives, 0, 1 + (1 if has("second_wind") else 0))
 	lives = board.lives + lives_gained
 	board.lives = lives  # the HUD behind the clear screen shows the board
-	if not is_one_floe() and upgrade_due():
+	if not is_one_floe() and cards_between() and upgrade_due():
 		pending_levels = 1
 	_record_stage(true)
 	return {
@@ -668,9 +675,9 @@ func advance() -> void:
 
 # --- The upgrade pick ---------------------------------------------------------------------------
 
-## Cards on each pick: OFFER_SIZE, or Scout Wren's fewer.
+## Cards on each pick.
 func offer_size() -> int:
-	return Leaders.SCOUT_OFFER if has_leader("scout") else OFFER_SIZE
+	return OFFER_SIZE
 
 
 ## Deals the pick's cards (none once the pool is empty: then the pick is spent).

@@ -407,7 +407,7 @@ func _phase_four() -> void:
 	var progress: Progress = _main._progress
 	progress.notes = 6
 	progress.notes_earned = 20
-	progress.unlocked.assign(["old_tricks", "new_actives", "cousins"])
+	progress.unlocked.assign(["cousins", "broken_floes"])
 	progress.stats = {"runs": 6, "wins": 1, "best_stage": 15, "goals": 11, "fish": 25, "huddled": 214, "dailies": 1}
 	progress.wins = {"expedition": 1}
 	progress.ladder = 1

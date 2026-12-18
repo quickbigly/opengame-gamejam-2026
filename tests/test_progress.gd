@@ -345,7 +345,7 @@ func test_milestones_unlock_leaders_and_the_wardrobe() -> void:
 func test_progress_reads_back_and_ignores_junk() -> void:
 	var progress := Progress.new()
 	progress.notes = 7
-	progress.unlocked.assign(["old_tricks", "cousins"])
+	progress.unlocked.assign(["cousins", "broken_floes"])
 	progress.met = {"kind_basic": 3}
 	progress.huddled = {"kind_basic": 40}
 	progress.stats["fish"] = 9
@@ -354,30 +354,22 @@ func test_progress_reads_back_and_ignores_junk() -> void:
 	progress.wardrobe["parka"] = "fur"
 	var back := Progress.from_dict(progress.to_dict())
 	check_equal(back.to_dict(), progress.to_dict(), "everything round-trips")
-	var junk := Progress.from_dict({"notes": -4, "unlocked": ["nope", "old_tricks", "old_tricks"], "ladder": 40,
+	var junk := Progress.from_dict({"notes": -4, "unlocked": ["nope", "cousins", "cousins"], "ladder": 40,
 		"wardrobe": {"hat": "crown"}, "stats": "x", "met": [1]})
 	check_equal(junk.notes, 0, "no negative notes")
-	check_equal(junk.unlocked, ["old_tricks"] as Array[String], "unknown and repeated nodes dropped")
+	check_equal(junk.unlocked, ["cousins"] as Array[String], "unknown and repeated nodes dropped")
 	check_equal(junk.ladder, Progress.LADDER_TOP, "ladder capped")
 	check_equal(junk.wardrobe["hat"], "none", "an unknown hat dropped")
 
 
 # --- The unlock tree ----------------------------------------------------------------------------
 
-func test_every_upgrade_is_in_the_tree_once() -> void:
-	var seen := {}
-	for id in Unlocks.STARTING_UPGRADES:
-		seen[id] = seen.get(id, 0) + 1
-	for node in Unlocks.NODES:
-		for id in node.get("upgrades", []):
-			seen[id] = seen.get(id, 0) + 1
-	for upgrade in Upgrades.ALL:
-		check_equal(seen.get(upgrade["id"], 0), 1, "%s once" % upgrade["id"])
-	check_equal(seen.size(), Upgrades.ALL.size(), "nothing that isn't an upgrade")
-	check(Unlocks.STARTING_UPGRADES.size() < Upgrades.ALL.size(), "a new player's pool is smaller")
+func test_every_kind_and_shape_can_be_unlocked() -> void:
 	var kinds := Unlocks.STARTING_KINDS.duplicate()
 	var shapes := Unlocks.STARTING_SHAPES.duplicate()
 	for node in Unlocks.NODES:
+		check(Unlocks.BRANCHES.has(node["branch"]), "%s is in a branch the camp shows" % node["id"])
+		check(not node.has("upgrades"), "%s unlocks no upgrade: there are no picks" % node["id"])
 		kinds.append_array(node.get("kinds", []))
 		shapes.append_array(node.get("shapes", []))
 	for kind in StageTable.ENDLESS_KIND_CYCLE:
@@ -389,28 +381,21 @@ func test_every_upgrade_is_in_the_tree_once() -> void:
 func test_buying_goes_branch_by_branch() -> void:
 	var progress := Progress.new()
 	progress.notes = 4
-	check(not progress.buy("field_craft"), "not before Old tricks")
-	check(progress.buy("old_tricks"), "the branch's first")
+	check(not progress.buy("little_ones"), "not before Penguin cousins")
+	check(progress.buy("cousins"), "the branch's first")
 	check_equal(progress.notes, 2, "paid for")
-	check(not progress.buy("old_tricks"), "only once")
-	check(not progress.buy("field_craft"), "too few notes for the next")
-	check(progress.buy("cousins"), "another branch's first")
+	check(not progress.buy("cousins"), "only once")
+	check(not progress.buy("little_ones"), "too few notes for the next")
+	check(progress.buy("broken_floes"), "another branch's first")
 	check_equal(progress.notes, 0, "spent")
 
 
-func test_locked_upgrades_are_never_offered() -> void:
-	var progress := Progress.new()
-	var run := Run.new(5)
-	progress.apply_unlocks(run)
-	check_equal(run.locked.size(), Upgrades.ALL.size() - Unlocks.STARTING_UPGRADES.size(), "everything past the first twenty")
-	for i in 60:
-		run.open_offer()
-		for id in run.offer:
-			check(Unlocks.STARTING_UPGRADES.has(id), "%s from the starting pool" % id)
-	progress.unlocked.assign(Unlocks.all_ids())
-	var open := Run.new(5)
-	progress.apply_unlocks(open)
-	check(open.locked.is_empty(), "the whole tree: everything")
+func test_retired_upgrade_nodes_are_refunded_once() -> void:
+	var back := Progress.from_dict({"notes": 1, "unlocked": ["old_tricks", "field_craft", "old_tricks", "cousins"]})
+	check_equal(back.notes, 1 + 2 + 4, "Old tricks and Field craft paid back, once each")
+	check_equal(back.unlocked, ["cousins"] as Array[String], "and gone from the tree")
+	var again := Progress.from_dict(back.to_dict())
+	check_equal(again.notes, back.notes, "never paid twice")
 
 
 func test_only_standard_runs_use_the_tree() -> void:
@@ -463,8 +448,9 @@ func test_leaders_bring_their_perk_and_quirk() -> void:
 	scout.start_with_leader("scout")
 	scout.stage = 5
 	check(scout.has("slow_tip") and scout.has("long_handles"), "Scout Wren: Slow Tip and Long Handles")
-	scout.open_offer()
-	check_equal(scout.offer.size(), Leaders.SCOUT_OFFER, "but fewer cards")
+	var plain := Run.new(6)
+	plain.stage = 5
+	check_near(scout.ball_speed(), plain.ball_speed() * Leaders.SCOUT_SPEED, "but faster creatures")
 	var quartermaster := Run.new(6)
 	quartermaster.start_with_leader("quartermaster")
 	quartermaster.stage = 5

@@ -110,30 +110,84 @@ func test_squeezing_under_the_limit_locks_the_pen_and_clears() -> void:
 	check(types.has("cleared"), "cleared event")
 
 
-func test_a_shared_pen_allows_the_limit_per_ball() -> void:
+func test_a_shared_pen_gets_one_creatures_room() -> void:
 	var board := Board.new(0.2)
 	board.add_ball(_still_ball(5.5, 5.5))
 	board.add_ball(_still_ball(8.5, 25.5))
-	board.start_wall(Vector2i(20, 15), true)  # left side: 19 x 30 = 570 cells, limit 2 x 276
+	board.start_wall(Vector2i(20, 15), true)  # left side: 19 x 30 = 570 cells, limit 276
 	_finish_walls(board)
 	check_equal(board.pens.size(), 1, "one pen with both balls")
-	check_near(board.pens[0].weight, 2.0, "weight")
-	check_equal(board.pens[0].area, 570, "area")
-	check(not board.pens[0].locked, "570 is over 552")
+	check_near(board.pens[0].weight, 1.0, "weight: the heaviest one's, not the sum")
+	check_near(board.pens[0].limit, 276.0, "no more room for two")
+	check(not board.pens[0].locked, "570 is over 276")
 	board.start_wall(Vector2i(19, 15), true)  # a wall beside the first: 18 x 30 = 540
 	_finish_walls(board)
 	check_equal(board.pens[0].area, 540, "area after the second wall")
-	check(board.pens[0].locked, "540 is under 552")
+	check(not board.pens[0].locked, "540 would have fitted two creatures' room, but not one's")
+	board.start_wall(Vector2i(10, 15), true)  # 9 x 30 = 270
+	_finish_walls(board)
+	check_equal(board.pens[0].area, 270, "area after the third wall")
+	check(board.pens[0].locked, "270 is under 276")
 	check_equal(board.state, Board.State.CLEARED, "cleared")
+
+
+## A space small enough to huddle waits while a wall is still digging in it, so a stage never ends
+## with a wall left open; a wall that breaks lets it huddle at once.
+func test_a_space_huddles_only_once_its_walls_are_closed() -> void:
+	var board := Board.new(0.25)  # one penguin's room: 345 cells
+	board.add_ball(_still_ball(5.5, 5.5))
+	for y in range(1, 31):
+		board.grid.fill(Vector2i(12, y))  # left: 11 x 30 = 330 cells
+	check(board.start_wall(Vector2i(4, 20), false), "a wall across the left side, off centre")
+	board._update_pens()
+	check(not board.pens[0].locked, "330 fits, but a wall is still digging in it")
+	check_equal(board.state, Board.State.PLAYING, "not cleared")
+	var halves_when_cleared := -1
+	for i in int(5.0 / Board.STEP):
+		board.step()
+		if board.state == Board.State.CLEARED:
+			break
+		halves_when_cleared = board.halves.filter(func(h: WallHalf) -> bool: return h.is_growing()).size()
+	check_equal(board.state, Board.State.CLEARED, "cleared once the wall set")
+	check_equal(halves_when_cleared, 1, "one half still dug the step before")
+	check(board.grid.is_filled(Vector2i(1, 20)) and board.grid.is_filled(Vector2i(11, 20)), "the wall is closed at both ends")
+
+	var broken := Board.new(0.25)
+	broken.add_ball(_still_ball(5.5, 5.5))
+	for y in range(1, 31):
+		broken.grid.fill(Vector2i(12, y))
+	broken.start_wall(Vector2i(6, 20), false)
+	broken._update_pens()
+	check(not broken.pens[0].locked, "waiting on the wall")
+	broken.halves[0].state = WallHalf.State.BROKEN
+	broken.halves[1].state = WallHalf.State.BROKEN
+	broken.step()
+	check(broken.pens[0].locked, "a broken wall digs no more: it huddles")
+	check_equal(broken.state, Board.State.CLEARED, "and the stage clears")
+
+
+## A stage never clears while a wall on thin ice is still to crumble.
+func test_no_clear_while_a_wall_is_cracking() -> void:
+	var board := Board.new(0.25)
+	board.add_ball(_still_ball(5.5, 5.5))
+	for y in range(1, 31):
+		board.grid.fill(Vector2i(12, y))
+	board._crumbling.append({"wall_id": 0, "cells": PackedVector2Array(), "at": 1.0})
+	board._update_pens()
+	check(board.pens[0].locked, "huddled")
+	check_equal(board.state, Board.State.PLAYING, "but the cracking wall may yet open it")
+	for i in int(1.5 / Board.STEP):
+		board.step()
+	check_equal(board.state, Board.State.CLEARED, "cleared once it's settled")
 
 
 func test_room_cap_keeps_the_open_floe_from_counting() -> void:
 	var board := Board.new(0.5)
-	board.room_cap = 0.9
+	board.room_cap = 0.4
 	board.add_ball(_still_ball(5.5, 5.5))
 	board.add_ball(_still_ball(8.5, 25.5))
 	var area := board.grid.playable_area
-	check_near(board.pen_limit_cells(), area * 0.45, "two penguins share 90% of the floe")
+	check_near(board.pen_limit_cells(), area * 0.4, "the cap holds a space with every creature to 40%")
 	check(not board.pens.is_empty() and not board.pens[0].locked, "the open floe isn't a huddle")
 	board.room_cap = 0.0
 	check_near(board.pen_limit_cells(), area * 0.5, "no cap: the limit as given")
@@ -166,4 +220,4 @@ func test_spawned_balls_start_in_open_space_and_move_diagonally() -> void:
 		check_near(absf(ball.velocity.x), absf(ball.velocity.y), "diagonal")
 		check_near(ball.velocity.length(), Ball.DEFAULT_SPEED, "speed")
 	check_equal(board.pens.size(), 1, "all in one pen")
-	check_near(board.pens[0].weight, 5.0, "pen weight")
+	check_near(board.pens[0].weight, 1.0, "pen weight: the heaviest creature's")

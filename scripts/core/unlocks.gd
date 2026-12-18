@@ -1,8 +1,8 @@
 class_name Unlocks
 extends RefCounted
-## The unlock tree: what field notes buy. Three branches, each bought in order: upgrades join the
-## offer pool, creatures join Endless's mix of special creatures, and floes join the shapes
-## Endless draws from. The twelve stages before Endless always play their own floes
+## The unlock tree: what field notes buy. Two branches, each bought in order: creatures join
+## Endless's mix of special creatures, and floes join the shapes Endless draws from. (An upgrades
+## branch fed the offer pool until the picks went: its nodes are RETIRED, and refunded.) The twelve stages before Endless always play their own floes
 ## and creatures, whatever is unlocked.
 ##
 ## A new player starts with STARTING_UPGRADES (the plainest fifteen), STARTING_KINDS and
@@ -21,16 +21,15 @@ const STARTING_UPGRADES: Array[String] = ["quick_build", "last_stretch", "twin_c
 const STARTING_KINDS: Array[int] = [Ball.Kind.SWIFT, Ball.Kind.BIG, Ball.Kind.SPLITTER, Ball.Kind.DRIFTER]
 const STARTING_SHAPES: Array[String] = [FloeShape.OPEN, FloeShape.CORNERS, FloeShape.ISLE, FloeShape.BAY]
 
-const BRANCHES: Array[String] = ["upgrades", "creatures", "floes"]
-const BRANCH_NAMES := {"upgrades": "Upgrades", "creatures": "Creatures", "floes": "Floes"}
+const BRANCHES: Array[String] = ["creatures", "floes"]
+const BRANCH_NAMES := {"creatures": "Creatures", "floes": "Floes"}
+## Nodes no longer in the tree, by id, and the notes they cost: a save that bought one gets them
+## back (Progress.from_dict).
+const RETIRED := {"old_tricks": 2, "field_craft": 4}
 
 ## Each node: its id, branch, name, cost in field notes, and what it adds ("upgrades" ids,
 ## "kinds" Ball.Kind values or "shapes" FloeShape ids). A branch's nodes are bought in this order.
 const NODES: Array[Dictionary] = [
-	{"id": "old_tricks", "branch": "upgrades", "name": "Old tricks", "cost": 2,
-		"upgrades": ["long_handles", "drowsy"]},
-	{"id": "field_craft", "branch": "upgrades", "name": "Field craft", "cost": 4,
-		"upgrades": ["slow_tip", "igloo"]},
 	{"id": "cousins", "branch": "creatures", "name": "Penguin cousins", "cost": 2,
 		"kinds": [Ball.Kind.SKATER, Ball.Kind.SHY]},
 	{"id": "little_ones", "branch": "creatures", "name": "Little ones", "cost": 3,

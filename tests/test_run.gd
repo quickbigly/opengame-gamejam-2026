@@ -40,7 +40,7 @@ func test_start_stage_builds_the_stage_board() -> void:
 	var board := run.start_stage()
 	check_equal(board.balls.size(), 3, "balls")
 	check_near(board.pen_limit, 0.10 * Run.DIFFICULTIES["normal"]["limit"], "pen limit: the table's, scaled by the tier")
-	check_equal(board.lives, 3, "lives carried in")
+	check_equal(board.lives, Run.DIFFICULTIES["normal"]["lives"], "lives carried in")
 
 
 func test_capture_points_use_the_stage_multiplier() -> void:
@@ -72,24 +72,19 @@ func test_greed() -> void:
 	check_equal(run.score, roundi(1000 * 1.15 * 1.3), "Greed ×2 is +30%")
 
 
-func test_a_pick_every_second_stage_and_never_two() -> void:
+func test_no_pick_ever_interrupts_the_run() -> void:
 	var run := Run.new(1)
+	check(not run.cards_between(), "no cards between stages")
 	run.start_stage()
 	run._add_points(500000)
 	check_equal(run.pending_levels, 0, "points never earn a pick")
-	run.board.state = Board.State.CLEARED
-	run.finish_stage()
-	check_equal(run.pending_levels, 0, "no pick after stage 1")
-	run.advance()
-	run.start_stage()
-	run.board.state = Board.State.CLEARED
-	run.finish_stage()
-	check_equal(run.pending_levels, 1, "one pick after stage 2")
-	run.advance()
-	run.start_stage()
-	run.board.state = Board.State.CLEARED
-	run.finish_stage()
-	check_equal(run.pending_levels, 1, "an untaken pick never stacks into two")
+	for i in 4:
+		run.board.state = Board.State.CLEARED
+		var breakdown := run.finish_stage()
+		check_equal(run.pending_levels, 0, "no pick after stage %d" % run.stage)
+		check(not breakdown["upgrade"], "the clear offers none")
+		run.advance()
+		run.start_stage()
 
 
 func test_clearing_a_stage_scores_squeeze_and_clean_bonus() -> void:
@@ -148,7 +143,7 @@ func test_one_card_of_three_is_picked() -> void:
 	check_equal(run.offer.size(), 3, "three cards")
 	run.offer = ["spare", "greed", "chain"]
 	check_equal(run.pick(0), "spare", "picked")
-	check_equal(run.lives, 4, "Spare adds a life now")
+	check_equal(run.lives, Run.DIFFICULTIES["normal"]["lives"] + 1, "Spare adds a life now")
 	check_equal(run.pending_levels, 0, "the pick is spent")
 	check(run.offer.is_empty(), "the other cards go")
 	check_equal(run.level, 2, "level counts the picks")
@@ -159,7 +154,7 @@ func test_upgrades_change_the_board() -> void:
 	run.upgrades = {"quick_build": 2, "loose_fit": 1, "shrink": 1, "thick_air": 1, "twin_crews": 1,
 			"last_stretch": 1, "stun": 1, "close_call": 1, "auto_lock": 1}
 	var board := run.start_stage()
-	check_near(board.wall_speed, Board.WALL_SPEED * 1.44 * 1.5, "Quick Build and Twin Crews")
+	check_near(board.wall_speed, Board.WALL_SPEED * 1.44 * 1.5 * Run.DIFFICULTIES["normal"].get("dig", 1.0), "Quick Build and Twin Crews")
 	check_near(board.pen_limit, 0.2 * Run.DIFFICULTIES["normal"]["limit"] * 1.08, "Loose Fit")
 	check_near(board.balls[0].radius, Ball.DEFAULT_RADIUS * 0.9, "Shrink")
 	check_near(board.balls[0].velocity.length(), Ball.DEFAULT_SPEED * run.ball_speed() * 0.92, "Thick Air", 0.01)

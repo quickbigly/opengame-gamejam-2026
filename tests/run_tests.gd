@@ -2,6 +2,7 @@ extends SceneTree
 ## Headless test runner. Runs every test_* method in every tests/test_*.gd suite.
 ## Exits with code 1 if any test fails or raises an engine error.
 ##   dev -Test   (or: godot --headless --path . --script res://tests/run_tests.gd)
+## After `--`, --only=puzzles,huddle runs just the suites whose file names contain those words.
 
 const TESTS_DIR := "res://tests"
 
@@ -41,7 +42,13 @@ func _initialize() -> void:
 	OS.add_logger(collector)
 	var passed := 0
 	var failed := 0
+	var only: Array[String] = []
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--only="):
+			only.assign(arg.trim_prefix("--only=").split(",", false))
 	for path in _suite_paths():
+		if not only.is_empty() and not only.any(func(word: String) -> bool: return path.get_file().contains(word)):
+			continue
 		var suite: TestSuite = load(path).new()
 		for method in suite.get_method_list():
 			var test_name: String = method["name"]

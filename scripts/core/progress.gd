@@ -259,9 +259,13 @@ static func from_dict(data: Dictionary) -> Progress:
 	var progress := Progress.new()
 	progress.notes = maxi(0, int(data.get("notes", 0)))
 	progress.notes_earned = maxi(0, int(data.get("notes_earned", 0)))
+	var refunded := {}
 	for id in data.get("unlocked", []):
 		if not Unlocks.find(str(id)).is_empty() and not progress.unlocked.has(str(id)):
 			progress.unlocked.append(str(id))
+		elif Unlocks.RETIRED.has(str(id)) and not refunded.has(str(id)):
+			refunded[str(id)] = true
+			progress.notes += int(Unlocks.RETIRED[str(id)])  # a node taken out of the tree: its notes back
 	for field in ["met", "huddled", "beaten", "wins"]:
 		var value: Variant = data.get(field, {})
 		if value is Dictionary:
